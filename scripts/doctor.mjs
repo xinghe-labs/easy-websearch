@@ -142,7 +142,16 @@ const KEY_URLS = {
   BRIGHTDATA_API_KEY: "brightdata.com (+ BRIGHTDATA_ZONE)",
 };
 
+// Engines whose request shape was written from the provider's docs and covered
+// by parser unit tests, but never exercised against the live endpoint (no key
+// was available when they were added). Listed separately so nobody reads a
+// green doctor as "this endpoint is known good".
+const UNVERIFIED = new Set(["zhihu", "zhihusite", "yandex", "claude", "deepseek"]);
+
+const STATUS_MARK = { OK: "✓", FAIL: "✗", WARN: "⚠", SKIP: "–" };
+
 const rows = await Promise.all(ALL.map(async (name) => {
+
   const e = ENGINES[name];
   const key = typeof e === "function" ? null : e.key;
   const optionalKey = typeof e === "object" && !!e.optionalKey;
@@ -190,7 +199,12 @@ const rows = await Promise.all(ALL.map(async (name) => {
 // A vertical engine that needs a specific query shape (deepwiki wants an
 // owner/repo) has not failed — the probe query simply does not apply.
 for (const r of rows) {
-  if (r.status === "FAIL" && /no owner\/repo in query/i.test(r.note)) {
+  // Tag the engines whose live endpoint has never answered: they are SKIPs for
+  // the usual reason (no key), but a green doctor must not read as proof.
+  if (r.status === "SKIP" && UNVERIFIED.has(r.engine)) {
+    r.unverified = true;
+  }
+  if (r.status === "FAIL" && /no owner\/repo in query/i.test(r.note)){ 
     r.status = "SKIP";
     r.note = "needs an owner/repo in the query — not a failure";
   }
@@ -229,18 +243,25 @@ if (asJson) {
     engines: rows,
     strict,
     summary: { tested: tested.length, failed: failed.length, warned: warned.length,
-      skipped: rows.length - tested.length },
+      skipped: rows.filter((r) => r.status === "SKIP" && !r.unverified).length,
+      unverified: rows.filter((r) => r.unverified).length },
   }, null, 2));
 } else {
   console.log(`easy-websearch doctor — node ${process.version}${proxy ? ` | proxy: ${proxy}` : " | no proxy env"}${strict ? " | strict" : ""}`);
   if (pools.length) console.log(`key pools: ${pools.join(", ")} — a 401/429 rotates to the next key before the engine is benched`);
   const w = Math.max(...rows.map((r) => r.engine.length)) + 2;
-  for (const r of rows) {
-    const mark = r.status === "OK" ? "✓" : r.status === "FAIL" ? "✗" : r.status === "WARN" ? "⚠" : "–";
-    console.log(`  ${mark} ${r.engine.padEnd(w)} ${r.status.padEnd(5)} ${String(r.ms).padStart(5)}ms  ${oneLine(r.note, 200)}`);
+  const printRow = (r) =>
+    console.log(`  ${STATUS_MARK[r.status] || "-"} ${r.engine.padEnd(w)} ${r.status.padEnd(5)} ${String(r.ms).padStart(5)}ms  ${oneLine(r.note, 200)}`);
+  const unverified = rows.filter((r) => r.unverified);
+  for (const r of rows) if (!r.unverified) printRow(r);
+  if (unverified.length) {
+    console.log("");
+    console.log("unverified over the wire (" + unverified.length + ") — request shape written from the docs,");
+    console.log("parser unit-tested, live endpoint never run. Treat these as unproven.");
+    for (const r of unverified) printRow(r);
   }
-  const skipped = rows.length - tested.length;
-  console.log(`\n${tested.length} tested, ${skipped} skipped, ${failed.length} failed, ${warned.length} warned`);
+  const skipped = rows.filter((r) => r.status === "SKIP").length - unverified.length;
+  console.log(`\n${tested.length} tested, ${skipped} skipped, ${unverified.length} unverified, ${failed.length} failed, ${warned.length} warned`);
   if (skipped > 0) {
     console.log(`– = optional engines with no key configured (${skipped}). Nothing is broken —`);
     console.log(`  set a key to enable one; each SKIP line above names the variable and signup URL.`);

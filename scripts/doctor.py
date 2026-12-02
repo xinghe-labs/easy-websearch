@@ -54,6 +54,12 @@ _INSTANCE_HINTS = {
 }
 
 
+# Engines whose request shape came from the provider docs and whose parser has
+# unit tests, but whose live endpoint never answered (no key at the time).
+# Reported apart so a green doctor is not read as "this endpoint is good".
+UNVERIFIED = {"zhihu", "zhihusite", "yandex", "claude", "deepseek"}
+
+
 def _missing_key_note(keys: list, flags: frozenset, key_urls: dict) -> str:
     """Explain why an engine is skipped, in words the user can act on.
 
@@ -224,6 +230,9 @@ def main() -> None:
         for fut in concurrent.futures.as_completed(futures):
             rows.append(fut.result())
     rows.sort(key=lambda r: list(ENGINES).index(r["engine"]))
+    for r in rows:
+        if r["status"] == "SKIP" and r["engine"] in UNVERIFIED:
+            r["unverified"] = True
 
     # A vertical engine that needs a specific query shape (deepwiki wants an
     # owner/repo) has not failed — the probe query simply does not apply.
@@ -266,7 +275,9 @@ def main() -> None:
             "strict": args.strict,
             "summary": {"tested": len(tested), "failed": len(failed),
                         "warned": len(warned),
-                        "skipped": len(rows) - len(tested)},
+                        "skipped": len([r for r in rows if r["status"] == "SKIP"
+                                                  and not r.get("unverified")]),
+                        "unverified": len([r for r in rows if r.get("unverified")])},
         }, ensure_ascii=False, indent=2))
     else:
         print(f"easy-websearch doctor — python {sys.version.split()[0]}"
@@ -274,12 +285,26 @@ def main() -> None:
               f"{' | strict' if args.strict else ''}")
         w = max(len(r["engine"]) for r in rows) + 2
         marks = {"OK": "✓", "FAIL": "✗", "WARN": "⚠", "SKIP": "–"}
-        for r in rows:
+        unverified = [r for r in rows if r.get("unverified")]
+
+        def print_row(r: dict) -> None:
             mark = marks.get(r["status"], "–")
             print(f"  {mark} {r['engine']:<{w}} {r['status']:<5} {r['ms']:>5}ms  {r['note']}")
-        skipped = len(rows) - len(tested)
-        print(f"\n{len(tested)} tested, {skipped} skipped, "
-              f"{len(failed)} failed, {len(warned)} warned")
+
+        for r in rows:
+            if not r.get("unverified"):
+                print_row(r)
+        if unverified:
+            print("")
+            print("unverified over the wire (" + str(len(unverified))
+                  + ") — request shape written from the docs,")
+            print("parser unit-tested, live endpoint never run. Treat these as unproven.")
+            for r in unverified:
+                print_row(r)
+        skipped = len([r for r in rows if r["status"] == "SKIP" and not r.get("unverified")])
+        print("\n" + str(len(tested)) + " tested, " + str(skipped) + " skipped, "
+              + str(len(unverified)) + " unverified, " + str(len(failed)) + " failed, "
+              + str(len(warned)) + " warned")
         if skipped > 0:
             print(f"– = optional engines with no key configured ({skipped}). Nothing is broken —")
             print("  set a key to enable one; each SKIP line above names the variable and signup URL.")
