@@ -128,7 +128,7 @@ because there is no signup page to send you to.
 | Modern search APIs | `kagi` (KAGI_API_KEY), `serpdive` (SERPDIVE_API_KEY), `valyu` (VALYU_API_KEY), `you` (YOU_API_KEY), `jina` (JINA_API_KEY), `search1api` (SEARCH1API_API_KEY), `searchinfinity` (SEARCHINFINITY_API_KEY), `querit` (QUERIT_API_KEY), `sofya` (SOFYA_API_KEY), `outcrawl` (OUTCRAWL_API_KEY), `ceramic` (CERAMIC_API_KEY), `tinyfish` (TINYFISH_API_KEY), `tabstack` (TABSTACK_API_KEY), `parallel` (PARALLEL_API_KEY), `deepseek` (DEEPSEEK_API_KEY), `kimi` (KIMI_API_KEY), `perplexity` (PERPLEXITY_API_KEY) |
 | LLM-native search | `openai` (OPENAI_API_KEY), `xai` (XAI_API_KEY), `gemini` (GEMINI_API_KEY), `mistral` (MISTRAL_API_KEY), `claude` (ANTHROPIC_API_KEY) |
 | Chinese Q&A / UGC | `zhihu` (ZHIHU_API_KEY) searches 知乎's global index with a native `publish_time>=` filter, so `--since` is exact; `zhihusite` (ZHIHU_API_KEY) is 站内 only |
-| Language-specific | `yandex` (YANDEX_API_KEY + YANDEX_FOLDER_ID) — the only engine that reaches ru/tr/kk/be/uz; `--lang` picks the market |
+| Language-specific | `yandex` (YANDEX_API_KEY + YANDEX_FOLDER_ID) — Yandex's own index for ru/tr/kk/be/uz; `--lang` picks the market. Keyless engines already return Cyrillic hits via Google/Bing, so this is a ranking improvement, not new coverage |
 | MCP-shaped | `baizhi` (BAIZHI_API_KEY), `zai` (ZAI_API_KEY) |
 | MCP-shaped, **keyless** | `deepwiki` (GitHub repo Q&A), `context7` (library docs) — auto tier, no key |
 | Self-hosted | `searxng` (SEARXNG_BASE_URL), `ninerouter` (NINEROUTER_BASE_URL) — endpoint, not a key |
@@ -340,6 +340,13 @@ Do not dump stdout or JSON at the user. Answer in this shape:
   public engines block datacenter IPs constantly. Never report WARN rows as
   "the search environment is broken"; mention them only if they explain a
   thin result set.
+- A separate `unverified over the wire` block lists engines whose request shape
+  came from the provider docs and whose parser is unit-tested, but whose live
+  endpoint has never answered (no key existed when they were added: `zhihu`,
+  `zhihusite`, `yandex`, `claude`, `deepseek`). They are counted apart from
+  `skipped` so a green doctor is never read as "this endpoint is known good".
+  If one of them fails after you set a key, that is new information — report it
+  rather than assuming the engine is broken for everyone.
 - `[not in default set]` in a doctor row means the engine is healthy but not
   part of the default pool — not a failure.
 

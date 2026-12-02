@@ -28,10 +28,14 @@ in history. npm keeps the versions it was published under
   the site `--site zhihu.com` could only reach indirectly through bing/baidu.
   `zhihu` takes a native `publish_time>=<unix>` filter, so `--since` is exact
   there instead of approximated. `yandex` (YANDEX_API_KEY + YANDEX_FOLDER_ID)
-  is the only engine that reaches ru/tr/kk/be/uz: `--lang` picks the market
+  adds Yandex's own index — keyless engines already return Cyrillic results
+  through Google/Bing, but not Yandex's ranking. `--lang` picks the market
   (`SEARCH_TYPE_RU`/`_TR`/`_KK`/`_BE`/`_UZ`, else `_COM`) and `--since` maps to
   Yandex's `PERIOD_*` buckets. `claude` (ANTHROPIC_API_KEY) completes the
   server-side search family alongside openai/xai/gemini/mistral.
+- `doctor` reports engines whose live endpoint has never answered in their
+  own `unverified over the wire` block, counted apart from `skipped`. A green
+  doctor no longer implies "this endpoint is known good".
 - `deepseek` now uses DeepSeek's two official shapes instead of the generic
   OpenAI-compatible one: `/v1/tools/search` (native `after:` time syntax,
   `rerank_score`/`authority` ranking) and `/anthropic/v1/messages`.
