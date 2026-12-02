@@ -7,7 +7,7 @@ the GitHub username.
 
 - [x] Repo live: `xinghe-labs/easy-websearch` (public, main, topics set)
 - [x] CI `engine-probe` enabled and passing
-- [x] `v1.1` tagged, `.github/releases/v0.1.1.md` written (tags keep their pre-renumbering names — see `CHANGELOG.md`)
+- [x] `v0.1.1` tagged, `.github/releases/v0.1.1.md` written (tags were renumbered from the original `v1.x` series — see `CHANGELOG.md`)
 
 ## 2. Skill directories + npm
 
