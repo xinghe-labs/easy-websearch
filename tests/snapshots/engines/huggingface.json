@@ -1,0 +1,12 @@
+{
+ "engine": "huggingface",
+ "query": "typescript satisfies operator",
+ "exchanges": [
+  {
+   "url": "https://huggingface.co/api/models?search=typescript+satisfies+operator&limit=10",
+   "status": 200,
+   "body": "[]"
+  }
+ ],
+ "hits": 0
+}

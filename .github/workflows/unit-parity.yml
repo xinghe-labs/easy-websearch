@@ -1,8 +1,13 @@
 name: unit-parity
 
 # Offline test matrix run in BOTH runtimes (node + python twins): pure
-# functions + SERP parser snapshots. Parser markup drift (engine HTML changes)
-# or a twin implementation drifting apart fails here before users hit it.
+# functions, SERP parser snapshots, the extraction corpus, and engine snapshots
+# (22 recorded real responses replayed through the real engines).
+#
+# Engine markup drift is the failure mode this exists for: a provider changes
+# its HTML, the parser tests still pass because their fixtures are trimmed by
+# hand, and the engine snapshots go red because theirs are whole responses.
+# Re-capture after a legitimate change with: node tests/capture.mjs
 
 on:
   push:

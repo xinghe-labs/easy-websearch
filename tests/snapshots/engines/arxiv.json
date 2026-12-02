@@ -1,0 +1,12 @@
+{
+ "engine": "arxiv",
+ "query": "typescript satisfies operator",
+ "exchanges": [
+  {
+   "url": "https://export.arxiv.org/api/query?search_query=all%3Atypescript+satisfies+operator&max_results=10",
+   "status": 403,
+   "body": "<!doctype html><meta charset=\"utf-8\"><meta name=viewport content=\"width=device-width, initial-scale=1\"><title>403</title>403 Forbidden"
+  }
+ ],
+ "expected_error": "HTTP 403"
+}

@@ -188,9 +188,28 @@ def set_force_direct(v: bool = True) -> None:
     _FORCE_DIRECT = v
 
 
+# Fixture seam (mirrors scripts/http.mjs setFetchStub). tests/engines_test.py
+# replays a recorded response through the real engine instead of reimplementing
+# its parsing. None in production, so the hot path is one identity check.
+_fetch_stub = None
+
+
+def set_fetch_stub(fn):
+    global _fetch_stub
+    _fetch_stub = fn
+
+
 def http_text(url: str, method: str = "GET", headers: dict | None = None,
               data: bytes | None = None, timeout: float = 8,
               direct: bool = False) -> tuple[int, str]:
+    if _fetch_stub is not None:
+        return _fetch_stub(url, method, headers, data, timeout, direct)
+    return _http_text_real(url, method, headers, data, timeout, direct)
+
+
+def _http_text_real(url: str, method: str = "GET", headers: dict | None = None,
+                    data: bytes | None = None, timeout: float = 8,
+                    direct: bool = False) -> tuple[int, str]:
     """Fetch an http(s) URL, return (status, body).
 
     Honors proxy env vars unless `direct` — Chinese engines (baidu/sogou) and
