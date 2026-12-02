@@ -16,6 +16,7 @@
  *   --queries "q1,q2,…"   explicit sub-queries (agent-provided, best quality)
  *   --depth 2             pages to fetch per sub-query (default 2)
  *   --lang zh|en          language boost
+ *   --since 7d            time window for the searches (see search --help)
  *   --max-searches 8      search budget cap (default 8)
  *   --max-fetches 12      fetch budget cap (default 12)
  *   --timeout 8           per-engine timeout (seconds)
@@ -30,12 +31,13 @@ import { fuseResults, assessEvidenceQuality, assessConfidence } from "./fuse.mjs
 import { smartTruncate, truncateText, estimateTokens, redactSecrets, fenceUntrusted } from "./safe-text.mjs";
 import { cacheGet, cacheSet, cacheEnabled } from "./cache.mjs";
 import { classifyFailure } from "./cooldown.mjs";
+import { parseTimeRange, daysOf } from "./time-range.mjs";
 
 
 // ────────────────────────────────────────────── CLI ──
 const argv = process.argv.slice(2);
-const USAGE = 'Usage: node scripts/research.mjs "question" [--queries "q1,q2,q3"] [--depth 2] [--lang zh] [--max-searches 8] [--max-fetches 12] [--excerpt-chars 2000] [--no-cache] [--json]';
-const flags = { queries: "", depth: 2, lang: "", maxSearches: 8, maxFetches: 12, timeout: 8, json: false, direct: false, excerptChars: 2000, noCache: false };
+const USAGE = 'Usage: node scripts/research.mjs "question" [--queries "q1,q2,q3"] [--depth 2] [--lang zh] [--since 7d] [--max-searches 8] [--max-fetches 12] [--excerpt-chars 2000] [--no-cache] [--json]';
+const flags = { queries: "", depth: 2, lang: "", since: "", maxSearches: 8, maxFetches: 12, timeout: 8, json: false, direct: false, excerptChars: 2000, noCache: false };
 const rest = [];
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -45,6 +47,7 @@ for (let i = 0; i < argv.length; i++) {
   if (a === "--queries") flags.queries = argv[++i] || "";
   else if (a === "--depth") flags.depth = parseInt(argv[++i], 10) || 2;
   else if (a === "--lang") flags.lang = argv[++i] || "";
+  else if (a === "--since") flags.since = argv[++i] || "";
   else if (a === "--max-searches") flags.maxSearches = parseInt(argv[++i], 10) || 8;
   else if (a === "--max-fetches") flags.maxFetches = parseInt(argv[++i], 10) || 12;
   else if (a === "--timeout") flags.timeout = parseInt(argv[++i], 10) || 8;
@@ -61,6 +64,10 @@ if (!question) {
 }
 
 if (flags.noCache) process.env.EASY_WEB_SEARCH_NO_CACHE = "1";
+// One window object for every sub-search: research is where "latest" matters
+// most, and the quality gate can only vouch for freshness if the searches were
+// actually filtered.
+flags.time = parseTimeRange(flags.since);
 if (flags.direct || process.env.EASY_WEB_SEARCH_DIRECT === "1") setForceDirect(true);
 
 
@@ -98,7 +105,7 @@ const urlHits = new Map(); // url → { engines: Set, count }
 async function runSearch(subQuery) {
   if (budget.searches >= flags.maxSearches) return null;
   budget.searches++;
-  const engineCtx = { query: subQuery, n: 5, days: 0, lang: flags.lang, timeout: flags.timeout * 1000, engines: "", json: true, site: [], excludeSite: [], direct: flags.direct, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k.endsWith('_API_KEY') || k === 'SEARXNG_BASE_URL')) };
+  const engineCtx = { query: subQuery, n: 5, days: daysOf(flags.time), time: flags.time, lang: flags.lang, timeout: flags.timeout * 1000, engines: "", json: true, site: [], excludeSite: [], direct: flags.direct, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k.endsWith('_API_KEY') || k === 'SEARXNG_BASE_URL')) };
   const engines = availableEngines("");
   const usable = engines.filter(name => {
     const e = ENGINES[name];
@@ -252,6 +259,9 @@ const evidencePack = {
   cache_enabled: cacheEnabled(),
   coverage: {},
 };
+// Only present when a window was asked for, so the shape stays stable for
+// callers that never use --since.
+if (flags.time) evidencePack.time_window = flags.time;
 
 // noop removed
 

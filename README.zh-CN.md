@@ -316,7 +316,9 @@ key 错误）。失败引擎会在后续默认搜索中被跳过，避免每次�
 
 - 基线 HTML 解析（DDG/Bing）在引擎改版时会失效——CI 每周探测并自动开
   issue，通常在用户撞上之前就能发现
-- `--days` 在 DDG 上是近似值（日/周/月粒度），Bing HTML 不支持
+- `--days` / `--since` 在 DDG 上是近似值（日/周/月粒度），Bing HTML、bingnews
+  以及垂直引擎（arxiv、github、hn、pubmed…）不支持。这些引擎照常运行，并在
+  `note` 里写 `time window not applied by this engine`，而不是假装过滤生效了
 - 百度/搜狗的反爬页对客户端指纹敏感：node 运行时稳定通过，python 运行时
   可能间歇命中验证页——这两个引擎会软失败，其他引擎兜底
 - 深度研究多步工作流文档在 v2 落地（`references/deep-research.md`）

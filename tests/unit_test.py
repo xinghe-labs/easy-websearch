@@ -38,6 +38,20 @@ from search import (  # noqa: E402
     route_auto,
 )
 from serp_fallback import generic_serp_hits  # noqa: E402
+from time_range import (  # noqa: E402
+    approximate_time_range,
+    bocha_freshness,
+    brave_freshness,
+    days_of,
+    ddg_df,
+    google_date_restrict,
+    iso_days_ago,
+    keenable_published_after,
+    parse_time_range,
+    searxng_time_range,
+    serp_google_tbs,
+    start_date_of,
+)
 
 passed = 0
 failed = 0
@@ -263,6 +277,37 @@ _POOLS = build_key_pools({"EASY_WEB_SEARCH_BRAVE_KEYS": "k1,k2",
                           "BRAVE_API_KEY": "k1,k2"})
 eq("keypool: 多 key 拆成轮换列表", _POOLS.get("BRAVE_API_KEY"), ["k1", "k2"])
 eq("keypool: 单 key 不建池", build_key_pools({"BRAVE_API_KEY": "only"}), {})
+
+# ── 时间窗口：一份输入，十一种 provider 方言 ──
+eq("time: week 是相对窗口", parse_time_range("week")["days"], 7)
+eq("time: 12h 折成半天", parse_time_range("12h")["days"], 0.5)
+eq("time: 2mo 折成 60 天", parse_time_range("2mo")["days"], 60)
+eq("time: 1y 折成 365 天", parse_time_range("1y")["days"], 365)
+eq("time: 绝对日期进 after", parse_time_range("2026-01-01")["after"], "2026-01-01")
+eq("time: 认不出就不过滤", parse_time_range("sometime"), None)
+eq("time: 空串当没给", parse_time_range(""), None)
+# 序列化必须与 node 双胞胎逐字节一致：整数值的天数不能变 7.0
+eq("time: JSON 形状与 node 一致", json.dumps(parse_time_range("week"), sort_keys=True), '{"days": 7}')
+eq("time: 半天序列化为 0.5", json.dumps(parse_time_range("12h"), sort_keys=True), '{"days": 0.5}')
+eq("time: 窗口天数可反推", days_of({"after": iso_days_ago(3)}), 3)
+eq("time: 起点优先用绝对日期", start_date_of({"after": "2026-01-01"}), "2026-01-01")
+eq("time: 相对窗口转成起点日期", start_date_of({"days": 2}), iso_days_ago(2))
+eq("time: 四档归并 day", approximate_time_range(2), "day")
+eq("time: 四档归并 week", approximate_time_range(14), "week")
+eq("time: 四档归并 month", approximate_time_range(90), "month")
+eq("time: 四档归并 year", approximate_time_range(91), "year")
+eq("time: brave 3 天→pw", brave_freshness({"days": 3}), "pw")
+eq("time: brave 绝对区间带今天", brave_freshness({"after": "2026-01-01"}),
+   f"2026-01-01to{iso_days_ago(0)}")
+eq("time: serper 3 天→qdr:w", serp_google_tbs({"days": 3}), "qdr:w")
+eq("time: serper 绝对日期→cdr", serp_google_tbs({"after": "2026-03-01"}), "cdr:1,cd_min:3/1/2026")
+eq("time: searxng 10 天→week", searxng_time_range({"days": 10}), "week")
+eq("time: keenable 7 天→7d", keenable_published_after({"days": 7}), "7d")
+eq("time: keenable 绝对日期原样", keenable_published_after({"after": "2026-01-01"}), "2026-01-01")
+eq("time: googlecse 7 天→d7", google_date_restrict({"days": 7}), "d7")
+eq("time: googlecse 90 天→m3", google_date_restrict({"days": 90}), "m3")
+eq("time: ddg 20 天→m", ddg_df({"days": 20}), "m")
+eq("time: bocha 100 天→oneYear", bocha_freshness({"days": 100}), "oneYear")
 
 # ── summary ──
 print(f"\n{passed} passed, {failed} failed")

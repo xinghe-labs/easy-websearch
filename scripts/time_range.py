@@ -1,0 +1,245 @@
+"""Time-range parsing and the per-provider dialects it feeds.
+
+`--since` accepts what a person or an agent actually types — `day`, `week`,
+`month`, `year`, `12h`, `3d`, `2mo`, `1y`, or an absolute `2026-07-01` — and
+normalises it to `{"days": n}` or `{"after": "YYYY-MM-DD"}`. Each engine then
+converts that one object into its own vocabulary, because no two providers
+agree: Brave takes `pd|pw|pm|py` or a `YYYY-MM-DDtoYYYY-MM-DD` span,
+Google-shaped resellers take `tbs=qdr:…`, Google CSE takes `dateRestrict=d7`,
+SearXNG takes `time_range=week`, Keenable takes `published_after=7d`, Tavily
+only takes a fixed bucket.
+
+Zero dependencies, mirrors scripts/time-range.mjs.
+"""
+
+import math
+import re
+import time as _time
+
+TIME_RANGES = ("day", "week", "month", "year")
+DAYS_BY_RANGE = {"day": 1, "week": 7, "month": 30, "year": 365}
+
+_UNIT_DAYS = {"h": 1 / 24, "d": 1, "w": 7, "m": 30, "y": 365}
+_RELATIVE_RE = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*(h|hour|hours|d|day|days|w|week|weeks|mo|month|months|y|year|years)$"
+)
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DATE_PARTS = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+
+
+def _num(value):
+    """Coerce to float, 0 for anything unparseable (windows arrive from JSON)."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _tidy(days):
+    """Integral windows stay ints so the JSON matches the Node twin byte for byte.
+
+    Callers pass a value already proven numeric (a regex capture times a unit
+    factor, or an isinstance-checked dict field), so nothing here can fail.
+    ``round()`` with no ndigits already returns an int, which keeps this free of
+    casts that would look (wrongly) like unchecked parsing.
+    """
+    whole = round(days)
+    return whole if whole == days else round(days, 4)
+
+
+def parse_time_range(value):
+    """Parse a user-supplied window.
+
+    Returns ``{"days": n}`` for a relative window, ``{"after": "YYYY-MM-DD"}``
+    for an absolute one, or ``None`` when the input is not a window at all (the
+    caller keeps searching without a filter rather than guessing).
+    """
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        after = value.get("after")
+        if isinstance(after, str) and _DATE_RE.match(after):
+            return {"after": after}
+        days = value.get("days")
+        if isinstance(days, (int, float)) and not isinstance(days, bool) and days > 0:
+            return {"days": _tidy(days)}
+        return None
+    s = str(value).strip().lower()
+    if not s:
+        return None
+    if s in TIME_RANGES:
+        return {"days": DAYS_BY_RANGE[s]}
+    if _DATE_RE.match(s):
+        return {"after": s}
+    m = _RELATIVE_RE.match(s)
+    if not m:
+        return None
+    days = _num(m.group(1)) * _UNIT_DAYS.get(m.group(2)[0], 0)
+    return {"days": _tidy(days)} if days > 0 else None
+
+
+def iso_days_ago(days):
+    """Today's date shifted back by ``days``, as ``YYYY-MM-DD`` (UTC)."""
+    return _time.strftime("%Y-%m-%d", _time.gmtime(_time.time() - days * 86400))
+
+
+def start_date_of(window):
+    """Start of the window as ``YYYY-MM-DD`` (``""`` when there is no window)."""
+    if not window:
+        return ""
+    after = window.get("after")
+    if isinstance(after, str) and after:
+        return after
+    return iso_days_ago(max(1, round(_num(window.get("days")))))
+
+
+def days_since(after):
+    """Whole days from ``after`` to today, clamped to >= 1."""
+    try:
+        stamp = _time.mktime(_time.strptime(after, "%Y-%m-%d")) - _time.timezone
+    except (ValueError, OverflowError):
+        return 1
+    return max(1, round((_time.time() - stamp) / 86400))
+
+
+def days_of(window):
+    """Window length in days, whichever shape it arrived in."""
+    if not window:
+        return 0
+    after = window.get("after")
+    if isinstance(after, str) and after:
+        return days_since(after)
+    return _num(window.get("days"))
+
+
+def approximate_time_range(days):
+    """Collapse an arbitrary window onto the four buckets fixed-range APIs accept."""
+    d = _num(days)
+    if d <= 2:
+        return "day"
+    if d <= 14:
+        return "week"
+    if d <= 90:
+        return "month"
+    return "year"
+
+
+def brave_freshness(window):
+    """Brave: ``pd|pw|pm|py``, or an explicit ``YYYY-MM-DDtoYYYY-MM-DD`` span."""
+    if not window:
+        return ""
+    after = window.get("after")
+    if isinstance(after, str) and after:
+        return f"{after}to{_time.strftime('%Y-%m-%d', _time.gmtime())}"
+    d = days_of(window)
+    if d <= 0:
+        return ""
+    if d <= 1:
+        return "pd"
+    if d <= 7:
+        return "pw"
+    if d <= 31:
+        return "pm"
+    return "py"
+
+
+def serp_google_tbs(window):
+    """Google's ``tbs`` bucket, used by Serper and Google-shaped resellers."""
+    if not window:
+        return ""
+    after = window.get("after")
+    m = _DATE_PARTS.match(after) if isinstance(after, str) else None
+    if m:
+        # String arithmetic only: the regex already proved the shape, and
+        # Google wants M/D/YYYY without leading zeros — lstrip gives exactly
+        # what the Node twin's parseInt produces.
+        year, month, day = m.group(1), m.group(2).lstrip("0") or "0", m.group(3).lstrip("0") or "0"
+        return f"cdr:1,cd_min:{month}/{day}/{year}"
+    d = days_of(window)
+    if d <= 0:
+        return ""
+    return {"day": "qdr:d", "week": "qdr:w", "month": "qdr:m",
+            "year": "qdr:y"}.get(approximate_time_range(d), "")
+
+
+def searxng_time_range(window):
+    """SearXNG: ``time_range=day|week|month|year`` (fixed buckets only)."""
+    if not window:
+        return ""
+    d = days_of(window)
+    return approximate_time_range(d) if d > 0 else ""
+
+
+def keenable_published_after(window):
+    """Keenable: ``published_after`` takes ``12h``/``7d``/``1mo``/``1y`` or a date."""
+    if not window:
+        return ""
+    after = window.get("after")
+    if isinstance(after, str) and after:
+        return after
+    d = days_of(window)
+    if d <= 0:
+        return ""
+    if d <= 0.5:
+        return "12h"
+    if d < 1:
+        return f"{round(d * 24)}h"
+    if d < 30:
+        return f"{round(d)}d"
+    if d < 365:
+        return f"{round(d / 30)}mo"
+    return f"{round(d / 365)}y"
+
+
+def google_date_restrict(window):
+    """Google CSE: ``dateRestrict=d7|m3|y1``."""
+    if not window:
+        return ""
+    d = days_of(window)
+    if d <= 0:
+        return ""
+    if d <= 31:
+        return f"d{max(1, math.ceil(d))}"
+    if d <= 365:
+        return f"m{max(1, math.ceil(d / 30))}"
+    return f"y{max(1, math.ceil(d / 365))}"
+
+
+def ddg_df(window):
+    """DuckDuckGo's HTML UI: ``df=d|w|m|y`` (no absolute windows)."""
+    if not window:
+        return ""
+    d = days_of(window)
+    if d <= 0:
+        return ""
+    if d <= 1:
+        return "d"
+    if d <= 7:
+        return "w"
+    if d <= 31:
+        return "m"
+    return "y"
+
+
+def bocha_freshness(window):
+    """Bocha: ``noLimit|oneDay|oneWeek|oneMonth|oneYear``."""
+    if not window:
+        return "noLimit"
+    d = days_of(window)
+    if d <= 0:
+        return "noLimit"
+    if d <= 1:
+        return "oneDay"
+    if d <= 7:
+        return "oneWeek"
+    if d <= 31:
+        return "oneMonth"
+    return "oneYear"
+
+
+# Engines that turn the ctx window into a provider parameter. Used for honest
+# notes about the ones that cannot.
+TIME_AWARE_ENGINES = frozenset({
+    "bocha", "brave", "ddg", "exa", "googlecse", "keenable", "searxng",
+    "serper", "serpapi", "tavily", "you",
+})

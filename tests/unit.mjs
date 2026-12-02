@@ -12,6 +12,11 @@ import { classifyFailure, parseResetDelay, parseKeyList } from "../scripts/coold
 import { decodeBody, isPublicAddress, parseCharset } from "../scripts/netio.mjs";
 import { genericSerpHits } from "../scripts/serp-fallback.mjs";
 import { installKeyPools } from "../scripts/search.mjs";
+import {
+  parseTimeRange, isoDaysAgo, startDateOf, daysOf, approximateTimeRange, braveFreshness,
+  serpGoogleTbs, searxngTimeRange, keenablePublishedAfter, googleDateRestrict, ddgDf,
+  bochaFreshness,
+} from "../scripts/time-range.mjs";
 
 let pass = 0, fail = 0;
 function ok(name, cond) {
@@ -229,6 +234,34 @@ installKeyPools();
 eq("keypool: 多 key 拆开并把首 key 留给引擎", process.env.BRAVE_API_KEY, "k1");
 for (const k of ["EASY_WEB_SEARCH_BRAVE_KEYS", "BRAVE_API_KEY"]) delete process.env[k];
 Object.assign(process.env, envBackup);
+
+// ── time windows: one input, eleven provider dialects ──
+eq("time: week 是相对窗口", parseTimeRange("week").days, 7);
+eq("time: 12h 折成半天", parseTimeRange("12h").days, 0.5);
+eq("time: 2mo 折成 60 天", parseTimeRange("2mo").days, 60);
+eq("time: 1y 折成 365 天", parseTimeRange("1y").days, 365);
+eq("time: 绝对日期进 after", parseTimeRange("2026-01-01").after, "2026-01-01");
+eq("time: 认不出就不过滤", parseTimeRange("sometime"), undefined);
+eq("time: 空串当没给", parseTimeRange(""), undefined);
+eq("time: 窗口天数可反推", daysOf({ after: isoDaysAgo(3) }), 3);
+eq("time: 起点优先用绝对日期", startDateOf({ after: "2026-01-01" }), "2026-01-01");
+eq("time: 相对窗口转成起点日期", startDateOf({ days: 2 }), isoDaysAgo(2));
+eq("time: 四档归并 day", approximateTimeRange(2), "day");
+eq("time: 四档归并 week", approximateTimeRange(14), "week");
+eq("time: 四档归并 month", approximateTimeRange(90), "month");
+eq("time: 四档归并 year", approximateTimeRange(91), "year");
+eq("time: brave 3 天→pw", braveFreshness({ days: 3 }), "pw");
+eq("time: brave 绝对区间带今天",
+  braveFreshness({ after: "2026-01-01" }), `2026-01-01to${isoDaysAgo(0)}`);
+eq("time: serper 3 天→qdr:w", serpGoogleTbs({ days: 3 }), "qdr:w");
+eq("time: serper 绝对日期→cdr", serpGoogleTbs({ after: "2026-03-01" }), "cdr:1,cd_min:3/1/2026");
+eq("time: searxng 10 天→week", searxngTimeRange({ days: 10 }), "week");
+eq("time: keenable 7 天→7d", keenablePublishedAfter({ days: 7 }), "7d");
+eq("time: keenable 绝对日期原样", keenablePublishedAfter({ after: "2026-01-01" }), "2026-01-01");
+eq("time: googlecse 7 天→d7", googleDateRestrict({ days: 7 }), "d7");
+eq("time: googlecse 90 天→m3", googleDateRestrict({ days: 90 }), "m3");
+eq("time: ddg 20 天→m", ddgDf({ days: 20 }), "m");
+eq("time: bocha 100 天→oneYear", bochaFreshness({ days: 100 }), "oneYear");
 
 // ── summary ──
 console.log(`\n${pass} passed, ${fail} failed`);

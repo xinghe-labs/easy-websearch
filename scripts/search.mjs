@@ -34,6 +34,11 @@ import { decodeBody, shouldBypassProxy } from "./netio.mjs";
 import { identifyQuery } from "./identifiers.mjs";
 import { genericSerpHits } from "./serp-fallback.mjs";
 import { truncateText, oneLine, redactSecrets } from "./safe-text.mjs";
+import {
+  parseTimeRange, startDateOf, daysOf, braveFreshness, serpGoogleTbs, searxngTimeRange,
+  keenablePublishedAfter, googleDateRestrict, ddgDf, bochaFreshness, approximateTimeRange,
+  TIME_AWARE_ENGINES,
+} from "./time-range.mjs";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
@@ -81,9 +86,9 @@ function loadConfig() {
 }
 
 // ---------------------------------------------------------------- args ----
-const USAGE = 'Usage: node search.mjs "query" [-n 10] [--days 7] [--site d] [--exclude-site d] [--lang zh] [--engine ddg,bing] [--timeout 8] [--no-cooldown] [--direct] [--json]';
+const USAGE = 'Usage: node search.mjs "query" [-n 10] [--days 7] [--since 7d|2026-01-01] [--site d] [--exclude-site d] [--lang zh] [--engine ddg,bing] [--timeout 8] [--no-cooldown] [--direct] [--json]';
 
-const VALUE_FLAGS = new Set(["-n", "--num", "--days", "--site", "--exclude-site", "--lang", "--engine", "--timeout", "--max-per-domain"]);
+const VALUE_FLAGS = new Set(["-n", "--num", "--days", "--since", "--site", "--exclude-site", "--lang", "--engine", "--timeout", "--max-per-domain"]);
 const KNOWN_FLAGS = new Set([...VALUE_FLAGS, "--json", "--no-cooldown", "--no-dedupe", "--direct", "--fast", "--help", "-h"]);
 
 // What people actually type vs what the registry calls it.
@@ -166,7 +171,10 @@ Engines (${names.length} total):
 
 Options:
   -n, --num <k>           max results (default 10)
-  --days <n>              time window (ddg: day/week/month; exa: exact; bocha: freshness)
+  --days <n>              time window in days
+  --since <when>          time window: day|week|month|year, 12h|3d|2mo|1y, or
+                          2026-01-01. Honoured by: ${[...TIME_AWARE_ENGINES].join(", ")}.
+                          Other engines still run and say they ignored it.
   --site <domain>         restrict to domain (repeatable)
   --exclude-site <domain> exclude domain (repeatable)
   --lang <zh|en>          language/region boost
@@ -205,6 +213,7 @@ function parseArgs(argv) {
     }
     if (a === "-n" || a === "--num") args.n = parseInt(argv[++i], 10) || 10;
     else if (a === "--days") args.days = parseInt(argv[++i], 10) || 0;
+    else if (a === "--since") args.since = argv[++i];
     else if (a === "--site") args.site.push(argv[++i]);
     else if (a === "--exclude-site") args.excludeSite.push(argv[++i]);
     else if (a === "--lang") args.lang = argv[++i];
@@ -219,6 +228,10 @@ function parseArgs(argv) {
     else rest.push(a);
   }
   args.query = rest.join(" ").trim();
+  // --since is the richer spelling (12h / 3d / 2mo / 1y / 2026-01-01);
+  // --days stays a plain integer so existing callers keep working. Both
+  // collapse into one window object the engines can translate.
+  args.time = parseTimeRange(args.since) || (args.days > 0 ? { days: args.days } : undefined);
   return args;
 }
 
@@ -500,7 +513,8 @@ function ddgParams(ctx) {
   const params = new URLSearchParams({ q: ctx.query, nost: "1" });
   if (ctx.lang === "zh") params.set("kl", "cn-zh");
   else if (ctx.lang === "en") params.set("kl", "us-en");
-  if (ctx.days > 0) params.set("df", ctx.days <= 1 ? "d" : ctx.days <= 7 ? "w" : "m");
+  const df = ddgDf(ctx.time);
+  if (df) params.set("df", df);
   return params;
 }
 
@@ -745,6 +759,10 @@ function parseBingRss(ctx, body) {
 async function engineBrave(ctx) {
   const p = new URLSearchParams({ q: ctx.query, count: String(Math.min(ctx.n, 20)) });
   if (ctx.lang === "zh") { p.set("country", "cn"); p.set("search_lang", "zh-hans"); }
+  // Brave is the only provider that takes an absolute span, so a --since date
+  // is honoured exactly here instead of being rounded to a bucket.
+  const freshness = braveFreshness(ctx.time);
+  if (freshness) p.set("freshness", freshness);
   const { status, body, retryAfterMs } = await fetchText(`https://api.search.brave.com/res/v1/web/search?${p}`, {
     headers: { accept: "application/json", "x-subscription-token": process.env.BRAVE_API_KEY },
     timeout: ctx.timeout,
@@ -756,6 +774,8 @@ async function engineBrave(ctx) {
 
 async function engineTavily(ctx) {
   const payload = { api_key: process.env.TAVILY_API_KEY, query: ctx.query, max_results: Math.min(ctx.n, 20) };
+  // Tavily only understands the four fixed buckets.
+  if (daysOf(ctx.time) > 0) payload.time_range = approximateTimeRange(daysOf(ctx.time));
   const { status, body, retryAfterMs } = await fetchText("https://api.tavily.com/search", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -770,6 +790,8 @@ async function engineTavily(ctx) {
 async function engineSerper(ctx) {
   const payload = { q: ctx.query, num: Math.min(ctx.n, 20) };
   if (ctx.lang === "zh") { payload.gl = "cn"; payload.hl = "zh-cn"; }
+  const tbs = serpGoogleTbs(ctx.time);
+  if (tbs) payload.tbs = tbs;
   const { status, body, retryAfterMs } = await fetchText("https://google.serper.dev/search", {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": process.env.SERPER_API_KEY },
@@ -970,10 +992,8 @@ async function engineExaMcp(ctx) {
 
 async function engineExa(ctx) {
   const payload = { query: ctx.query, numResults: Math.min(ctx.n, 20) };
-  if (ctx.days > 0) {
-    const d = new Date(Date.now() - ctx.days * 86400000).toISOString().slice(0, 10);
-    payload.startPublishedDate = d;
-  }
+  const startDate = startDateOf(ctx.time);
+  if (startDate) payload.startPublishedDate = startDate;
   const { status, body, retryAfterMs } = await fetchText("https://api.exa.ai/search", {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": process.env.EXA_API_KEY },
@@ -1008,6 +1028,8 @@ async function engineKeenable(ctx) {
     max_results: Math.min(Math.max(ctx.n, 1), 50),
     snippet_max_length: 400,
   };
+  const publishedAfter = keenablePublishedAfter(ctx.time);
+  if (publishedAfter) payload.published_after = publishedAfter;
   const headers = { "content-type": "application/json" };
   if (keyed) headers["x-api-key"] = process.env.KEENABLE_API_KEY;
   else headers["x-keenable-title"] = "easy-websearch"; // required for keyless
@@ -1044,8 +1066,7 @@ async function engineFirecrawl(ctx) {
 
 async function engineBocha(ctx) {
   // freshness: noLimit | oneDay | oneWeek | oneMonth | oneYear
-  const d = ctx.days;
-  const freshness = d <= 0 ? "noLimit" : d <= 1 ? "oneDay" : d <= 7 ? "oneWeek" : d <= 31 ? "oneMonth" : "oneYear";
+  const freshness = bochaFreshness(ctx.time);
   const payload = { query: ctx.query, freshness, summary: false, count: Math.min(Math.max(ctx.n, 1), 50) };
   const { status, body, retryAfterMs } = await fetchText("https://api.bochaai.com/v1/web-search", {
     method: "POST",
@@ -1673,6 +1694,8 @@ async function engineGoogleCse(ctx) {
   const p = new URLSearchParams({ key: process.env.GOOGLE_API_KEY, cx, q: ctx.query, num: String(Math.min(Math.max(ctx.n, 1), 10)) });
   if (ctx.lang === "zh") p.set("hl", "zh-CN");
   else if (ctx.lang === "en") p.set("hl", "en");
+  const dateRestrict = googleDateRestrict(ctx.time);
+  if (dateRestrict) p.set("dateRestrict", dateRestrict);
   const { status, body, retryAfterMs } = await fetchText(`https://www.googleapis.com/customsearch/v1?${p}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
@@ -1781,9 +1804,10 @@ async function engineSearxng(ctx) {
   }
   const { base, authorization } = searxngBaseAndAuth(process.env.SEARXNG_BASE_URL);
   const params = new URLSearchParams({ q: ctx.query, format: "json" });
-  // HF 无中文界面: lang=zh 时仍用英文搜索(0 结果是 HF 侧现实)
-  if (ctx.lang === "en") params.set("language", "en");
+  if (ctx.lang === "zh") params.set("language", "zh-CN");
   else if (ctx.lang === "en") params.set("language", "en");
+  const timeRange = searxngTimeRange(ctx.time);
+  if (timeRange) params.set("time_range", timeRange);
   const { status, body, retryAfterMs } = await fetchText(`${base}/search?${params.toString()}`, {
     timeout: ctx.timeout,
     headers: { accept: "application/json", ...(authorization && { authorization }) },
@@ -2224,11 +2248,12 @@ async function main() {
     if (s.ok && s.count === 0) s.note = "reachable, no hits for this query";
   }
 
-  // --days is not supported by every engine — say so instead of silently
-  // ignoring it.
-  if (args.days > 0) {
+  // A time window is only honoured by engines that have a provider parameter
+  // for it (see TIME_AWARE_ENGINES). Say so per engine instead of letting a
+  // filtered search look unfiltered.
+  if (args.time) {
     for (const s of statuses) {
-      if (s.name === "bing" && s.ok) s.note = "days ignored by bing";
+      if (s.ok && !TIME_AWARE_ENGINES.has(s.name)) s.note = "time window not applied by this engine";
     }
   }
 
