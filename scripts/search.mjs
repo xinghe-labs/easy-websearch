@@ -31,6 +31,7 @@ import {
   classifyFailure, cooldownMsFor, describeKind, FAILURE_KIND, KeyPool, numOr, parseKeyList,
 } from "./cooldown.mjs";
 import { decodeBody, shouldBypassProxy } from "./netio.mjs";
+import { identifyQuery } from "./identifiers.mjs";
 import { genericSerpHits } from "./serp-fallback.mjs";
 import { truncateText, oneLine, redactSecrets } from "./safe-text.mjs";
 
@@ -1481,15 +1482,23 @@ async function engineJuejin(ctx) {
   return out;
 }
 
+/**
+ * arXiv query params. An arXiv id is a lookup, not a topic: `all:2401.12345`
+ * matches nothing, so the id has to go through id_list instead.
+ */
+export function arxivQueryParams(ctx) {
+  const ident = identifyQuery(ctx.query);
+  if (ident && ident.kind === "arxiv") return { id_list: ident.value, max_results: "1" };
+  // Vertical engines index English — prefer the extracted ASCII run when routing
+  // supplied one, but never rewrite the general-web query.
+  return { search_query: `all:${ctx.intlQuery || ctx.query}`, max_results: String(Math.min(ctx.n, 10)) };
+}
+
 async function engineArxiv(ctx) {
-  // Vertical engines index English — prefer the extracted ASCII run when
-  // routing supplied one, but never rewrite the general-web query.
-  const q = ctx.intlQuery || ctx.query;
-  const params = new URLSearchParams({
-    search_query: `all:${q}`,
-    max_results: String(Math.min(ctx.n, 10)),
-  });
-  const { status, body, retryAfterMs } = await fetchText(`http://export.arxiv.org/api/query?${params}`, {
+  const params = new URLSearchParams(arxivQueryParams(ctx));
+  // https directly: arXiv answers the plain-http endpoint with a 301, and every
+  // hop costs a round trip on an 8s budget.
+  const { status, body, retryAfterMs } = await fetchText(`https://export.arxiv.org/api/query?${params}`, {
     timeout: ctx.timeout,
   });
   if (status !== 200) throw httpStatusError(status, retryAfterMs);
@@ -1839,8 +1848,20 @@ function rotationExpired(deadline) {
   return Date.now() >= deadline;
 }
 
+/** Engines that can answer a whole-query identifier lookup exactly. */
+function routeIdentifier(ident) {
+  return ident.kind === "arxiv"
+    ? ["arxiv", "semanticscholar", "openalex"]
+    : ["crossref", "openalex", "semanticscholar"];
+}
+
 function routeAuto(query) {
   const add = [];
+  // A query that IS an identifier is a resolver lookup: route to the engines
+  // that can answer it exactly and skip keyword routing, which would otherwise
+  // fire on words inside the id or on the topic of the paper.
+  const ident = identifyQuery(query);
+  if (ident) return { engines: routeIdentifier(ident), intlQuery: extractIntlQuery(query) };
   const q = query.toLowerCase();
   const repoQuery = /(github|gitee|开源仓库|源码|repo\b|open[- ]?source)/.test(q);
   if (repoQuery) {
@@ -2107,7 +2128,7 @@ async function main() {
         return { name, ok: true, count: results.length, ms: Date.now() - t0, results, error: "", ...(attempts > 1 ? { attempts } : {}) };
       } catch (err) {
         lastErr = err;
-        const kind = classifyFailure(err);
+        const kind = classifyFailure(err, undefined, { keyless: !keyEnv });
         if (keyEnv && pool) keyPool.fail(process.env[keyEnv], kind, { resetMs: err.resetMs ?? null, reason: err.message });
         // Another key helps only for a dead or exhausted credential. A block,
         // a timeout or a 5xx would fail identically with the next key.
@@ -2117,7 +2138,7 @@ async function main() {
         process.env[keyEnv] = next;
       }
     }
-    const kind = classifyFailure(lastErr);
+    const kind = classifyFailure(lastErr, undefined, { keyless: !keyEnv });
     return {
       name, ok: false, count: 0, ms: Date.now() - t0, results: [],
       // Error strings end up in JSON, logs and bug reports — mask credentials.

@@ -60,6 +60,16 @@ Port of the hardening set proven in `dsh-free-search`, both runtimes (parity):
   DDG's HTTP 202 challenge page is now reported as `blocked`, not `unknown`.
 - **Cross-engine diversity** is interleaved rather than blocked: a domain's
   2nd/3rd hits are spread out, and subdomains collapse to one eTLD+1.
+- **Scholar identifiers**: a DOI or arXiv id in the query is treated as a
+  lookup, not a topic — routed to `crossref openalex semanticscholar` (+ `arxiv`
+  for an id) and passed as `id_list`. `normalizeUrl` folds
+  `arxiv.org/pdf/<id>v2.pdf` → `arxiv.org/abs/<id>` and lowercases the DOI
+  suffix, so three engines reporting one paper collapse to one row.
+- Fixed: `search.py` crashed on any OpenAlex work without a host venue
+  (`source: null`), losing the whole engine on a DOI query; a **keyless**
+  engine answering 401/403 is now benched as `blocked` (5 m) instead of `auth`
+  (6 h), so one Cloudflare minute can no longer remove a working engine for the
+  day; the arXiv export endpoint is queried over https (http cost a 301 hop).
 
 ## [1.9.0] — 2026-11-09
 

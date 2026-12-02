@@ -10,6 +10,8 @@ sort by score" before.
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from identifiers import arxiv_identifier, doi_identifier, without_arxiv_version
+
 # Tracking parameters that never change the document. Dropping them is what
 # lets two URLs for the same article fuse into one hit. Matching is by exact
 # name (plus explicit prefixes) because the old prefix regex swallowed real
@@ -33,12 +35,38 @@ def is_tracking_param(name):
     return k in TRACKING_EXACT or bool(TRACKING_PREFIX.match(k))
 
 
+def canonical_identifier_url(u):
+    """Collapse the many spellings of one scholarly identifier onto its
+    canonical landing page, or return None when the URL is not a resolver.
+
+    arXiv links arrive as /abs, /pdf, /html and /format, with or without a
+    version suffix; a paper cited by two engines would otherwise count as two
+    sources.
+    """
+    try:
+        parts = urlsplit(u)
+    except ValueError:
+        return None
+    if parts.username or parts.password:
+        return None
+    doi = doi_identifier(u)
+    if doi:
+        return f"https://doi.org/{doi}"
+    arxiv = arxiv_identifier(u)
+    if arxiv:
+        return f"https://arxiv.org/abs/{without_arxiv_version(arxiv)}"
+    return None
+
+
 def normalize_url(u):
     """Canonical dedupe key: no tracking params, no fragment, no trailing slash.
 
     Query order is preserved on purpose: the result is also the URL a user
     clicks, and reordering parameters rewrites citations for no dedupe gain.
     """
+    canonical = canonical_identifier_url(u)
+    if canonical:
+        return canonical
     try:
         parts = urlsplit(u)
         query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
