@@ -423,5 +423,30 @@ else
 fi
 kill $SRV 2>/dev/null
 
+# --- MCP server surface (offline: no engine is contacted) ---
+echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | node server.mjs 2>/dev/null | json "
+const names = d.result.tools.map(t => t.name).sort();
+const want = ['deep_research','engine_status','read_page','web_search'];
+if (JSON.stringify(names) !== JSON.stringify(want)) { console.error(names); process.exit(1); }
+const ws = d.result.tools.find(t => t.name === 'web_search').inputSchema.properties;
+// The MCP surface must expose what the CLI can do, or agents cannot reach it.
+for (const k of ['site','exclude_site','since','fast']) {
+  if (!(k in ws)) { console.error('web_search missing ' + k); process.exit(1); }
+}"; check "mcp tools/list exposes 4 tools and the search filters" $?
+
+echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"engine_status","arguments":{}}}' \
+  | node server.mjs 2>/dev/null | json "
+const p = JSON.parse(d.result.content[0].text);
+if (!(p.total > 0 && Array.isArray(p.engines))) process.exit(1);
+if (!p.engines.every(e => 'tier' in e && 'key_configured' in e)) process.exit(1);"; check "mcp engine_status static inventory" $?
+
+echo '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"web_search","arguments":{}}}' \
+  | node server.mjs 2>/dev/null | json "
+if (!/query/.test(d.result.content[0].text)) process.exit(1);"; check "mcp web_search rejects a missing query" $?
+
+echo '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nope","arguments":{}}}' \
+  | node server.mjs 2>/dev/null | json "
+if (!d.error) process.exit(1);"; check "mcp unknown tool returns a JSON-RPC error" $?
+
 echo; echo "== $PASS passed, $FAIL failed =="
 exit $FAIL

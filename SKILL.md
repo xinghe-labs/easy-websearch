@@ -528,6 +528,13 @@ loudly instead of silently.
 **2) MCP server** — `server.mjs`, JSON-RPC 2.0 over stdio, four tools:
 `web_search`, `read_page`, `deep_research`, `engine_status`.
 
+`web_search` accepts `query`, `lang`, `n`, `engines`, `site`, `exclude_site`,
+`since` (same windows as the CLI), `days`, `fast`, `direct`. `deep_research`
+accepts `question`, `queries`, `depth`, `lang`, `since`, `max_searches`,
+`max_fetches`. `engine_status` is a static inventory of keys and cooldowns;
+pass `probe: true` to run a live check of every engine (add `direct: true` to
+answer "would this work without my proxy?").
+
 ```json
 {"mcpServers":{"easy-websearch":{"command":"node","args":["<path>/server.mjs"]}}}
 ```

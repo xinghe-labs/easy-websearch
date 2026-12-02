@@ -50,7 +50,11 @@ const TOOLS = [
         lang: { type: "string", enum: ["zh", "en"], description: "Language/region boost" },
         n: { type: "number", description: "Max results (default 10)", default: 10 },
         engines: { type: "string", description: "Comma-separated engine names to restrict/enable" },
-        days: { type: "number", description: "Time window in days" },
+        site: { type: "string", description: "Only return hits from these domains (comma-separated)" },
+        exclude_site: { type: "string", description: "Drop hits from these domains (comma-separated)" },
+        since: { type: "string", description: "Time window: day|week|month|year, 12h|3d|2mo|1y, or 2026-01-01. Applied only by engines that support it; the rest report a note." },
+        days: { type: "number", description: "Time window in days (same as since, legacy form)" },
+        fast: { type: "boolean", description: "Small pool, short timeout — for quick lookups" },
         direct: { type: "boolean", description: "Bypass proxy for all engines" },
       },
       required: ["query"],
@@ -89,8 +93,17 @@ const TOOLS = [
   },
   {
     name: "engine_status",
-    description: "Engine health check — which engines are reachable, which keys are configured, cooldown state.",
-    inputSchema: { type: "object", properties: {} },
+    description:
+      "Engine health check — which engines are reachable, which keys are configured, " +
+      "cooldown state. Static inventory by default; `probe: true` runs a live check " +
+      "(one tiny query per engine, a few seconds) and reports OK/SKIP/WARN/FAIL.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        probe: { type: "boolean", description: "Live-test every engine instead of reporting configuration only" },
+        direct: { type: "boolean", description: "With probe: bypass the proxy (answers \"would this work without my proxy?\")" },
+      },
+    },
   },
 ];
 
@@ -125,14 +138,24 @@ function runCli(script, args, { timeoutMs = 90_000 } = {}) {
 
 const textResult = (text) => ({ content: [{ type: "text", text }] });
 
+/** Append `flag value` only when the caller supplied one. */
+function pushFlag(cliArgs, flag, value) {
+  if (value) cliArgs.push(flag, String(value));
+}
+
 async function toolWebSearch(args) {
-  const { query, lang, n = 10, engines: engineFilter, days = 0, direct = false } = args;
+  const { query, lang, n = 10, engines: engineFilter, days = 0, direct = false,
+    site, exclude_site: excludeSite, since, fast } = args;
   if (!query || typeof query !== "string") return textResult("Error: `query` is required");
 
   const cliArgs = [query, "--json", "-n", String(Math.min(Math.max(Number(n) || 10, 1), 50))];
-  if (lang) cliArgs.push("--lang", String(lang));
-  if (days) cliArgs.push("--days", String(days));
-  if (engineFilter) cliArgs.push("--engine", String(engineFilter));
+  pushFlag(cliArgs, "--lang", lang);
+  pushFlag(cliArgs, "--days", days);
+  pushFlag(cliArgs, "--since", since);
+  pushFlag(cliArgs, "--site", site);
+  pushFlag(cliArgs, "--exclude-site", excludeSite);
+  pushFlag(cliArgs, "--engine", engineFilter);
+  if (fast) cliArgs.push("--fast");
   if (direct) cliArgs.push("--direct");
 
   const { code, stdout, stderr, timedOut } = await runCli("search.mjs", cliArgs);
@@ -161,11 +184,14 @@ async function toolReadPage(args) {
 }
 
 async function toolDeepResearch(args) {
-  const { question, queries, depth = 2, lang } = args;
+  const { question, queries, depth = 2, lang, since, max_searches: maxSearches, max_fetches: maxFetches } = args;
   if (!question || typeof question !== "string") return textResult("Error: `question` is required");
   const cliArgs = [question, "--json", "--depth", String(Math.min(Math.max(Number(depth) || 2, 1), 5))];
-  if (queries) cliArgs.push("--queries", String(queries));
-  if (lang) cliArgs.push("--lang", String(lang));
+  pushFlag(cliArgs, "--queries", queries);
+  pushFlag(cliArgs, "--lang", lang);
+  pushFlag(cliArgs, "--since", since);
+  if (maxSearches) cliArgs.push("--max-searches", String(Math.min(Math.max(Number(maxSearches) || 8, 1), 20)));
+  if (maxFetches) cliArgs.push("--max-fetches", String(Math.min(Math.max(Number(maxFetches) || 12, 0), 30)));
 
   const { code, stdout, stderr, timedOut } = await runCli("research.mjs", cliArgs, { timeoutMs: 300_000 });
   if (timedOut) return textResult("Error: deep_research timed out after 300s");
@@ -177,41 +203,58 @@ async function toolDeepResearch(args) {
 }
 
 
-function toolEngineStatus() {
+/** Tier label for the static inventory (baseline / keyed / auto / backup). */
+function engineTier(e) {
+  if (typeof e !== "object") return "baseline";
+  if (e.backup) return "backup";
+  if (e.auto) return "auto";
+  return e.key ? "keyed" : "baseline";
+}
+
+function staticEngineInventory() {
   // Cooldown state is part of engine health: an engine that is benched for 6h
   // after a 401 looks identical to a healthy one if we only report keys.
   let cooldown = {};
   try { cooldown = JSON.parse(readFileSync(cooldownPath(), "utf8")) || {}; } catch { /* none */ }
+  const now = Date.now();
   const engines = Object.keys(ENGINES).map((name) => {
     const e = ENGINES[name];
     const key = typeof e === "object" ? e.key : null;
-    const tier = typeof e === "object"
-      ? (e.backup ? "backup" : e.auto ? "auto" : key ? "keyed" : "baseline")
-      : "baseline";
     const keys = key ? parseKeyList(process.env[key] || "").length : 0;
     const cd = cooldown[name];
-    const cdActive = Boolean(cd?.until && cd.until > Date.now());
+    const cdActive = Boolean(cd?.until && cd.until > now);
     return {
-      name, tier,
+      name, tier: engineTier(e),
       key_configured: key ? keys > 0 : true,
       key_env: key || null,
       ...(keys > 1 ? { key_pool: keys } : {}),
       ...(cdActive ? {
         cooldown: {
           until: new Date(cd.until).toISOString(),
-          minutes_left: Math.ceil((cd.until - Date.now()) / 60000),
+          minutes_left: Math.ceil((cd.until - now) / 60000),
           kind: cd.kind ? describeKind(cd.kind) : "unknown",
           reason: cd.reason || "",
         },
       } : {}),
     };
   });
-  return {
-    content: [{
-      type: "text",
-      text: JSON.stringify({ total: engines.length, engines }, null, 2),
-    }],
-  };
+  return { total: engines.length, engines };
+}
+
+async function toolEngineStatus(args = {}) {
+  if (!args.probe) {
+    return textResult(JSON.stringify(staticEngineInventory(), null, 2));
+  }
+  // A live probe spawns doctor, which needs seconds: only on request.
+  const cliArgs = ["--json"];
+  if (args.direct) cliArgs.push("--direct");
+  const { code, stdout, stderr, timedOut } = await runCli("doctor.mjs", cliArgs, { timeoutMs: 180_000 });
+  if (timedOut) return textResult("Error: engine probe timed out after 180s");
+  try {
+    return textResult(JSON.stringify(JSON.parse(stdout), null, 2));
+  } catch {
+    return textResult(`Error: probe failed (exit ${code})${stderr ? `: ${stderr.trim().slice(0, 300)}` : ""}`);
+  }
 }
 
 const TOOL_HANDLERS = {
