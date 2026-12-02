@@ -14,7 +14,7 @@ the GitHub username.
 | Channel | How | Priority |
 |---|---|---|
 | [skills.sh](https://skills.sh) | Auto-lists repos installable via `npx skills add <you>/easy-websearch` — verify after push | ⭐ highest traffic |
-| [npm](https://www.npmjs.com/package/easy-websearch) | ⚠️ LIVE but stale — npm 上最新是 `easy-websearch@1.9.0`（旧编号）。发版自动发布：`publish-npm` workflow 在 release published 时触发，**需要 repo secret `NPM_TOKEN`**（Settings → Secrets and variables → Actions → New repository secret；granular token，Publish 权限 + 限定 `easy-websearch` 包）。没配 token 时 workflow 不再报错，而是输出 `skipping npm publish — NPM_TOKEN secret is not configured` 并显示为通过。手动发布：`npm publish --access public` | ⭐ highest traffic |
+| [npm](https://www.npmjs.com/package/easy-websearch) | ✅ LIVE — `easy-websearch@0.2.3`, `latest` dist-tag points at it. 发版自动发布：`publish-npm` workflow 在 release published 时触发，repo secret `NPM_TOKEN` 已配置。跳过而不是报错的三种情况：tag ≠ `package.json` 版本、版本已在 npm 上、token 缺失。手动发布：`npm publish --access public --tag latest`（低于当前 latest 的新版本必须显式给 `--tag`，否则 npm 拒绝）。注意 `1.9.0` 等旧编号版本仍留在 npm 历史里，可以 `npm dist-tag add easy-websearch@<v> latest` 随时切换 | ⭐ highest traffic |
 | [awesomeskill.ai](https://awesomeskill.ai) | Submit URL via site form (`/submit`) | high |
 | [ComposioHQ/awesome-claude-skills](https://github.com/ComposioHQ/awesome-claude-skills) | PR adding entry to the curated list | high |
 | [agentscli marketplace](https://marketplace.agentscli.com/submit) | Submit via form (需登录) | medium |
