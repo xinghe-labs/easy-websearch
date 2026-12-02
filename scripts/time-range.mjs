@@ -166,8 +166,38 @@ export function bochaFreshness(time) {
   return "oneYear";
 }
 
+/**
+ * Baidu: `gpc=stf=<from>,<to>|stftype=1`, bounds in unix **seconds**.
+ * Baidu takes an exact window rather than a bucket, so no rounding is needed.
+ * Same dialect SearXNG's baidu engine emits (searx/engines/baidu.py:113).
+ */
+export function baiduGpc(time) {
+  if (!time) return "";
+  const days = daysOf(time);
+  if (!(days > 0)) return "";
+  const to = Math.floor(Date.now() / 1000);
+  const from = to - Math.round(days * 86400);
+  return `stf=${from},${to}|stftype=1`;
+}
+
+/** 360 Search: `adv_t=d|w|m|y` (buckets only). */
+export function so360AdvTime(time) {
+  if (!time) return "";
+  const d = daysOf(time);
+  if (!(d > 0)) return "";
+  return { day: "d", week: "w", month: "m", year: "y" }[approximateTimeRange(d)] || "";
+}
+
+/** Sogou web: `s_from=inttime_<bucket>` together with `tsn=1`. */
+export function sogouTimeParams(time) {
+  if (!time) return null;
+  const d = daysOf(time);
+  if (!(d > 0)) return null;
+  return { s_from: `inttime_${approximateTimeRange(d)}`, tsn: "1" };
+}
+
 /** Engines that turn `ctx.time` into a provider parameter. Used for honest notes. */
 export const TIME_AWARE_ENGINES = new Set([
-  "bocha", "brave", "ddg", "exa", "googlecse", "keenable", "searxng",
-  "serper", "serpapi", "tavily", "you",
+  "baidu", "bocha", "brave", "ddg", "exa", "googlecse", "keenable",
+  "searxng", "serper", "serpapi", "so360", "sogouweb", "tavily", "you",
 ]);

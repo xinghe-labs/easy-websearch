@@ -116,6 +116,12 @@ Beyond the ones above, 31 more providers are wired and dormant until their key
 exists. `doctor` lists each one as `SKIP … get it: <url>`, and `--engine <name>`
 without the key answers `"<ENV> not set"` instead of failing obscurely.
 
+Two of them take an **endpoint, not a credential** — `searxng`
+(`SEARXNG_BASE_URL`) and `ninerouter` (`NINEROUTER_BASE_URL`). They show up
+under a separate `self-hosted` tier in `--help` and `engine_status`, and
+`doctor` says *"point it at your own instance"* rather than *"get it: <url>"*,
+because there is no signup page to send you to.
+
 | Group | Engines (env var) |
 |---|---|
 | Google SERP resellers | `serpapi` (SERPAPI_API_KEY), `serpbase` (SERPBASE_API_KEY), `searchapi` (SEARCHAPI_API_KEY), `serply` (SERPLY_API_KEY), `xcrawl` (XCRAWL_API_KEY) |
@@ -123,7 +129,8 @@ without the key answers `"<ENV> not set"` instead of failing obscurely.
 | LLM-native search | `openai` (OPENAI_API_KEY), `xai` (XAI_API_KEY), `gemini` (GEMINI_API_KEY), `mistral` (MISTRAL_API_KEY) |
 | MCP-shaped | `baizhi` (BAIZHI_API_KEY), `zai` (ZAI_API_KEY) |
 | MCP-shaped, **keyless** | `deepwiki` (GitHub repo Q&A), `context7` (library docs) — auto tier, no key |
-| Self-hosted / account | `ninerouter` (NINEROUTER_BASE_URL), `cloudflare` (CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID), `brightdata` (BRIGHTDATA_API_KEY + BRIGHTDATA_ZONE) |
+| Self-hosted | `searxng` (SEARXNG_BASE_URL), `ninerouter` (NINEROUTER_BASE_URL) — endpoint, not a key |
+| Account-scoped | `cloudflare` (CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID), `brightdata` (BRIGHTDATA_API_KEY + BRIGHTDATA_ZONE) |
 
 None of these join the default pool — they run only when `--engine` names them
 or `EASY_WEB_SEARCH_ENGINES` opts them in. Their request shapes come from the

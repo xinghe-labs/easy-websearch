@@ -82,6 +82,13 @@ for (const [name, e] of Object.entries(ENGINES)) {
 
 // Where to apply for each engine's key (shown in SKIP notes — BYOK friction
 // should be near zero).
+// A self-hosted engine's env var is an endpoint, not a credential: say where to
+// point it instead of where to sign up.
+const INSTANCE_HINTS = {
+  SEARXNG_BASE_URL: "point it at your SearXNG instance (README: SearXNG)",
+  NINEROUTER_BASE_URL: "point it at your router base URL, e.g. https://your-router/v1",
+};
+
 const KEY_URLS = {
   BRAVE_API_KEY: "brave.com/search/api",
   TAVILY_API_KEY: "app.tavily.com",
@@ -92,7 +99,6 @@ const KEY_URLS = {
   METASO_API_KEY: "metaso.cn/search-api/api-keys",
   LINKUP_API_KEY: "linkup.so",
   OLLAMA_API_KEY: "ollama.com → Account → API keys",
-  SEARXNG_BASE_URL: "self-hosted — see README SearXNG section",
   ANYSEARCH_API_KEY: "anysearch.com",
   KEENABLE_API_KEY: "keenable.ai",
   GOOGLE_API_KEY: "console.cloud.google.com → APIs → Custom Search API",
@@ -140,8 +146,15 @@ const rows = await Promise.all(ALL.map(async (name) => {
   const keyMissing = key && !process.env[key] && !optionalKey;
   const enabled = defaultSet.includes(name) || optIn.includes(name);
   if (keyMissing) {
-    const where = KEY_URLS[key] ? ` — get it: ${KEY_URLS[key]}` : "";
-    return { engine: name, status: "SKIP", ms: 0, note: `${key} not set${where}` };
+    // "get it: <signup>" is wrong advice for a prerequisite that is not a
+    // credential — a self-hosted instance or a local CLI is configured, not
+    // applied for. Say what to do instead of where to sign up.
+    const setup = typeof e === "object" ? e.setup : null;
+    let note;
+    if (setup === "instance") note = `${key} not set — ${INSTANCE_HINTS[key] || "point it at your own instance (see README)"}`;
+    else if (setup === "cli") note = `${key} not set — install the local CLI (README)`;
+    else note = `${key} not set${KEY_URLS[key] ? ` — get it: ${KEY_URLS[key]}` : ""}`;
+    return { engine: name, status: "SKIP", ms: 0, note };
   }
   const t0 = Date.now();
   try {

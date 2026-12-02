@@ -40,6 +40,21 @@ All notable changes are summarized here. Full notes per version live in
 
 - `searxng` sent `language=en` twice and never sent `zh-CN` for `--lang zh`
   (copy-paste `else if` that compared `en` against itself).
+- **`--since` reached three engines it claimed to, and missed three it could.**
+  `baidu`, `so360` and `sogouweb` accept a native time window but were never
+  sent one — they now take `gpc` (unix-second span), `adv_t` and
+  `s_time`/`tsn` respectively, which is exactly what SearXNG sends for the
+  same engines. `TIME_AWARE_ENGINES` is now guarded by a test that asserts
+  every name in it is a real engine, so a typo cannot silently disable both
+  the filter and the "this engine ignored your window" note.
+- **`searxng` and `ninerouter` are self-hosted, not keyed.** Their env vars are
+  endpoints, so grouping them under "need a key" made `doctor` answer
+  `SEARXNG_BASE_URL not set — get it: self-hosted — see README`, advice nobody
+  can follow: there is no signup page for a base URL. They now have their own
+  `self-hosted` tier in `--help` and `engine_status`, and `doctor` says where to
+  point the endpoint. `build_extra_engines` also stopped dropping the `flags`
+  field when wrapping engines in the key guard, which is what made the tier
+  unreachable for `ninerouter`.
 
 ## [1.10.0] — 2026-11-12
 

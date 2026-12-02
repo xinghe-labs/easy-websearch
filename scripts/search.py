@@ -557,11 +557,10 @@ def _parse_bing_results(ctx, body):
             continue
         results.append({"title": title, "url": url, "snippet": snip})
     if not results:
-        if not results:
-            # Layout changed: try a generic anchor harvest before
-            # declaring failure — it also earns the engine a cooldown.
-            results = serp_fallback.generic_serp_hits(
-                body, ignore_hosts=("bing.com", "microsoft.com", "msn.com", "live.com",), base="https://www.bing.com")
+        # Layout changed: try a generic anchor harvest before
+        # declaring failure — it also earns the engine a cooldown.
+        results = serp_fallback.generic_serp_hits(
+            body, ignore_hosts=("bing.com", "microsoft.com", "msn.com", "live.com",), base="https://www.bing.com")
         raise RuntimeError("no results parsed")
     return results
 
@@ -1079,11 +1078,12 @@ def _resolve_redirect(url: str, timeout: float) -> str:
 # Baidu WAF state is per-host. Desktop www first; the mobile SERP
 # (m.baidu.com, `word` param) sits behind a looser WAF and serves as the
 # fallback. The <h3><a> markup is shared by both UIs.
-def _baidu_variants(query: str, rn: str):
+def _baidu_variants(query: str, rn: str, gpc: str = ""):
+    tail = f"&gpc={urllib.parse.quote(gpc, safe='')}" if gpc else ""
     return [
-        (f"https://www.baidu.com/s?wd={urllib.parse.quote(query)}&rn={rn}",
+        (f"https://www.baidu.com/s?wd={urllib.parse.quote(query)}&rn={rn}{tail}",
          "https://www.baidu.com/"),
-        (f"https://m.baidu.com/s?word={urllib.parse.quote(query)}&rn={rn}",
+        (f"https://m.baidu.com/s?word={urllib.parse.quote(query)}&rn={rn}{tail}",
          "https://www.baidu.com/"),
     ]
 
@@ -1096,20 +1096,20 @@ def _parse_baidu_results(ctx, body):
             continue
         results.append({"title": title, "url": html.unescape(m.group(1)), "snippet": ""})
     if not results:
-        if not results:
-            # Layout changed: try a generic anchor harvest before
-            # declaring failure — it also earns the engine a cooldown.
-            results = serp_fallback.generic_serp_hits(
-                body, ignore_hosts=("baidu.com", "bdstatic.com",), base="https://www.baidu.com")
+        # Layout changed: try a generic anchor harvest before
+        # declaring failure — it also earns the engine a cooldown.
+        results = serp_fallback.generic_serp_hits(
+            body, ignore_hosts=("baidu.com", "bdstatic.com",), base="https://www.baidu.com")
         raise RuntimeError("no results parsed")
     return results
 
 
 def engine_baidu(ctx):
     rn = str(min(max(ctx["n"], 1), 20))
+    gpc = tr.baidu_gpc(ctx.get("time"))
     last_err = None
     deadline = time.time() + ctx["timeout"] * ROTATION_BUDGET
-    for url, referer in _baidu_variants(ctx["query"], rn):
+    for url, referer in _baidu_variants(ctx["query"], rn, gpc):
         if last_err is not None and _rotation_expired(deadline):
             break
         try:
@@ -1205,6 +1205,10 @@ def _resolve_so360_links(urls, timeout):
 
 def engine_sogou_web(ctx):
     params = {"query": ctx["query"]}
+    # Sogou's own time filter: s_from picks the bucket, tsn=1 switches it on.
+    timed = tr.sogou_time_params(ctx.get("time"))
+    if timed:
+        params.update(timed)
     status, body = retry_http_text("https://www.sogou.com/web?" + urllib.parse.urlencode(params),
                              timeout=ctx["timeout"], direct=True,
                              headers={"referer": "https://www.sogou.com/"})
@@ -1220,11 +1224,10 @@ def engine_sogou_web(ctx):
         results.append({"title": title, "url": html.unescape(m.group(1)),
                         "snippet": _snippet_after(body, m.end())})
     if not results:
-        if not results:
-            # Layout changed: try a generic anchor harvest before
-            # declaring failure — it also earns the engine a cooldown.
-            results = serp_fallback.generic_serp_hits(
-                body, ignore_hosts=("sogou.com", "sogoucdn.com",), base="https://www.sogou.com")
+        # Layout changed: try a generic anchor harvest before
+        # declaring failure — it also earns the engine a cooldown.
+        results = serp_fallback.generic_serp_hits(
+            body, ignore_hosts=("sogou.com", "sogoucdn.com",), base="https://www.sogou.com")
         raise RuntimeError("no results parsed")
     tops = results[: ctx["n"]]
     urls = _resolve_sogou_links([r["url"] for r in tops], ctx["timeout"],
@@ -1248,11 +1251,10 @@ def _parse_so360_desktop(ctx, body):
         results.append({"title": title, "url": html.unescape(m.group(1)),
                         "snippet": strip_tags(desc.group(1))[:300] if desc else ""})
     if not results:
-        if not results:
-            # Layout changed: try a generic anchor harvest before
-            # declaring failure — it also earns the engine a cooldown.
-            results = serp_fallback.generic_serp_hits(
-                body, ignore_hosts=("so.com", "360.cn", "qhimg.com",), base="https://www.so.com")
+        # Layout changed: try a generic anchor harvest before
+        # declaring failure — it also earns the engine a cooldown.
+        results = serp_fallback.generic_serp_hits(
+            body, ignore_hosts=("so.com", "360.cn", "qhimg.com",), base="https://www.so.com")
         raise RuntimeError("no results parsed")
     return results
 
@@ -1279,31 +1281,31 @@ def _parse_so360_mobile(ctx, body):
         results.append({"title": title, "url": url,
                         "snippet": strip_tags(sm.group(1))[:300] if sm else ""})
     if not results:
-        if not results:
-            # Layout changed: try a generic anchor harvest before
-            # declaring failure — it also earns the engine a cooldown.
-            results = serp_fallback.generic_serp_hits(
-                body, ignore_hosts=("so.com", "360.cn", "qhimg.com",), base="https://www.so.com")
+        # Layout changed: try a generic anchor harvest before
+        # declaring failure — it also earns the engine a cooldown.
+        results = serp_fallback.generic_serp_hits(
+            body, ignore_hosts=("so.com", "360.cn", "qhimg.com",), base="https://www.so.com")
         raise RuntimeError("no results parsed")
     return results
 
 
 _SO360_VARIANTS = (
-    (lambda q: f"https://www.so.com/s?q={urllib.parse.quote(q)}", "https://www.so.com/",
-     _parse_so360_desktop),
-    (lambda q: f"https://m.so.com/s?q={urllib.parse.quote(q)}", "https://m.so.com/",
-     _parse_so360_mobile),
+    (lambda q, adv: f"https://www.so.com/s?q={urllib.parse.quote(q)}"
+     + (f"&adv_t={adv}" if adv else ""), "https://www.so.com/", _parse_so360_desktop),
+    (lambda q, adv: f"https://m.so.com/s?q={urllib.parse.quote(q)}"
+     + (f"&adv_t={adv}" if adv else ""), "https://m.so.com/", _parse_so360_mobile),
 )
 
 
 def engine_so360(ctx):
+    adv = tr.so360_adv_time(ctx.get("time"))
     last_err = None
     deadline = time.time() + ctx["timeout"] * ROTATION_BUDGET
     for url_fn, referer, parse in _SO360_VARIANTS:
         if last_err is not None and _rotation_expired(deadline):
             break
         try:
-            status, body = retry_http_text(url_fn(ctx["query"]), timeout=ctx["timeout"],
+            status, body = retry_http_text(url_fn(ctx["query"], adv), timeout=ctx["timeout"],
                                            direct=True, headers={"referer": referer})
             if status != 200:
                 raise RuntimeError(f"HTTP {status}")
@@ -1341,11 +1343,10 @@ def engine_sogou_weixin(ctx):
             continue
         results.append({"title": title, "url": html.unescape(m.group(1)), "snippet": ""})
     if not results:
-        if not results:
-            # Layout changed: try a generic anchor harvest before
-            # declaring failure — it also earns the engine a cooldown.
-            results = serp_fallback.generic_serp_hits(
-                body, ignore_hosts=("sogou.com", "sogoucdn.com",), base="https://weixin.sogou.com")
+        # Layout changed: try a generic anchor harvest before
+        # declaring failure — it also earns the engine a cooldown.
+        results = serp_fallback.generic_serp_hits(
+            body, ignore_hosts=("sogou.com", "sogoucdn.com",), base="https://weixin.sogou.com")
         raise RuntimeError("no results parsed")
     urls = _resolve_sogou_links([r["url"] for r in results[: ctx["n"]]], ctx["timeout"],
                                 base="https://weixin.sogou.com")
@@ -1790,7 +1791,7 @@ ENGINES = {
     "metaso": (engine_metaso, "METASO_API_KEY", frozenset()),
     "linkup": (engine_linkup, "LINKUP_API_KEY", frozenset()),
     "ollama": (engine_ollama, "OLLAMA_API_KEY", frozenset()),
-    "searxng": (engine_searxng, "SEARXNG_BASE_URL", frozenset()),
+    "searxng": (engine_searxng, "SEARXNG_BASE_URL", frozenset({"setup_instance"})),
     "wikipedia": (engine_wikipedia, None, frozenset({"auto"})),
     "stackexchange": (engine_stack_exchange, None, frozenset({"auto"})),
     "github": (engine_github, None, frozenset({"auto"})),
@@ -1819,7 +1820,7 @@ BACKUP_ENGINES_ENV = "EASY_WEB_SEARCH_ENGINES"
 
 # Key-gated providers live in their own module to keep this file navigable.
 for _name, _entry in build_extra_engines(http_text, parse_json).items():
-    ENGINES.setdefault(_name, (_entry["fn"], _entry["key"], frozenset()))
+    ENGINES.setdefault(_name, (_entry["fn"], _entry["key"], frozenset(_entry.get("flags", ()))))
 
 
 def _extract_intl_query(query: str) -> str:
@@ -1949,6 +1950,13 @@ def engine_tier(name: str) -> str:
     _, key, flags = ENGINES[name]
     if "backup" in flags:
         return "opt-in"
+    # A self-hosted instance or a local CLI is a *prerequisite*, not a
+    # credential: "apply for a key" is advice you cannot follow for a base URL.
+    # Keep them out of the keyed tier in every surface that shows a tier.
+    if "setup_instance" in flags:
+        return "self-hosted"
+    if "setup_cli" in flags:
+        return "local cli"
     if key and ("optional_key" not in flags or "keyed_default" in flags):
         return "need a key"
     if "auto" in flags:
@@ -1958,7 +1966,8 @@ def engine_tier(name: str) -> str:
 
 def engine_groups() -> dict:
     """Grouped engine names for --help, derived from the registry."""
-    groups = {"always on": [], "on intent": [], "opt-in": [], "need a key": []}
+    groups = {"always on": [], "on intent": [], "opt-in": [],
+              "self-hosted": [], "local cli": [], "need a key": []}
     for name in ENGINES:
         groups[engine_tier(name)].append(name)
     return groups
@@ -2092,7 +2101,11 @@ def main():
                    help="cap hits per site in the head of the list (default 3, 0 = off)")
     p.add_argument("--json", action="store_true")
     groups = engine_groups()
-    epilog = "\n".join(f"  {label:<11} {', '.join(names)}"
+    hints = {
+        "opt-in": "   (--engine or EASY_WEB_SEARCH_ENGINES)",
+        "self-hosted": "   (point the URL at your own instance)",
+    }
+    epilog = "\n".join(f"  {label:<11} {', '.join(names)}{hints.get(label, '')}"
                        for label, names in groups.items() if names)
     p.epilog = f"Engines ({len(ENGINES)} total):\n{epilog}\n\nRun scripts/doctor.py to check engine health."
     args = p.parse_args()

@@ -421,6 +421,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
     // ── Self-hosted / account-scoped ─────────────────────────────────────
     ninerouter: {
       key: "NINEROUTER_BASE_URL",
+      setup: "instance",
       fn: async (ctx) => {
         const base = (process.env.NINEROUTER_BASE_URL || "").replace(/\/+$/, "");
         if (!base) throw new Error("NINEROUTER_BASE_URL not set (e.g. https://your-router/v1)");

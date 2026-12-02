@@ -4,7 +4,7 @@
  * Run: node --input-type=module tests/unit.mjs  (or just: node tests/unit.mjs)
  * Exit 0 = all pass, 1 = any failure.
  */
-import { routeAuto, looksLikeJunk, normalizeUrl, extractIntlQuery, searxngBaseAndAuth, arxivQueryParams, httpBodyError, shouldBypassProxyUrl } from "../scripts/search.mjs";
+import { routeAuto, looksLikeJunk, normalizeUrl, extractIntlQuery, searxngBaseAndAuth, arxivQueryParams, httpBodyError, shouldBypassProxyUrl, ENGINES } from "../scripts/search.mjs";
 import { domainOf, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQuality } from "../scripts/fuse.mjs";
 import { truncateText, estimateTokens, redactSecrets } from "../scripts/safe-text.mjs";
 import { arxivIdentifier, doiIdentifier, identifyQuery } from "../scripts/identifiers.mjs";
@@ -15,7 +15,7 @@ import { installKeyPools } from "../scripts/search.mjs";
 import {
   parseTimeRange, isoDaysAgo, startDateOf, daysOf, approximateTimeRange, braveFreshness,
   serpGoogleTbs, searxngTimeRange, keenablePublishedAfter, googleDateRestrict, ddgDf,
-  bochaFreshness,
+  bochaFreshness, baiduGpc, so360AdvTime, sogouTimeParams, TIME_AWARE_ENGINES,
 } from "../scripts/time-range.mjs";
 
 let pass = 0, fail = 0;
@@ -262,6 +262,22 @@ eq("time: googlecse 7 天→d7", googleDateRestrict({ days: 7 }), "d7");
 eq("time: googlecse 90 天→m3", googleDateRestrict({ days: 90 }), "m3");
 eq("time: ddg 20 天→m", ddgDf({ days: 20 }), "m");
 eq("time: bocha 100 天→oneYear", bochaFreshness({ days: 100 }), "oneYear");
+eq("time: so360 3 天→w", so360AdvTime({ days: 3 }), "w");
+eq("time: so360 无窗口→空", so360AdvTime(undefined), "");
+eq("time: sogou 3 天→inttime_week", sogouTimeParams({ days: 3 }), { s_from: "inttime_week", tsn: "1" });
+eq("time: sogou 无窗口→null", sogouTimeParams(undefined), null);
+// baidu wants unix seconds; the span is exactly `days` long.
+{
+  const gpc = baiduGpc({ days: 2 });
+  const m = /^stf=(\d+),(\d+)\|stftype=1$/.exec(gpc);
+  ok("time: baidu gpc 形状", Boolean(m));
+  if (m) eq("time: baidu 跨度=2 天", Number(m[2]) - Number(m[1]), 2 * 86400);
+}
+// A typo in the registry name would silently disable both the filter and the
+// honest note — assert the set is a subset of the real engines.
+for (const name of TIME_AWARE_ENGINES) {
+  ok(`time: ${name} 是已注册引擎`, Object.hasOwn(ENGINES, name));
+}
 
 // ── summary ──
 console.log(`\n${pass} passed, ${fail} failed`);

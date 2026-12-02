@@ -27,6 +27,7 @@ from netio import decode_body, is_public_address, parse_charset  # noqa: E402
 from page import extract_page_date  # noqa: E402
 from safe_text import estimate_tokens, redact_secrets, truncate_text  # noqa: E402
 from search import (  # noqa: E402
+    ENGINES,
     _arxiv_query_params,
     _extract_intl_query,
     _force_direct,
@@ -39,7 +40,9 @@ from search import (  # noqa: E402
 )
 from serp_fallback import generic_serp_hits  # noqa: E402
 from time_range import (  # noqa: E402
+    TIME_AWARE_ENGINES,
     approximate_time_range,
+    baidu_gpc,
     bocha_freshness,
     brave_freshness,
     days_of,
@@ -50,6 +53,8 @@ from time_range import (  # noqa: E402
     parse_time_range,
     searxng_time_range,
     serp_google_tbs,
+    so360_adv_time,
+    sogou_time_params,
     start_date_of,
 )
 
@@ -308,6 +313,21 @@ eq("time: googlecse 7 天→d7", google_date_restrict({"days": 7}), "d7")
 eq("time: googlecse 90 天→m3", google_date_restrict({"days": 90}), "m3")
 eq("time: ddg 20 天→m", ddg_df({"days": 20}), "m")
 eq("time: bocha 100 天→oneYear", bocha_freshness({"days": 100}), "oneYear")
+eq("time: so360 3 天→w", so360_adv_time({"days": 3}), "w")
+eq("time: so360 无窗口→空", so360_adv_time(None), "")
+eq("time: sogou 3 天→inttime_week", sogou_time_params({"days": 3}),
+   {"s_from": "inttime_week", "tsn": "1"})
+eq("time: sogou 无窗口→None", sogou_time_params(None), None)
+# baidu wants unix seconds; the span is exactly `days` long.
+_gpc = baidu_gpc({"days": 2})
+_m = re.match(r"^stf=(\d+),(\d+)\|stftype=1$", _gpc)
+ok("time: baidu gpc 形状", bool(_m))
+if _m:
+    eq("time: baidu 跨度=2 天", int(_m.group(2)) - int(_m.group(1)), 2 * 86400)
+# A typo in the registry name would silently disable both the filter and the
+# honest note — assert the set is a subset of the real engines.
+for _name in sorted(TIME_AWARE_ENGINES):
+    ok(f"time: {_name} 是已注册引擎", _name in ENGINES)
 
 # ── summary ──
 print(f"\n{passed} passed, {failed} failed")

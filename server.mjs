@@ -19,7 +19,7 @@ import readline from "node:readline";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { ENGINES, cooldownPath } from "./scripts/search.mjs";
+import { ENGINES, cooldownPath, engineTier } from "./scripts/search.mjs";
 import { parseKeyList, describeKind } from "./scripts/cooldown.mjs";
 
 // ────────────────────────────────────────── state ──
@@ -203,14 +203,6 @@ async function toolDeepResearch(args) {
 }
 
 
-/** Tier label for the static inventory (baseline / keyed / auto / backup). */
-function engineTier(e) {
-  if (typeof e !== "object") return "baseline";
-  if (e.backup) return "backup";
-  if (e.auto) return "auto";
-  return e.key ? "keyed" : "baseline";
-}
-
 function staticEngineInventory() {
   // Cooldown state is part of engine health: an engine that is benched for 6h
   // after a 401 looks identical to a healthy one if we only report keys.
@@ -224,7 +216,7 @@ function staticEngineInventory() {
     const cd = cooldown[name];
     const cdActive = Boolean(cd?.until && cd.until > now);
     return {
-      name, tier: engineTier(e),
+      name, tier: engineTier(name),
       key_configured: key ? keys > 0 : true,
       key_env: key || null,
       ...(keys > 1 ? { key_pool: keys } : {}),
