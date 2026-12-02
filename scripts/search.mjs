@@ -37,6 +37,12 @@ import { truncateText, oneLine, redactSecrets } from "./safe-text.mjs";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+// Wikimedia enforces its User-Agent policy: a browser-mimicking UA from a
+// non-browser TLS stack is answered with 429 ("Wikimedia Error"), while the
+// same request with an honest client name is served. Verified against
+// zh.wikipedia.org/w/api.php — same headers, only the UA differs, 429 vs 200.
+const DESCRIPTIVE_UA =
+  "easy-websearch/1.10 (+https://github.com/xinghe-labs/easy-websearch)";
 const DEFAULT_TIMEOUT = 8000;
 const RRF_K = 60;
 
@@ -397,6 +403,24 @@ function httpStatusError(status, retryAfterMs = null) {
   const err = new Error(`HTTP ${status}`);
   err.status = status;
   if (retryAfterMs != null) err.resetMs = retryAfterMs;
+  return err;
+}
+
+/**
+ * A 4xx from a JSON API usually carries the real reason in the body
+ * ("insufficient_quota", "your IP looks like a VPN", "model not found").
+ * `HTTP 403` tells the user nothing they can act on, so prefer the body text
+ * when it is short enough to read.
+ */
+function httpBodyError(status, body, retryAfterMs = null) {
+  const err = httpStatusError(status, retryAfterMs);
+  let detail = null;
+  try {
+    const parsed = typeof body === "string" ? JSON.parse(body) : body;
+    const raw = parsed && (parsed.error || parsed.message || parsed.detail || parsed.msg);
+    detail = typeof raw === "string" ? raw : raw && (raw.message || raw.msg || null);
+  } catch { detail = null; }
+  if (detail) err.message = `HTTP ${status}: ${truncateText(oneLine(String(detail), 200), 200)}`;
   return err;
 }
 
@@ -1009,7 +1033,7 @@ async function engineFirecrawl(ctx) {
     headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const res = parseJson(body);
   if (res.success === false) throw new Error(res.error || "firecrawl error");
   const items = Array.isArray(res.data) ? res.data : res.data?.web || [];
@@ -1338,6 +1362,11 @@ async function engineSogouWeixin(ctx) {
     headers: { referer: "https://weixin.sogou.com/" },
   });
   if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (!String(body).trim()) {
+    // 200 with a 0-byte body: the endpoint answers but serves nothing without a
+    // session cookie. "no results parsed" would blame our parser for it.
+    throw new Error("empty response (0 bytes) — weixin.sogou.com needs a session cookie");
+  }
   if (/antispider|验证码|seccode/i.test(body)) {
     throw new Error("sogou anti-bot page (captcha) — retry later");
   }
@@ -1386,7 +1415,8 @@ async function engineWikipedia(ctx) {
   // Wikipedia via slow proxies sits right at the generic timeout — give it 1.5×.
   const wikiTimeout = Math.max(ctx.timeout * 1.5, 12000);
   const { status, body, retryAfterMs } = await retryFetch(`https://${lang}.wikipedia.org/w/api.php?${params}`, {
-    timeout: wikiTimeout, headers: { accept: "application/json" },
+    timeout: wikiTimeout,
+    headers: { accept: "application/json", "user-agent": DESCRIPTIVE_UA },
   });
   if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.query?.search || [];
@@ -2291,6 +2321,6 @@ import { pathToFileURL } from "node:url";
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) await main();
 
-export { ENGINES, availableEngines, parseArgs, buildQuery, looksLikeJunk, isOffTopicScrapedHit, cooldownPath, searxngBaseAndAuth, setForceDirect, shouldBypassProxyUrl, routeAuto, extractIntlQuery, fetchText, stripTags, parseJson, normalizeUrl, fuse,
+export { ENGINES, availableEngines, parseArgs, buildQuery, looksLikeJunk, isOffTopicScrapedHit, cooldownPath, searxngBaseAndAuth, setForceDirect, shouldBypassProxyUrl, routeAuto, extractIntlQuery, fetchText, stripTags, parseJson, normalizeUrl, fuse, httpBodyError,
   // SERP parsers (tested against tests/snapshots/ in both runtimes)
   parseDdgHtml, parseDdgLite, parseBingResults, parseBingRss, parseBaiduResults, parseSo360Desktop, parseSo360Mobile, parseBingNewsRss };

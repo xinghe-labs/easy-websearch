@@ -4,7 +4,7 @@
  * Run: node --input-type=module tests/unit.mjs  (or just: node tests/unit.mjs)
  * Exit 0 = all pass, 1 = any failure.
  */
-import { routeAuto, looksLikeJunk, normalizeUrl, extractIntlQuery, searxngBaseAndAuth, arxivQueryParams } from "../scripts/search.mjs";
+import { routeAuto, looksLikeJunk, normalizeUrl, extractIntlQuery, searxngBaseAndAuth, arxivQueryParams, httpBodyError, shouldBypassProxyUrl } from "../scripts/search.mjs";
 import { domainOf, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQuality } from "../scripts/fuse.mjs";
 import { truncateText, estimateTokens, redactSecrets } from "../scripts/safe-text.mjs";
 import { arxivIdentifier, doiIdentifier, identifyQuery } from "../scripts/identifiers.mjs";
@@ -101,6 +101,12 @@ eq("normalize: DOI resolver 小写化", normalizeUrl("https://doi.org/10.1038/S4
 eq("route: DOI 走文献引擎", routeAuto("10.1038/s41586-020-2649-2").engines.join(","),
   "crossref,openalex,semanticscholar");
 eq("route: arXiv id 走 arxiv", routeAuto("2401.12345").engines.includes("arxiv"), true);
+// 代理绕过：CN 引擎 + 局域网/自建目标必须直连，否则自建 SearXNG 在代理下必挂。
+eq("bypass: csdn 直连", shouldBypassProxyUrl("https://so.csdn.net/api/v3/search"), true);
+eq("bypass: 私网 IP 直连", shouldBypassProxyUrl("http://192.168.1.10:8080/search"), true);
+eq("bypass: 裸主机名直连", shouldBypassProxyUrl("http://searxng:8080/"), true);
+eq("bypass: ::1 直连", shouldBypassProxyUrl("http://[::1]:8080/"), true);
+eq("bypass: 公网站点走代理", shouldBypassProxyUrl("https://example.com/"), false);
 eq("classify: 403 有 key 算 auth", classifyFailure("HTTP 403", 403), "auth");
 eq("classify: 403 无 key 降为 blocked", classifyFailure("HTTP 403", 403, { keyless: true }), "blocked");
 // arXiv 的导出 API 对机房 IP 整体 403，真实请求验不了，所以把参数构造单独抽出来断言。
@@ -111,6 +117,16 @@ eq("classify: 403 无 key 降为 blocked", classifyFailure("HTTP 403", 403, { ke
   const kwQ = arxivQueryParams({ query: "diffusion model", n: 10 });
   eq("arxiv: 关键词走 search_query", `${kwQ.search_query}|${kwQ.max_results}|${kwQ.id_list ?? "-"}`,
     "all:diffusion model|10|-");
+}
+// 4xx 的 JSON body 才是可行动的原因（firecrawl 的匿名 403 就是这种）。
+{
+  const quota = httpBodyError(403, JSON.stringify({ error: "insufficient_quota" }));
+  eq("http: body error 带上原因", quota.message, "HTTP 403: insufficient_quota");
+  const nested = httpBodyError(401, JSON.stringify({ error: { message: "bad key" } }));
+  eq("http: 嵌套 error.message", nested.message, "HTTP 401: bad key");
+  eq("http: 非 JSON body 不报错", httpBodyError(500, "<html>").message, "HTTP 500");
+  const long = httpBodyError(429, JSON.stringify({ message: "x".repeat(500) }));
+  eq("http: 原因截断到 200", long.message.length <= 210 && long.message.endsWith("…"), true);
 }
 eq("fuse: domain 去 www", domainOf("https://www.example.com/a"), "example.com");
 eq("fuse: domain 坏 URL→空", domainOf("nope"), "");

@@ -5,6 +5,7 @@ Keep the assertion matrix in lockstep with the node file: the same 55 checks
 must pass in both runtimes (see tests/parity.sh). Network-free.
 Run: python3 tests/unit_test.py
 """
+import json
 import os
 import re
 import sys
@@ -27,6 +28,8 @@ from safe_text import estimate_tokens, redact_secrets, truncate_text  # noqa: E4
 from search import (  # noqa: E402
     _arxiv_query_params,
     _extract_intl_query,
+    _force_direct,
+    _http_body_error,
     _looks_like_junk,
     _searxng_base_and_auth,
     build_key_pools,
@@ -137,6 +140,12 @@ eq("normalize: DOI resolver 小写化", normalize_url("https://doi.org/10.1038/S
 eq("route: DOI 走文献引擎", ",".join(route_auto("10.1038/s41586-020-2649-2")["engines"]),
    "crossref,openalex,semanticscholar")
 eq("route: arXiv id 走 arxiv", "arxiv" in route_auto("2401.12345")["engines"], True)
+# 代理绕过：CN 引擎 + 局域网/自建目标必须直连，否则自建 SearXNG 在代理下必挂。
+eq("bypass: csdn 直连", _force_direct("https://so.csdn.net/api/v3/search"), True)
+eq("bypass: 私网 IP 直连", _force_direct("http://192.168.1.10:8080/search"), True)
+eq("bypass: 裸主机名直连", _force_direct("http://searxng:8080/"), True)
+eq("bypass: ::1 直连", _force_direct("http://[::1]:8080/"), True)
+eq("bypass: 公网站点走代理", _force_direct("https://example.com/"), False)
 eq("classify: 403 有 key 算 auth", classify_failure("HTTP 403", 403), "auth")
 eq("classify: 403 无 key 降为 blocked", classify_failure("HTTP 403", 403, keyless=True), "blocked")
 # arXiv 的导出 API 对机房 IP 整体 403，真实请求验不了，所以把参数构造单独抽出来断言。
@@ -146,6 +155,14 @@ eq("arxiv: id 走 id_list", f"{_id_q.get('id_list')}|{_id_q['max_results']}|{_id
 _kw_q = _arxiv_query_params({"query": "diffusion model", "n": 10})
 eq("arxiv: 关键词走 search_query", f"{_kw_q['search_query']}|{_kw_q['max_results']}|{_kw_q.get('id_list', '-')}",
    "all:diffusion model|10|-")
+# 4xx 的 JSON body 才是可行动的原因（firecrawl 的匿名 403 就是这种）。
+eq("http: body error 带上原因", str(_http_body_error(403, json.dumps({"error": "insufficient_quota"}))),
+   "HTTP 403: insufficient_quota")
+eq("http: 嵌套 error.message",
+   str(_http_body_error(401, json.dumps({"error": {"message": "bad key"}}))), "HTTP 401: bad key")
+eq("http: 非 JSON body 不报错", str(_http_body_error(500, "<html>")), "HTTP 500")
+_long = str(_http_body_error(429, json.dumps({"message": "x" * 500})))
+eq("http: 原因截断到 200", len(_long) <= 210 and _long.endswith("…"), True)
 eq("fuse: domain 去 www", domain_of("https://www.example.com/a"), "example.com")
 eq("fuse: domain 坏 URL→空", domain_of("nope"), "")
 

@@ -25,6 +25,7 @@ import concurrent.futures
 import contextlib
 import datetime
 import html
+import ipaddress
 import json
 import os
 import re
@@ -48,6 +49,11 @@ from identifiers import identify_query
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+# Wikimedia enforces its User-Agent policy: a browser-mimicking UA from a
+# non-browser stack is answered with 429 ("Wikimedia Error"), while the same
+# request with an honest client name is served. Verified against
+# zh.wikipedia.org/w/api.php — same headers, only the UA differs, 429 vs 200.
+DESCRIPTIVE_UA = "easy-websearch/1.10 (+https://github.com/xinghe-labs/easy-websearch)"
 RRF_K = 60
 
 # Env aliases: the same key is often exported under a different name than the
@@ -86,13 +92,35 @@ _DIRECT_HOSTS = ("baidu.com", "weixin.sogou.com", "sogou.com",
                  # so360 succeeds direct where the proxy exit gets a captcha
                  # (observed 2026-11); its /link redirects stay same-host.
                  "so.com", "360.cn",
+                 # CSDN's search API answers direct where a datacenter proxy exit
+                 # gets an empty page.
+                 "csdn.net",
                  "localhost", "127.0.0.1", "::1")
 
 
 def _force_direct(url: str) -> bool:
-    """CN engines and self-hosted/localhost targets must bypass user proxies."""
-    host = (urllib.parse.urlsplit(url).hostname or "").lower()
-    return any(host == h or host.endswith("." + h) for h in _DIRECT_HOSTS)
+    """CN engines and self-hosted/LAN targets must bypass user proxies.
+
+    A LAN target is unreachable through a proxy: private literals, `.local`
+    names and bare hostnames (`searxng`, no dot) are resolved locally only, so
+    tunnelling them fails with a name-resolution error that looks like the
+    self-hosted instance is down. Mirrors netio.shouldBypassProxy in node.
+    """
+    host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    if host == "::1":
+        return True
+    if any(host == h or host.endswith("." + h) for h in _DIRECT_HOSTS):
+        return True
+    if "." not in host and ":" not in host:
+        return True
+    if host.endswith(".local"):
+        return True
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return False
 
 
 class _HeaderInjector(BaseHandler):
@@ -121,6 +149,30 @@ def parse_json(body):
         return json.loads(body)
     except ValueError as e:
         raise RuntimeError(f"invalid JSON response: {e}") from e
+
+
+def _http_body_error(status, body):
+    """A 4xx from a JSON API usually carries the real reason in the body
+    ("insufficient_quota", "your IP looks like a VPN", "model not found").
+    `HTTP 403` tells the user nothing they can act on, so prefer the body text
+    when it is short enough to read."""
+    detail = None
+    parsed = None
+    try:
+        parsed = json.loads(body) if isinstance(body, (str, bytes, bytearray)) else body
+    except (ValueError, TypeError):
+        parsed = None
+    if isinstance(parsed, dict):
+        raw = (parsed.get("error") or parsed.get("message")
+               or parsed.get("detail") or parsed.get("msg"))
+        if isinstance(raw, dict):
+            raw = raw.get("message") or raw.get("msg")
+        if isinstance(raw, str):
+            detail = raw
+    if detail:
+        return RuntimeError(f"HTTP {status}: "
+                            f"{safe_text.truncate_text(safe_text.one_line(detail, 200), 200)}")
+    return RuntimeError(f"HTTP {status}")
 
 
 # Shared cookie jar: search responses often set cookies that later requests
@@ -897,7 +949,7 @@ def engine_firecrawl(ctx):
                              data=json.dumps(payload).encode(),
                              headers=headers, timeout=ctx["timeout"])
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     res = parse_json(body)
     if res.get("success") is False:
         raise RuntimeError(res.get("error") or "firecrawl error")
@@ -1263,6 +1315,10 @@ def engine_sogou_weixin(ctx):
                              headers={"referer": "https://weixin.sogou.com/"})
     if status != 200:
         raise RuntimeError(f"HTTP {status}")
+    if not body.strip():
+        # 200 with a 0-byte body: the endpoint answers but serves nothing without
+        # a session cookie. "no results parsed" would blame our parser for it.
+        raise RuntimeError("empty response (0 bytes) — weixin.sogou.com needs a session cookie")
     if re.search(r"antispider|验证码|seccode", body, re.I):
         raise RuntimeError("sogou anti-bot page (captcha) — retry later")
     results = []
@@ -1313,7 +1369,9 @@ def engine_wikipedia(ctx):
               "format": "json", "srlimit": str(min(ctx["n"], 10))}
     # Wikipedia via slow proxies sits right at the generic timeout — give it 1.5×.
     status, body = retry_http_text(f"https://{lang}.wikipedia.org/w/api.php?{urllib.parse.urlencode(params)}",
-                             timeout=max(ctx["timeout"] * 1.5, 12), headers={"accept": "application/json"})
+                             timeout=max(ctx["timeout"] * 1.5, 12),
+                             headers={"accept": "application/json",
+                                      "user-agent": DESCRIPTIVE_UA})
     if status != 200:
         raise RuntimeError(f"HTTP {status}")
     items = parse_json(body).get("query", {}).get("search", [])
