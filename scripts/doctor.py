@@ -27,7 +27,9 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from search import ENGINES, available_engines  # noqa: E402
+import cooldown as cd  # noqa: E402
+import safe_text  # noqa: E402
+from search import ENGINES, available_engines, set_force_direct  # noqa: E402
 
 # Failures that say "the network/engine is having a bad day", not "your
 # install is broken". Demoted to WARN unless --strict is passed.
@@ -47,7 +49,14 @@ def main() -> None:
                    help="treat transient failures (anti-bot / rate limit / timeout) as failures")
     p.add_argument("--clear-cooldown", action="store_true",
                    help="reset the failure-cooldown state and exit")
+    p.add_argument("--direct", action="store_true",
+                   help="bypass proxy for all requests (tests direct egress)")
     args = p.parse_args()
+
+    # `--direct` on doctor answers "would this work without my proxy?" — the
+    # question people actually have when every scrape engine fails.
+    if args.direct or os.environ.get("EASY_WEB_SEARCH_DIRECT") == "1":
+        set_force_direct(True)
 
     if args.clear_cooldown:
         from search import _cooldown_path
@@ -85,8 +94,15 @@ def main() -> None:
     now_ms = int(time.time() * 1000)
 
     def cooldown_note(name: str) -> str:
-        cd = cooldown_state.get(name) or {}
-        return f" [cooldown: {cd.get('reason', 'recent failure')}]" if cd.get("until", 0) > now_ms else ""
+        entry = cooldown_state.get(name) or {}
+        if entry.get("until", 0) <= now_ms:
+            return ""
+        reason = entry.get("reason", "recent failure")
+        # Say which failure class bought the cooldown: a quota cooldown is a
+        # config problem, a bot-wall cooldown is the network's fault.
+        kind = entry.get("cls") or ""
+        label = f"{kind}: {reason}" if kind and kind not in reason else reason
+        return f" [cooldown: {label}]"
 
     KEY_URLS = {
         "BRAVE_API_KEY": "brave.com/search/api",
@@ -155,9 +171,12 @@ def main() -> None:
                 note += " [not in default set]"
             note += cooldown_note(name)
             return {"engine": name, "status": "OK", "ms": int((time.time() - t0) * 1000), "note": note}
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - every engine error is a report row
+            kind = cd.classify_failure(e)
+            # Error text carries keys and query strings; never print them raw.
+            msg = safe_text.redact_secrets(str(e))
             return {"engine": name, "status": "FAIL", "ms": int((time.time() - t0) * 1000),
-                    "note": str(e) + cooldown_note(name)}
+                    "kind": kind, "note": f"{msg} [{cd.describe_kind(kind)}]" + cooldown_note(name)}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(ENGINES)) as ex:
         futures = [ex.submit(probe, name) for name in ENGINES]
@@ -174,7 +193,13 @@ def main() -> None:
     tested = [r for r in rows if r["status"] != "SKIP"]
     if not args.strict:
         for r in rows:
-            if r["status"] == "FAIL" and TRANSIENT.search(r["note"]):
+            if r["status"] != "FAIL":
+                continue
+            # Classification first (it knows 429-with-reset from a hard 401),
+            # regex as the fallback for engines that report an odd message.
+            kind = r.get("kind", "")
+            if kind in (cd.TIMEOUT, cd.SERVER, cd.NETWORK, cd.EMPTY) \
+                    or TRANSIENT.search(r["note"]):
                 r["status"] = "WARN"
     failed = [r for r in rows if r["status"] == "FAIL"]
     warned = [r for r in rows if r["status"] == "WARN"]
@@ -192,6 +217,7 @@ def main() -> None:
     if args.json:
         print(json.dumps({
             "python": sys.version.split()[0],
+            "direct": args.direct or os.environ.get("EASY_WEB_SEARCH_DIRECT") == "1",
             "proxy": proxy or None,
             "cooldown_state_file": _cooldown_path(),
             "hints": proxy_hint,

@@ -20,6 +20,8 @@
 
 const MIN_TIMEOUT = 12000;
 
+import { truncateText } from "./safe-text.mjs";
+
 export function buildExtraEngines({ fetchText, parseJson }) {
   const request = async (url, { method = "POST", headers = {}, body, timeout = MIN_TIMEOUT } = {}) => {
     const res = await fetchText(url, {
@@ -34,7 +36,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
     return parseJson(res.body);
   };
 
-  const trim = (s, n = 400) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+  const trim = (s, n = 400) => truncateText(String(s ?? "").replace(/\s+/g, " ").trim(), n, { marker: "" });
 
   // Pick title/url/snippet out of the shapes we see in the wild.
   const normalize = (item) => {
@@ -282,13 +284,29 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       },
     },
     kimi: {
-      key: "KIMI_API_KEY",
+      // Moonshot's web-search tool API. Keys are regional: api.moonshot.cn for
+      // China accounts, api.moonshot.ai for international ones — override with
+      // KIMI_BASE_URL when the key belongs to the other region.
+      key: "MOONSHOT_API_KEY",
       fn: async (ctx) => {
-        const data = await request("https://api.kimi.com/coding/v1/search", {
-          headers: { authorization: `Bearer ${process.env.KIMI_API_KEY}` },
-          body: { text_query: ctx.query },
+        const base = (process.env.KIMI_BASE_URL || "https://api.moonshot.cn").replace(/\/+$/, "");
+        const data = await request(`${base}/v1/tools/search`, {
+          headers: { authorization: `Bearer ${process.env.MOONSHOT_API_KEY}` },
+          body: { text_query: ctx.query, limit: Math.min(ctx.n, 20) },
         });
-        return collect(walk(data, [], ctx.n), ctx, (x) => x);
+        const chunkText = (r) => (Array.isArray(r.chunks) ? r.chunks : [])
+          .map((c) => (typeof c === "string" ? c : c?.text || ""))
+          .filter(Boolean).join(" ");
+        const items = Array.isArray(data?.search_results) ? data.search_results : [];
+        return items
+          .filter((r) => r && typeof r.url === "string")
+          .map((r) => ({
+            title: trim(r.title || r.url, 200),
+            url: r.url,
+            // `chunks` is the page text Moonshot returns next to the snippet;
+            // it is [{ text }], not an array of strings.
+            snippet: trim(chunkText(r) || r.snippet),
+          }));
       },
     },
     perplexity: {

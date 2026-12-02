@@ -4,6 +4,63 @@ All notable changes are summarized here. Full notes per version live in
 [`.github/releases/`](.github/releases/) and on the
 [Releases page](https://github.com/xinghe-labs/easy-websearch/releases).
 
+## [1.10.0] — 2026-11-12
+
+Port of the hardening set proven in `dsh-free-search`, both runtimes (parity):
+
+- **Charset truth**: `fetch` decodes by `Content-Type`, then by a `<meta
+  charset>` sniff of the first 2 KB. GBK/Shift_JIS/Big5 pages no longer come
+  back as `\uFFFD` noise (a GBK page used to lose its whole body).
+- **SSRF guard**: `fetch` refuses loopback/private/link-local/metadata
+  addresses and re-checks after every redirect; `EASY_WEB_SEARCH_ALLOW_PRIVATE=1`
+  is the deliberate escape hatch.
+- **Surrogate-safe truncation**: every snippet/excerpt cut is codepoint-safe
+  and never leaves a lone UTF-16 surrogate — a Chinese snippet ending on an
+  emoji boundary no longer produces an invalid `--json` payload (invalid
+  surrogate → `unicode_escape` decode error).
+- **Failure classification + tiered cooldown**: `auth`/`quota` bench 30 min,
+  `rate_limit` 60 min (or the provider's `Retry-After`/`X-RateLimit-Reset`),
+  transient 10 min. `kind` is surfaced in `--json` and in `doctor`.
+- **Multi-key pools**: any `*_API_KEY` accepts comma/semicolon/newline
+  separated keys; the failing key is benched alone and the next key is tried
+  in the same run.
+- **Near-duplicate collapse + domain diversity**: syndicated copies collapse
+  to the best-ranked one (MinHash, 64 perms, 0.8 threshold) and one domain is
+  capped at 3 hits (extras move to the tail, nothing is dropped).
+- **Tracking-param whitelist**: `fbclid`/`gclid`/`utm_*`/`spm`/`from`… are
+  stripped by an explicit list instead of one broad regex; fragments are kept
+  (SPA routes are different pages).
+- **Secret redaction**: engine errors and doctor output are redacted
+  (`sk-…`, `?key=…`, `Authorization: …`) before they reach a log or a report.
+- **`fetch --direct`** and `NO_PROXY`/`no_proxy` support in both runtimes.
+- **research**: page cache (6 h), `--excerpt-chars`/`--no-cache`, excerpts
+  built from the head plus question-relevant blocks, `quality` gate
+  (`strong`/`fair`/`weak`) and `confidence`, and `<<<UNTRUSTED PAGE CONTENT>>>`
+  fences around page text.
+- **search**: `confidence` in `--json`; benched engines are skipped by
+  `research` too, not just by `search`.
+- **Generic SERP fallback**: when a scraped engine's structural parser finds
+  nothing (layout change), the same HTML is re-harvested for result anchors
+  before the engine is reported dead — chrome/nav/asset links are filtered and
+  the caller's junk gate still runs. Wired into ddg (html+lite), bing, baidu,
+  so360 (desktop+mobile), sogou web and sogou weixin.
+- **Engine tiers**: `--help` grouping and the default pool now read the same
+  `engineTier()` decision, so a keyless-tier engine can never silently drift
+  into (or out of) the default pool.
+- **Key aliases**: `KIMI_API_KEY` → `MOONSHOT_API_KEY`, `GOOGLE_CSE_API_KEY` →
+  `GOOGLE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY` → `S2_API_KEY`; Kimi keys are
+  regional (`KIMI_BASE_URL` for `api.moonshot.ai`).
+- **Firecrawl v2** (v1 retired) and moved to the keyless tier: no key works at
+  the anonymous rate limit, a key only raises it.
+- Fixed: `fetch.mjs` referenced an undeclared `FORCE_DIRECT` (a `--direct`
+  run crashed instead of going direct); `research.py` lost its content
+  fetcher; `page.mjs`/`page.py` silently swallowed a non-zero `--direct` exit;
+  `engineDDG` threw `retryAfterMs is not defined` on every non-200 (the
+  rotation never reported a real status, and DDG was benched as `unknown`);
+  DDG's HTTP 202 challenge page is now reported as `blocked`, not `unknown`.
+- **Cross-engine diversity** is interleaved rather than blocked: a domain's
+  2nd/3rd hits are spread out, and subdomains collapse to one eTLD+1.
+
 ## [1.9.0] — 2026-11-09
 
 - **Owner-requested engine expansion (unfreezes the v1.7.1 list)**: 30 → 34

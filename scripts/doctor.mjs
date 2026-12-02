@@ -19,6 +19,8 @@
  */
 import { readFileSync } from "node:fs";
 import { ENGINES, availableEngines, cooldownPath, setForceDirect } from "./search.mjs";
+import { classifyFailure, describeKind, parseKeyList, FAILURE_KIND } from "./cooldown.mjs";
+import { redactSecrets, oneLine } from "./safe-text.mjs";
 
 const args = process.argv.slice(2);
 const getOpt = (name, dflt) => {
@@ -30,7 +32,9 @@ const asJson = args.includes("--json");
 const strict = args.includes("--strict");
 
 // Failures that say "the network/engine is having a bad day", not "your
-// install is broken". Demoted to WARN unless --strict is passed.
+// install is broken". Demoted to WARN unless --strict is passed. The failure
+// classifier decides first; this regex is the fallback for messages the
+// classifier cannot place.
 const TRANSIENT =
   /anti-bot|security verification|captcha|challenge|anomaly|blocked|rate limit|too many requests|\b429\b|\btimeout\b|no results parsed|HTTP 202|HTTP 403|HTTP 5\d\d/i;
 if (args.includes("--direct") || process.env.EASY_WEB_SEARCH_DIRECT === "1") {
@@ -53,13 +57,28 @@ const optIn = (process.env.EASY_WEB_SEARCH_ENGINES || "")
 
 const ctx = { query: "hello world", n: 1, days: 0, lang: "", timeout: timeoutMs, engines: "", json: false };
 
-// Surface cooldown state so users see why an engine was being skipped.
+// Surface cooldown state so users see why an engine was being skipped, with
+// the failure kind and the remaining minutes (a 6h auth bench and a 2min
+// captcha bench are very different news).
 let cooldownState = {};
 try { cooldownState = JSON.parse(readFileSync(cooldownPath(), "utf8")) || {}; } catch { /* no state file */ }
 const cooldownNote = (name) => {
   const cd = cooldownState[name];
-  return cd?.until > Date.now() ? ` [cooldown: ${cd.reason || "recent failure"}]` : "";
+  if (!cd?.until || cd.until <= Date.now()) return "";
+  const mins = Math.ceil((cd.until - Date.now()) / 60000);
+  const kind = cd.kind ? `${describeKind(cd.kind)}; ` : "";
+  return ` [cooldown ${mins}m: ${kind}${cd.reason || "recent failure"}]`;
 };
+
+// Engines configured with a key pool (EASY_WEB_SEARCH_<ENGINE>_KEYS=k1,k2).
+// Worth surfacing: it changes what a 429 means for that engine.
+const pools = [];
+for (const [name, e] of Object.entries(ENGINES)) {
+  if (typeof e !== "object" || !e.key) continue;
+  const raw = process.env[`EASY_WEB_SEARCH_${name.toUpperCase()}_KEYS`] || process.env[e.key] || "";
+  const n = parseKeyList(raw).length;
+  if (n > 1) pools.push(`${name}(${n} keys)`);
+}
 
 // Where to apply for each engine's key (shown in SKIP notes — BYOK friction
 // should be near zero).
@@ -134,7 +153,10 @@ const rows = await Promise.all(ALL.map(async (name) => {
         (backup ? " [backup]" : "") + (enabled ? "" : " [not in default set]") + cooldownNote(name),
     };
   } catch (err) {
-    return { engine: name, status: "FAIL", ms: Date.now() - t0, note: err.message + cooldownNote(name) };
+    // Error strings end up in terminals, JSON output and bug reports.
+    const msg = redactSecrets(err.message || "unknown error");
+    const kind = classifyFailure(err);
+    return { engine: name, status: "FAIL", ms: Date.now() - t0, kind, note: msg + cooldownNote(name) };
   }
 }));
 
@@ -149,7 +171,13 @@ for (const r of rows) {
 const tested = rows.filter((r) => r.status !== "SKIP");
 if (!strict) {
   for (const r of rows) {
-    if (r.status === "FAIL" && TRANSIENT.test(r.note)) r.status = "WARN";
+    if (r.status !== "FAIL") continue;
+    // The classifier knows "this is a captcha" vs "this key is dead"; the
+    // regex only covers messages it could not place.
+    const transientKind = r.kind === FAILURE_KIND.BLOCKED || r.kind === FAILURE_KIND.RATE_LIMIT ||
+      r.kind === FAILURE_KIND.TIMEOUT || r.kind === FAILURE_KIND.SERVER ||
+      r.kind === FAILURE_KIND.NETWORK || r.kind === FAILURE_KIND.EMPTY;
+    if (transientKind || TRANSIENT.test(r.note)) r.status = "WARN";
   }
 }
 const failed = rows.filter((r) => r.status === "FAIL");
@@ -169,6 +197,7 @@ if (asJson) {
     node: process.version,
     proxy: proxy || null,
     cooldownStateFile: cooldownPath(),
+    keyPools: pools,
     hints: proxyHint,
     engines: rows,
     strict,
@@ -177,10 +206,11 @@ if (asJson) {
   }, null, 2));
 } else {
   console.log(`easy-websearch doctor — node ${process.version}${proxy ? ` | proxy: ${proxy}` : " | no proxy env"}${strict ? " | strict" : ""}`);
+  if (pools.length) console.log(`key pools: ${pools.join(", ")} — a 401/429 rotates to the next key before the engine is benched`);
   const w = Math.max(...rows.map((r) => r.engine.length)) + 2;
   for (const r of rows) {
     const mark = r.status === "OK" ? "✓" : r.status === "FAIL" ? "✗" : r.status === "WARN" ? "⚠" : "–";
-    console.log(`  ${mark} ${r.engine.padEnd(w)} ${r.status.padEnd(5)} ${String(r.ms).padStart(5)}ms  ${r.note}`);
+    console.log(`  ${mark} ${r.engine.padEnd(w)} ${r.status.padEnd(5)} ${String(r.ms).padStart(5)}ms  ${oneLine(r.note, 200)}`);
   }
   const skipped = rows.length - tested.length;
   console.log(`\n${tested.length} tested, ${skipped} skipped, ${failed.length} failed, ${warned.length} warned`);

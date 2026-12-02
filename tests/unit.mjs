@@ -5,6 +5,12 @@
  * Exit 0 = all pass, 1 = any failure.
  */
 import { routeAuto, looksLikeJunk, normalizeUrl, extractIntlQuery, searxngBaseAndAuth } from "../scripts/search.mjs";
+import { domainOf, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQuality } from "../scripts/fuse.mjs";
+import { truncateText, estimateTokens, redactSecrets } from "../scripts/safe-text.mjs";
+import { classifyFailure, parseResetDelay, parseKeyList } from "../scripts/cooldown.mjs";
+import { decodeBody, isPublicAddress, parseCharset } from "../scripts/netio.mjs";
+import { genericSerpHits } from "../scripts/serp-fallback.mjs";
+import { installKeyPools } from "../scripts/search.mjs";
 
 let pass = 0, fail = 0;
 function ok(name, cond) {
@@ -16,7 +22,9 @@ function eq(name, got, want) {
 }
 
 // ── routeAuto ──
-eq("routeAuto: github signal", routeAuto("github 教程").engines, ["github"]);
+// 教程 is a tech signal: the CN tutorial sites join github on purpose (v1.7 contract).
+eq("routeAuto: github + 教程", routeAuto("github 教程").engines, ["github", "juejin", "csdn"]);
+eq("routeAuto: github 无教程信号", routeAuto("github trending").engines, ["github"]);
 eq("routeAuto: 学术五件套", routeAuto("论文 写作").engines, ["arxiv", "openalex", "crossref", "pubmed", "semanticscholar"]);
 eq("routeAuto: 什么是→wikipedia", routeAuto("什么是 webgpu").engines, ["wikipedia"]);
 eq("routeAuto: 掘金+csdn", routeAuto("掘金 教程").engines, ["juejin", "csdn"]);
@@ -63,6 +71,96 @@ eq("searxng auth: header", sa.authorization, "Basic dXNlcjpwYXNz");
 const sa2 = searxngBaseAndAuth("http://1.2.3.4:8080");
 eq("searxng noauth: base", sa2.base, "http://1.2.3.4:8080");
 eq("searxng noauth: header空", sa2.authorization, "");
+
+// ── fuse: URL 规范化与追踪参数 ──
+eq("fuse: 去追踪参数保留业务参数", normalizeUrl("https://example.com/p?utm_source=x&q=1&fbclid=y"), "https://example.com/p?q=1");
+eq("fuse: 去片段", normalizeUrl("https://example.com/a#s"), "https://example.com/a");
+eq("fuse: domain 去 www", domainOf("https://www.example.com/a"), "example.com");
+eq("fuse: domain 坏 URL→空", domainOf("nope"), "");
+
+// ── fuse: 近重复合并 ──
+const nearDup = dedupeNearDuplicates([
+  { title: "Rust 所有权", url: "https://a.com/1", snippet: "Rust 的借用检查器在编译期验证内存安全" },
+  { title: "Rust 所有权", url: "https://b.com/2", snippet: "Rust 的借用检查器在编译期验证内存安全！" },
+]);
+eq("fuse: 近重复合并为 1 条", nearDup.length, 1);
+eq("fuse: 近重复记下被合并 URL", nearDup[0].duplicates, ["https://b.com/2"]);
+
+// ── fuse: 域名多样化 ──
+const mixed = diversifyByDomain(
+  [1, 2, 3, 4, 5].map(i => ({ url: `https://a.com/${i}` })).concat([{ url: "https://b.com/x" }]),
+  { maxPerDomain: 2 },
+);
+// Interleaved, not blocked: a.com's best hit keeps rank 1, b.com moves up to 2.
+eq("fuse: 单域封顶后与其他域轮转交错", mixed.map(r => domainOf(r.url)).join(","), "a.com,b.com,a.com,a.com,a.com,a.com");
+eq("fuse: 多样化不丢结果", mixed.length, 6);
+
+// eTLD+1: subdomains of one site count as one source, multi-part suffixes too.
+eq("fuse: 子域归为同域", domainOf("https://blog.example.com/x"), "example.com");
+eq("fuse: 多段后缀取 eTLD+1", domainOf("https://news.sina.com.cn/a"), "sina.com.cn");
+eq("fuse: IP 原样返回", domainOf("http://127.0.0.1:8080/x"), "127.0.0.1");
+
+// ── fuse: 证据质量闸门 ──
+eq("fuse: 空证据=insufficient", assessEvidenceQuality({ evidence: [], crossHits: [], fetchStats: {} }).level, "insufficient");
+
+// ── safe-text: 代理对安全截断 ──
+const cut = truncateText("aaaaa😀bbbbb", 6);
+eq("safe: 截断不产生孤立代理", /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/.test(cut), false);
+ok("safe: 截断加省略号", cut.endsWith("…"));
+eq("safe: 估算 token", estimateTokens("hello world"), 3);
+eq("safe: 估算中文 token", estimateTokens("中文"), 2);
+ok("safe: 打码 sk- 前缀", redactSecrets("key=sk-abcdefghijklmnopqrstuvwxyz").startsWith("key=sk-a"));
+ok("safe: 打码 Bearer", !redactSecrets("Authorization: Bearer abcdefghijklmnopqrstu").includes("abcdefghijklmnopqrstu"));
+
+// ── cooldown: 失败分类与 reset 解析 ──
+eq("cooldown: 429→rate_limit", classifyFailure(new Error("429 Too Many Requests")), "rate_limit");
+eq("cooldown: 401→auth", classifyFailure(new Error("HTTP 401 Unauthorized")), "auth");
+eq("cooldown: captcha→blocked", classifyFailure(new Error("captcha challenge")), "blocked");
+eq("cooldown: 超时→timeout", classifyFailure(new Error("connect ETIMEDOUT")), "timeout");
+eq("cooldown: 未知→unknown", classifyFailure(new Error("weird")), "unknown");
+// Chinese provider errors are the norm for bocha/metaso/baizhi — an invalid key
+// there must bench as auth, not as a 10-minute "unknown" retry loop.
+eq("cooldown: 密钥无效→auth", classifyFailure(new Error("API密钥无效")), "auth");
+eq("cooldown: 请求过于频繁→rate_limit", classifyFailure(new Error("请求过于频繁")), "rate_limit");
+eq("cooldown: 额度已用尽→rate_limit", classifyFailure(new Error("额度已用尽")), "rate_limit");
+eq("cooldown: retry-after 秒", parseResetDelay({ "retry-after": "30" }), 30000);
+eq("cooldown: reset 时长串", parseResetDelay({ "x-ratelimit-reset-requests": "2m" }), 120000);
+eq("cooldown: 无 reset 头", parseResetDelay({}), null);
+eq("cooldown: key 列表去重", parseKeyList("a, b\nc;;a"), ["a", "b", "c"]);
+
+// ── netio: charset 解码与 SSRF 判定 ──
+eq("netio: 解析 charset", parseCharset("text/html; charset=GBK"), "gbk");
+eq("netio: GBK 解码", decodeBody(Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), "text/html; charset=gbk"), "中文");
+eq("netio: 回环地址不放行", isPublicAddress("127.0.0.1"), false);
+eq("netio: 内网地址不放行", isPublicAddress("10.0.0.1"), false);
+eq("netio: 公网地址放行", isPublicAddress("8.8.8.8"), true);
+eq("netio: IPv6 回环不放行", isPublicAddress("::1"), false);
+
+// ── serp-fallback: 解析器改版后的泛化兑底 ──
+const serpHtml = `
+<a href="https://example.com/a">Real result one</a>
+<a href="https://www.microsoft.com/edge">下载 Edge</a>
+<a href="https://example.com/a">Real result one</a>
+<a href="https://cdn.example.com/x.png">image</a>
+<a href="/link?url=abc">Redirect wrapped result</a>
+<a href="javascript:void(0)">登录</a>
+<a href="https://blog.example.com/b">  Real   result two  </a>`;
+const hits = genericSerpHits(serpHtml, { ignoreHosts: [], base: "https://www.sogou.com" });
+eq("serp: 去重+剔 chrome+剔导航+剔资源", hits.map(h => h.url).join(" "),
+  "https://example.com/a https://www.sogou.com/link?url=abc https://blog.example.com/b");
+eq("serp: 标题归一空白", hits[2].title, "Real result two");
+eq("serp: 空页返回空数组", genericSerpHits("<div>nothing</div>").length, 0);
+
+// ── 多 key 池：装进 process.env 才有轮换 ──
+// Guards the regression where installKeyPools() existed but was never called,
+// so every keyed engine silently ran with a single (possibly dead) key.
+const envBackup = { ...process.env };
+process.env.EASY_WEB_SEARCH_BRAVE_KEYS = "k1,k2";
+process.env.BRAVE_API_KEY = "k1,k2";
+installKeyPools();
+eq("keypool: 多 key 拆开并把首 key 留给引擎", process.env.BRAVE_API_KEY, "k1");
+for (const k of ["EASY_WEB_SEARCH_BRAVE_KEYS", "BRAVE_API_KEY"]) delete process.env[k];
+Object.assign(process.env, envBackup);
 
 // ── summary ──
 console.log(`\n${pass} passed, ${fail} failed`);
