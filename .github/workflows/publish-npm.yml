@@ -1,14 +1,30 @@
 name: publish-npm
 
 # Publishes easy-websearch to npm when a release is published.
+#
 # Requires a repo secret NPM_TOKEN (granular token, "Publish" permission,
 # scoped to the easy-websearch package) — Settings → Secrets → Actions.
 # Uses npm provenance: the package page will show it was built from this repo.
+#
+# The preflight step is deliberate: a release whose tag does not match
+# package.json, whose version is already on npm, or that runs without a token
+# skips publishing and passes with a notice instead of failing red. That is
+# what happens for the renumbered historical tags — they point at commits
+# whose package.json says 1.6.1 / 1.9.0, and re-publishing those would put the
+# old versions back on npm.
 
 on:
   release:
     types: [published]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish (defaults to the ref this was run from)"
+        required: false
+      force:
+        description: "Publish even if this version already exists on npm"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,19 +41,39 @@ jobs:
         with:
           node-version: 20
           registry-url: https://registry.npmjs.org/
-      - name: Check the tag matches package.json
-        id: ver
+
+      - name: Preflight
+        id: pre
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
+          FORCE: ${{ inputs.force || false }}
         run: |
-          pkg=$(node -p "require('./package.json').version")
-          tag="${{ github.event.release.tag_name || github.ref_name }}"
-          if [ "$tag" = "v$pkg" ]; then
-            echo "match=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "match=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::tag $tag does not match package.json v$pkg — skipping npm publish"
+          set -eu
+          version=$(node -p "require('./package.json').version")
+          echo "package.json version: $version"
+          echo "tag: $TAG"
+
+          reason=""
+          if [ "$TAG" != "v$version" ]; then
+            reason="tag $TAG does not match package.json v$version"
+          elif [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            reason="NPM_TOKEN secret is not configured (Settings → Secrets → Actions)"
+          elif [ "$FORCE" != "true" ] && npm view "easy-websearch@$version" version >/dev/null 2>&1; then
+            reason="easy-websearch@$version is already on npm"
           fi
+
+          if [ -z "$reason" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::publishing easy-websearch@$version"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::skipping npm publish — $reason"
+          fi
+
       - name: Publish (with provenance)
-        if: github.event_name == 'workflow_dispatch' || steps.ver.outputs.match == 'true'
+        if: steps.pre.outputs.publish == 'true'
         run: npm publish --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
