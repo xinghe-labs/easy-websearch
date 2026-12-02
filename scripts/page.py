@@ -1,6 +1,6 @@
 """page — URL -> readable text, with fallbacks.
 
-Zero dependencies, Python >= 3.9. Mirrors scripts/page.mjs.
+Zero dependencies, Python >= 3.11 (datetime.UTC). Mirrors scripts/page.mjs.
 
 Why this module exists: fetch.py had the fallback chain hard-wired into its CLI,
 so research.py — which needs the same extraction for every page in an evidence
@@ -11,6 +11,8 @@ datacenter IPs. Extraction lives here now; both entry points share it.
 Chain: direct fetch + local HTML→Markdown, then keyless MCP readers (exa,
 parallel), then firecrawl (when keyed), then the r.jina.ai reader.
 """
+import datetime
+import email.utils
 import json
 import os
 import re
@@ -18,8 +20,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.cookiejar import CookieJar
-from urllib.request import (HTTPCookieProcessor, HTTPRedirectHandler, ProxyHandler,
-                            build_opener)
+from urllib.request import (
+    BaseHandler,
+    HTTPCookieProcessor,
+    HTTPRedirectHandler,
+    ProxyHandler,
+    build_opener,
+)
 
 from netio import check_url, decode_body, private_network_allowed, should_bypass_proxy
 
@@ -46,7 +53,9 @@ class _GuardedRedirects(HTTPRedirectHandler):
 
 
 def _opener(direct):
-    handlers = [ProxyHandler({})] if direct else []
+    # Explicit list type: pyright otherwise infers list[ProxyHandler] from the
+    # first element and rejects appending the redirect/cookie handlers.
+    handlers: list[BaseHandler] = [ProxyHandler({})] if direct else []
     handlers.append(_GuardedRedirects())
     handlers.append(HTTPCookieProcessor(_COOKIE_JAR))
     return build_opener(*handlers)
@@ -215,6 +224,97 @@ def _parallel_fetch(url, max_chars, timeout):
     return {"via": "parallel-mcp", "content": head + content}
 
 
+# ---------------------------------------------------------------- dates ----
+_PUBLISHED_META = (
+    "article:published_time", "datePublished", "datepublished", "pubdate",
+    "publishdate", "parsely-pub-date", "sailthru.date", "dc.date",
+    "dc.date.issued", "article:published", "date",
+)
+_MODIFIED_META = (
+    "article:modified_time", "dateModified", "datemodified", "og:updated_time",
+    "last-modified", "lastmod",
+)
+_TIME_DATETIME_RE = re.compile(r"<(?:time|relative-time|date-time)[^>]*\sdatetime\s*=\s*[\"']([^\"']+)[\"']", re.I)
+
+
+def extract_page_date(html):
+    """Publish/update date of a page as `YYYY-MM-DD`.
+
+    A search hit's snippet never says when the page was written, so freshness
+    claims are unverifiable without the page's own date. Reads the shapes that
+    actually ship: the OpenGraph/article meta family, JSON-LD
+    datePublished/dateModified, and <time datetime>. Cheap regex pass over the
+    head of the document — no DOM, no dependency.
+    """
+    head = (html or "")[:300000]
+    if not head:
+        return {"date": None, "date_kind": None}
+
+    def meta_content(name):
+        tag = re.search(
+            r"<meta[^>]+(?:property|name|itemprop)\s*=\s*[\"']" + re.escape(name) + r"[\"'][^>]*>",
+            head, re.I)
+        if not tag:
+            return None
+        content = re.search(r"content\s*=\s*[\"']([^\"']+)[\"']", tag.group(0), re.I)
+        return content.group(1) if content else None
+
+    def first_meta(keys):
+        for key in keys:
+            value = meta_content(key)
+            if value:
+                return value
+        return None
+
+    modified = _to_day(first_meta(_MODIFIED_META))
+    if modified:
+        return {"date": modified, "date_kind": "modified"}
+    time_tag = _TIME_DATETIME_RE.search(head)
+    published = _to_day(first_meta(_PUBLISHED_META)) or _to_day(
+        time_tag.group(1) if time_tag else None)
+    if published:
+        return {"date": published, "date_kind": "published"}
+    return {"date": None, "date_kind": None}
+
+
+def _to_day(raw):
+    """Normalize the date shapes that appear in the wild to `YYYY-MM-DD`."""
+    if not raw:
+        return None
+    text = str(raw).strip()
+    cjk = re.search(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", text)
+    if cjk:
+        return f"{cjk.group(1)}-{int(cjk.group(2)):02d}-{int(cjk.group(3)):02d}"
+    if re.fullmatch(r"\d{10}", text):
+        return _iso_day(int(text))
+    if re.fullmatch(r"\d{13}", text):
+        return _iso_day(int(text) // 1000)
+    ymd = re.match(r"(\d{4})-(\d{2})-(\d{2})", text)
+    if ymd:
+        return f"{ymd.group(1)}-{ymd.group(2)}-{ymd.group(3)}"
+    # A real date string carries a four-digit year or a month name; anything else
+    # is a stray number ("0" would otherwise parse as a date).
+    if not re.search(r"\d{4}|[A-Za-z]{3}", text):
+        return None
+    try:
+        dt = email.utils.parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.UTC)
+    return _iso_day(int(dt.timestamp()))
+
+
+def _iso_day(epoch_seconds):
+    dt = datetime.datetime.fromtimestamp(epoch_seconds, datetime.UTC)
+    # Outside 1990..2100 is a parse artifact (epoch 0, a stray counter).
+    if not 1990 <= dt.year <= 2100:
+        return None
+    return dt.strftime("%Y-%m-%d")
+
+
 def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
     """URL -> {ok, via, chars, content} or {ok: False, error}."""
     from safe_text import truncate_text
@@ -235,8 +335,10 @@ def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
         if status == 200 and body and "<" in body and ">" in body:
             md = html_to_markdown(body)
             if len(md) > 200:
+                page_date = extract_page_date(body)
                 return {"ok": True, "via": "direct", "url": url,
-                        "chars": len(md), "content": truncate_text(md, max_chars)}
+                        "chars": len(md), "content": truncate_text(md, max_chars),
+                        "date": page_date["date"], "date_kind": page_date["date_kind"]}
     except (RuntimeError, OSError, urllib.error.URLError) as e:
         direct_error = f"{type(e).__name__}: {e}"  # blocked/timeout → reader fallback
 

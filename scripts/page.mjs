@@ -180,6 +180,81 @@ export function htmlToMarkdown(html) {
   return text;
 }
 
+// ---------------------------------------------------------------- dates ----
+/**
+ * Publish/update date of a page as `YYYY-MM-DD`.
+ *
+ * A search hit's snippet never says when the page was written, so freshness
+ * claims ("the latest benchmark", "2026 numbers") are unverifiable without the
+ * page's own date. Reads the shapes that actually ship: the OpenGraph/article
+ * meta family, JSON-LD datePublished/dateModified, and <time datetime>.
+ * Cheap regex pass over the head of the document — no DOM, no dependency.
+ */
+const PUBLISHED_META = [
+  "article:published_time", "datePublished", "datepublished", "pubdate",
+  "publishdate", "parsely-pub-date", "sailthru.date", "dc.date",
+  "dc.date.issued", "article:published", "date",
+];
+const MODIFIED_META = [
+  "article:modified_time", "dateModified", "datemodified", "og:updated_time",
+  "last-modified", "lastmod",
+];
+
+export function extractPageDate(html) {
+  const head = String(html || "").slice(0, 300000);
+  if (!head) return { date: null, date_kind: null };
+
+  const metaContent = (name) => {
+    const re = new RegExp(`<meta[^>]+(?:property|name|itemprop)\\s*=\\s*["']${name}["'][^>]*>`, "i");
+    const tag = re.exec(head);
+    if (!tag) return null;
+    const c = /content\s*=\s*["']([^"']+)["']/i.exec(tag[0]);
+    return c ? c[1] : null;
+  };
+  const firstMeta = (keys) => {
+    for (const k of keys) {
+      const v = metaContent(k);
+      if (v) return v;
+    }
+    return null;
+  };
+
+  const modified = toDay(firstMeta(MODIFIED_META));
+  if (modified) return { date: modified, date_kind: "modified" };
+  const published = toDay(firstMeta(PUBLISHED_META)) ||
+    toDay((/(?:<time|relative-time|date-time)[^>]*\sdatetime\s*=\s*["']([^"']+)["']/i.exec(head) || [])[1]);
+  if (published) return { date: published, date_kind: "published" };
+  return { date: null, date_kind: null };
+}
+
+const pad2 = (n) => String(n).padStart(2, "0");
+
+/** Normalize the date shapes that appear in the wild to `YYYY-MM-DD`. */
+function toDay(raw) {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  const cjk = /(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/.exec(s);
+  if (cjk) return `${cjk[1]}-${pad2(cjk[2])}-${pad2(cjk[3])}`;
+  if (/^\d{10}$/.test(s)) return isoDay(Number(s) * 1000);
+  if (/^\d{13}$/.test(s)) return isoDay(Number(s));
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (ymd) return `${ymd[1]}-${ymd[2]}-${ymd[3]}`;
+  // `Date.parse` accepts bare counters ("0" → 2000-01-01). A real date string
+  // carries a four-digit year or a month name; anything else is a stray number.
+  if (!/\d{4}|[A-Za-z]{3}/.test(s)) return null;
+  const t = Date.parse(s);
+  return Number.isFinite(t) ? isoDay(t) : null;
+}
+
+function isoDay(ms) {
+  const d = new Date(ms);
+  if (!Number.isFinite(d.getTime())) return null;
+  const y = d.getUTCFullYear();
+  // Outside 1990..2100 is a parse artifact (epoch 0, a stray counter), not a date.
+  if (y < 1990 || y > 2100) return null;
+  return `${y}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+
 // ---------------------------------------------------------------- main ----
 // ---------------------------------------------------- keyless MCP readers ----
 // exa and parallel both expose a free fetch tool over the same JSON-RPC shape
@@ -247,7 +322,8 @@ export async function fetchReadable(url, opts = {}) {
     if (status === 200 && /<\w+[\s\S]*>/.test(body)) {
       const md = htmlToMarkdown(body);
       if (md.length > 200) {
-        return { ok: true, via: "direct", url, chars: md.length, content: truncateText(md, flags.maxChars) };
+        const { date, date_kind } = extractPageDate(body);
+        return { ok: true, via: "direct", url, chars: md.length, content: truncateText(md, flags.maxChars), date, date_kind };
       }
     }
   } catch { /* direct fetch failed (blocked/timeout/empty) → reader fallback */ }

@@ -87,6 +87,13 @@ Port of the hardening set proven in `dsh-free-search`, both runtimes (parity):
   with a name-resolution error that looked like the instance was down.
 - `sogouweixin` reports a 0-byte body as `empty response (0 bytes) — needs a
   session cookie` instead of blaming the parser with `no results parsed`.
+- **Page dates**: `fetch --json` reports `date` / `date_kind`
+  (`published`|`modified`) read from OpenGraph/`article:*` meta, JSON-LD
+  `datePublished`/`dateModified`, `<time datetime>` and `<relative-time>`.
+  Research evidence items carry the same fields, so `quality.dated` — which
+  SKILL.md promised but nothing computed — is now real, and a pack whose pages
+  state no date says so (`no fetched page carries a publish date — freshness
+  unverified`) instead of looking merely thin.
 
 ## [1.9.0] — 2026-11-09
 
