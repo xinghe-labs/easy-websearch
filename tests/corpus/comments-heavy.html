@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<title>Why your retry logic makes outages worse</title>
+</head><body>
+<div class="nav"><a href="/">Home</a></div>
+<article>
+  <h1>Why your retry logic makes outages worse</h1>
+  <p>Retries are load multipliers. When a dependency degrades, every client that retries three times triples the load it was already failing to serve.</p>
+  <p>The fix is jitter plus a budget: retries must be capped globally, not per request, or the tail keeps arriving long after the incident started.</p>
+</article>
+<div id="disqus_thread" class="comments">
+  <h2>Comments</h2>
+  <div class="comment"><p>We hit exactly this during the November incident.</p></div>
+  <div class="comment"><p>Budget tokens are the part everyone forgets.</p></div>
+  <div class="comment"><p>Does this apply to queue consumers too?</p></div>
+  <div class="comment"><p>Great writeup, shared with the team.</p></div>
+  <div class="comment"><p>Jitter saved us last quarter.</p></div>
+  <div class="comment"><p>What about idempotency keys?</p></div>
+  <div class="comment"><p>We just removed retries entirely.</p></div>
+  <div class="comment"><p>Thanks, very clear.</p></div>
+</div>
+<div class="footer"><p>Ops notes</p></div>
+</body></html>

@@ -131,16 +131,138 @@ def _inline(s):
     return re.sub(r"[ \t]+", " ", _decode_entities(stripped)).strip()
 
 
+# ------------------------------------------------- boilerplate removal ----
+# Chrome is removed *before* conversion, by block, with a depth counter. A
+# plain `<div class="footer">[\s\S]*?</div>` stops at the first nested close
+# and leaves the footer's own children behind; counting the same tag name
+# keeps the whole block. Nothing here is a DOM: it is one left-to-right scan.
+_VOID_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+})
+_BLOCK_TAGS = frozenset({
+    "div", "section", "aside", "nav", "footer", "header", "form",
+    "ul", "ol", "table", "figure", "p", "span", "h1", "h2", "h3", "h4", "h5", "h6",
+})
+# Dropped by tag name alone: these never hold article text.
+_DROP_TAGS = frozenset({"nav", "footer", "aside", "form"})
+# Whole-token matches on class/id.
+_BOILERPLATE_EXACT = frozenset({
+    "ad", "ads", "adslot", "ad-slot", "adverts", "advertisement", "advertisements",
+    "adsbygoogle", "sponsor", "sponsored", "promo", "promoted", "promotion",
+    "share", "shares", "sharing", "share-buttons", "share-bar", "social", "socials",
+    "related", "related-posts", "related-articles", "recommend", "recommended",
+    "read-next", "readmore", "newsletter", "subscribe", "signup", "sign-up", "subscription",
+    "sidebar", "widget", "widgets", "widget-area", "comment", "comments", "comment-list",
+    "comment-form", "comment-area", "disqus", "disqus_thread", "reply", "replies", "responses",
+    "breadcrumb", "breadcrumbs", "toc", "table-of-contents", "on-this-page",
+    "cookie", "cookies", "cookie-banner", "consent", "gdpr", "banner", "popup", "modal",
+    "overlay", "footer", "site-footer", "page-footer", "nav", "navigation", "navbar", "menu",
+    "topnav", "top-bar", "site-nav", "main-nav", "post-nav", "post-navigation",
+    "pagination", "pager", "paging", "prev-next", "next-prev", "tags", "tag-list",
+    "skip-link", "masthead", "icp", "beian",
+})
+# First segment of a compound token (`related-articles` -> `related`).
+_BOILERPLATE_HEADS = frozenset({
+    "ad", "ads", "adslot", "advert", "advertisement", "adsbygoogle", "sponsor", "sponsored",
+    "promo", "promoted", "share", "shares", "sharing", "social", "related", "recommend",
+    "recommended", "read-next", "newsletter", "subscribe", "signup", "sidebar", "widget",
+    "comment", "comments", "disqus", "reply", "responses", "breadcrumb", "breadcrumbs", "toc",
+    "cookie", "cookies", "consent", "popup", "overlay", "masthead", "icp", "beian",
+    "nav", "menu", "footer", "banner", "pagination", "pager",
+})
+# Last segment (`gallery-nav`, `inline-promo` -> nav, promo).
+_BOILERPLATE_TAILS = frozenset({
+    "nav", "menu", "footer", "sidebar", "widget", "comments",
+    "share", "promo", "ad", "ads", "banner", "popup", "toc",
+})
+
+_TAG_RE = re.compile(r"<(/?)([a-zA-Z][\w-]*)((?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>")
+_ATTR_RE = re.compile(r"(?:class|id)\s*=\s*[\"']([^\"']*)[\"']", re.I)
+_SELF_CLOSING_RE = re.compile(r"/\s*$")
+_BLOCK_END_RES = {}
+
+
+def _is_boilerplate_attr(tag_text):
+    m = _ATTR_RE.search(tag_text)
+    if not m:
+        return False
+    for raw in m.group(1).lower().split():
+        if not raw:
+            continue
+        if raw in _BOILERPLATE_EXACT:
+            return True
+        parts = re.split(r"[-_]", raw)
+        if len(parts) > 1 and (parts[0] in _BOILERPLATE_HEADS or parts[-1] in _BOILERPLATE_TAILS):
+            return True
+    return False
+
+
+def _block_end(html, start, name):
+    """End offset (exclusive) of the block opened at `start`, or None if unclosed."""
+    rx = _BLOCK_END_RES.get(name)
+    if rx is None:
+        rx = re.compile(r"<(/?)" + name + r"\b((?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>", re.I)
+        _BLOCK_END_RES[name] = rx
+    depth, pos = 1, start
+    while True:
+        m = rx.search(html, pos)
+        if not m:
+            return None
+        if m.group(1):
+            depth -= 1
+            if depth == 0:
+                return m.end()
+        elif not _SELF_CLOSING_RE.search(m.group(2)) and name not in _VOID_TAGS:
+            depth += 1
+        pos = m.end()
+
+
+def _drop_boilerplate(html):
+    """Remove chrome blocks.
+
+    An article's own <header> (h1 + byline, no nav) is kept: dropping every
+    <header> loses the byline on most CMS themes.
+    """
+    out, last, pos = [], 0, 0
+    while True:
+        m = _TAG_RE.search(html, pos)
+        if not m:
+            break
+        pos = m.end()
+        if m.group(1):
+            continue
+        name = m.group(2).lower()
+        if name not in _BLOCK_TAGS:
+            continue
+        by_attr = _is_boilerplate_attr(m.group(0))
+        if not by_attr and name not in _DROP_TAGS:
+            continue
+        end = _block_end(html, m.end(), name)
+        # An unclosed block is more likely a truncated page than chrome: leaving
+        # it in costs a few words, eating it would cost the article.
+        if end is None:
+            continue
+        if name == "header" and not by_attr:
+            inner = html[m.end():end]
+            if re.search(r"<h1\b", inner, re.I) and not re.search(r"<nav\b", inner, re.I):
+                continue
+        out.append(html[last:m.start()])
+        last = end
+        pos = end
+    out.append(html[last:])
+    return "".join(out)
+
+
 def html_to_markdown(html):
     """Extraction tuned for article pages, not a general HTML parser."""
-    h = html
+    # <head> holds no article text, but its <title>/<meta> text would land in
+    # the body as a stray line right above the real headline.
+    h = re.sub(r"<head\b[^>]*>[\s\S]*?</head>", "", html, flags=re.I)
     for pat in (r"<script[\s\S]*?</script>", r"<style[\s\S]*?</style>",
-                r"<noscript[\s\S]*?</noscript>",
-                r"<(nav|header|footer|aside|form)[^>]*>[\s\S]*?</\1>",
-                # Footer/boilerplate blocks identified by id/class (ICP 备案, copyright…)
-                r"<div[^>]*(?:id|class)=[\"'][^\"']*(?:footer|copyright|icp|beian)[^\"']*[\"'][^>]*>[\s\S]*?</div>",
-                r"<!--[\s\S]*?-->"):
+                r"<noscript[\s\S]*?</noscript>", r"<!--[\s\S]*?-->"):
         h = re.sub(pat, "", h, flags=re.I)
+    h = _drop_boilerplate(h)
     title_match = re.search(r"<title[^>]*>([\s\S]*?)</title>", h, re.I)
     title = title_match.group(1) if title_match else ""
     desc_match = re.search(r"<meta[^>]+name=[\"']description[\"'][^>]+content=[\"']([^\"']+)[\"']", h, re.I)
@@ -151,14 +273,27 @@ def html_to_markdown(html):
     h = re.sub(r"<h([1-6])[^>]*>([\s\S]*?)</h\1>",
                lambda m: f"\n\n{'#' * int(m.group(1))} {_inline(m.group(2))}\n\n", h, flags=re.I)
     h = re.sub(r"<li[^>]*>([\s\S]*?)</li>", lambda m: f"\n- {_inline(m.group(1))}", h, flags=re.I)
+    # Cells become `a | b | c` — space-joined numbers are unreadable
+    # ("npm 3,412,000 12.4%").
+    h = re.sub(r"</(td|th)>", " | ", h, flags=re.I)
     h = re.sub(r"</(p|div|section|article|tr|blockquote|pre)>", "\n\n", h, flags=re.I)
     h = re.sub(r"<br\s*/?>", "\n", h, flags=re.I)
     h = re.sub(r"<hr\s*/?>", "\n\n---\n\n", h, flags=re.I)
     h = re.sub(r"<[^>]*>", " ", h)
-    text = re.sub(r"\n\s*\n\s*\n+", "\n\n", re.sub(r"[ \t]+", " ", _decode_entities(h))).strip()
+    text = _decode_entities(h)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    text = re.sub(r"\n\s*\n\s*\n+", "\n\n", text)
+    # Drop the separator we just added at the end of a row.
+    text = re.sub(r"[ \t]*(?:\|[ \t]*)+$", "", text, flags=re.M)
+    text = text.strip()
+    # A CMS emits the same headline twice: <title> and the article's own <h1>.
+    title_line = f"# {_inline(title)}" if title and title.strip() else ""
+    if title_line and text.startswith(title_line + "\n"):
+        text = text[len(title_line):].lstrip()
     meta = []
-    if title and title.strip():
-        meta.append(f"# {_inline(title)}")
+    if title_line:
+        meta.append(title_line)
     if desc:
         meta.append(f"> {_inline(desc)}")
     if meta:
@@ -237,6 +372,43 @@ _MODIFIED_META = (
 _TIME_DATETIME_RE = re.compile(r"<(?:time|relative-time|date-time)[^>]*\sdatetime\s*=\s*[\"']([^\"']+)[\"']", re.I)
 
 
+# JSON-LD is the shape CMSes emit when the og: tags are missing, and the only
+# one that carries a machine-readable date on most news sites. @graph and
+# nested objects are common, so walk the tree instead of reading top level.
+_JSONLD_KEYS = {
+    "published": ("datePublished", "dateCreated", "uploadDate", "datePosted"),
+    "modified": ("dateModified", "lastReviewed"),
+}
+_JSONLD_RE = re.compile(
+    r"<script[^>]+type\s*=\s*[\"']application/ld\+json[\"'][^>]*>([\s\S]*?)</script>", re.I)
+
+
+def _jsonld_date(html, which):
+    keys = _JSONLD_KEYS[which]
+    for m in _JSONLD_RE.finditer(html):
+        try:
+            data = json.loads(m.group(1).strip())
+        except (ValueError, TypeError):
+            continue
+        queue = list(data) if isinstance(data, list) else [data]
+        budget = 500
+        while queue and budget > 0:
+            budget -= 1
+            node = queue.pop(0)
+            if not isinstance(node, dict):
+                continue
+            for key in keys:
+                value = node.get(key)
+                if isinstance(value, str):
+                    return value
+            for value in node.values():
+                if isinstance(value, dict):
+                    queue.append(value)
+                elif isinstance(value, list):
+                    queue.extend(value)
+    return None
+
+
 def extract_page_date(html):
     """Publish/update date of a page as `YYYY-MM-DD`.
 
@@ -270,10 +442,13 @@ def extract_page_date(html):
     if modified:
         return {"date": modified, "date_kind": "modified"}
     time_tag = _TIME_DATETIME_RE.search(head)
-    published = _to_day(first_meta(_PUBLISHED_META)) or _to_day(
-        time_tag.group(1) if time_tag else None)
+    published = (_to_day(first_meta(_PUBLISHED_META)) or _to_day(_jsonld_date(head, "published"))
+                 or _to_day(time_tag.group(1) if time_tag else None))
     if published:
         return {"date": published, "date_kind": "published"}
+    ld_modified = _to_day(_jsonld_date(head, "modified"))
+    if ld_modified:
+        return {"date": ld_modified, "date_kind": "modified"}
     return {"date": None, "date_kind": None}
 
 

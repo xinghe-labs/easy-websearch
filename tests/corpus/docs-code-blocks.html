@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<title>querySelectorAll() — DOM API reference</title>
+<meta name="description" content="Select elements by CSS selector.">
+</head><body>
+<nav class="docs-nav"><a href="/docs">Docs</a><a href="/api">API</a></nav>
+<div class="layout">
+  <aside class="toc"><h3>On this page</h3><ul><li><a href="#syntax">Syntax</a></li><li><a href="#examples">Examples</a></li></ul></aside>
+  <main>
+    <h1>querySelectorAll()</h1>
+    <p>Returns a static <code>NodeList</code> of every element matching the selector group.</p>
+    <h2 id="syntax">Syntax</h2>
+    <pre><code>const nodes = document.querySelectorAll('.card &gt; a');
+console.log(nodes.length);</code></pre>
+    <p>Unlike <code>getElementsByClassName</code>, the result is not live: it does not update when the document changes.</p>
+    <h2 id="examples">Examples</h2>
+    <table><thead><tr><th>Selector</th><th>Matches</th></tr></thead>
+      <tbody><tr><td><code>div.card</code></td><td>all card divs</td></tr><tr><td><code>a[href^="https"]</code></td><td>absolute links</td></tr></tbody></table>
+    <p>Passing an invalid selector throws a <code>SyntaxError</code>.</p>
+  </main>
+</div>
+<footer class="docs-footer"><a href="/edit">Edit this page</a><a href="/issues">Report an issue</a></footer>
+</body></html>

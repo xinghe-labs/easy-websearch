@@ -1,0 +1,177 @@
+{
+  "note": "Extraction corpus. Each fixture is a page shape that actually ships (WordPress chrome, ad slots, docs TOC, ICP footer, div-only markup, comment threads, lazy images). must_contain is the recall side: article sentences that must survive. must_not_contain is the precision side: chrome that must not. known_gap marks a case we expect to fail today, so the gap is documented instead of silently accepted. Add a fixture + a case here whenever a real page extracts badly.",
+  "cases": [
+    {
+      "file": "wordpress-article.html",
+      "why": "WordPress single-post: site header, sidebar widgets, comment thread, share bar",
+      "must_contain": [
+        "A client that ships with nothing is a client you can read in one sitting.",
+        "Dependencies are not free. They are borrowed time.",
+        "No supply-chain surprises",
+        "The trade is worth it for a tool that runs once per task and exits.",
+        "Dana Okafor"
+      ],
+      "must_not_contain": [
+        "Recent Posts",
+        "Leave a Reply",
+        "Search for:",
+        "Share on LinkedIn",
+        "Marco",
+        "All rights reserved",
+        "Start Here"
+      ],
+      "min_chars": 500,
+      "expect_date": "2024-11-05"
+    },
+    {
+      "file": "news-ads-related.html",
+      "why": "news article: ad slots, sponsored block, newsletter pitch, related links",
+      "must_contain": [
+        "Battery pack prices fell 14% year over year",
+        "lithium iron phosphate",
+        "overnight shifting",
+        "Iris Lund"
+      ],
+      "must_not_contain": [
+        "Advertisement",
+        "Sponsored: Compare business energy tariffs",
+        "Related Articles",
+        "Sign up for our newsletter",
+        "Get the weekly digest",
+        "Offshore wind auction",
+        "Solar permitting"
+      ],
+      "min_chars": 300,
+      "expect_date": "2025-03-18"
+    },
+    {
+      "file": "docs-code-blocks.html",
+      "why": "API reference: left nav, on-page TOC, pre/code with escaped angle brackets, table",
+      "must_contain": [
+        "document.querySelectorAll('.card > a')",
+        "NodeList",
+        "the result is not live",
+        "SyntaxError",
+        "absolute links"
+      ],
+      "must_not_contain": [
+        "On this page",
+        "Edit this page",
+        "Report an issue"
+      ],
+      "min_chars": 300,
+      "expect_date": null
+    },
+    {
+      "file": "chinese-blog.html",
+      "why": "zh-CN blog: prev/next links, hot-posts sidebar, comment block, ICP footer",
+      "must_contain": [
+        "零依赖的脚本，你能一口气读完。",
+        "依赖不是免费的，是借来的时间。",
+        "没有供应链意外",
+        "对于一个跑一次就退出的工具"
+      ],
+      "must_not_contain": [
+        "京ICP备",
+        "热门文章",
+        "上一篇",
+        "爬虫与反爬",
+        "2 条评论"
+      ],
+      "min_chars": 200,
+      "expect_date": null
+    },
+    {
+      "file": "no-semantic-tags.html",
+      "why": "no article/main/aside at all — every block is a div with a class",
+      "must_contain": [
+        "Our CI took 22 minutes. Now it takes 11.",
+        "The part that surprised us",
+        "Measure before you optimise",
+        "Incremental compilation was the smallest contributor."
+      ],
+      "must_not_contain": [
+        "More from the blog",
+        "Shipping on Fridays",
+        "Our incident review template",
+        "Engineering blog"
+      ],
+      "min_chars": 300,
+      "expect_date": null
+    },
+    {
+      "file": "table-stats.html",
+      "why": "data table is the content: rows must survive, cookie banner must not",
+      "must_contain": [
+        "3,412,000",
+        "12.4%",
+        "Maven Central",
+        "excluding yanked releases"
+      ],
+      "must_not_contain": [
+        "We use cookies",
+        "Statistics portal"
+      ],
+      "min_chars": 200,
+      "expect_date": null
+    },
+    {
+      "file": "comments-heavy.html",
+      "why": "eight comments under a short article: chrome must not outweigh content",
+      "must_contain": [
+        "Retries are load multipliers.",
+        "retries must be capped globally"
+      ],
+      "must_not_contain": [
+        "We hit exactly this during the November incident",
+        "Does this apply to queue consumers too",
+        "Comments"
+      ],
+      "min_chars": 150,
+      "max_chars": 900,
+      "expect_date": null
+    },
+    {
+      "file": "minimal-short.html",
+      "why": "over-strip guard: a short page with no chrome must come through intact",
+      "must_contain": [
+        "Name things after what they do",
+        "A note is still content: keep it.",
+        "Short pages are where aggressive extraction does the most damage."
+      ],
+      "must_not_contain": [],
+      "min_chars": 150,
+      "expect_date": null
+    },
+    {
+      "file": "lazy-images.html",
+      "why": "lazy-loaded figures: captions are text, gallery nav is not",
+      "must_contain": [
+        "Sword fern, Polystichum munitum, in late summer.",
+        "once-pinnate",
+        "Bracken is not a fern",
+        "salt spray"
+      ],
+      "must_not_contain": [
+        "Next gallery",
+        "Coastal guides"
+      ],
+      "min_chars": 250,
+      "expect_date": null
+    },
+    {
+      "file": "seo-hidden-spam.html",
+      "why": "keyword stuffing in a display:none div — no CSS awareness, so it leaks",
+      "must_contain": [
+        "150 bar at 8 litres per minute",
+        "metal pump housing"
+      ],
+      "must_not_contain": [
+        "cheap pressure washer discount"
+      ],
+      "min_chars": 150,
+      "expect_date": null,
+      "known_gap": "display:none / visibility:hidden blocks are still emitted (extractor has no CSS)"
+    }
+  ]
+}
