@@ -1,0 +1,68 @@
+/**
+ * Query shaping and intent routing. Pure functions over a query string plus the
+ * engine names they should wake up — no network, no registry, so this stays
+ * testable without a fixture.
+ */
+import{  identifyQuery } from "./identifiers.mjs";
+
+function buildQuery(args) {
+  let q = args.query;
+  for (const s of args.site) q += ` site:${s}`;
+  for (const s of args.excludeSite) q += ` -site:${s}`;
+  return q.trim();
+}
+function extractIntlQuery(query) {
+  const runs = query.match(/[A-Za-z][A-Za-z0-9+#.\\/_ -]{2,}/g) || [];
+  const cleaned = runs.map((r) => r.trim()).filter((r) => r.length >= 3);
+  if (!cleaned.length) return query;
+  return cleaned.sort((a, b) => b.length - a.length)[0];
+}
+const ROTATION_BUDGET = 2;
+function rotationDeadline(ctx) {
+  return Date.now() + ctx.timeout * ROTATION_BUDGET;
+}
+function rotationExpired(deadline) {
+  return Date.now() >= deadline;
+}
+function routeIdentifier(ident) {
+  return ident.kind === "arxiv"
+    ? ["arxiv", "semanticscholar", "openalex"]
+    : ["crossref", "openalex", "semanticscholar"];
+}
+function routeAuto(query) {
+  const add = [];
+  // A query that IS an identifier is a resolver lookup: route to the engines
+  // that can answer it exactly and skip keyword routing, which would otherwise
+  // fire on words inside the id or on the topic of the paper.
+  const ident = identifyQuery(query);
+  if (ident) return { engines: routeIdentifier(ident), intlQuery: extractIntlQuery(query) };
+  const q = query.toLowerCase();
+  const repoQuery = /(github|gitee|开源仓库|源码|repo\b|open[- ]?source)/.test(q);
+  if (repoQuery) {
+    add.push("github");
+    // Gitee anonymous search is empty (engine-notes v1.9) — only route when tokened.
+    if (process.env.GITEE_TOKEN) add.push("gitee");
+  }
+  if (/(stackoverflow|stack\s?exchange|报错|exception|traceback|怎么解决|how to (fix|debug))/.test(q)) add.push("stackexchange");
+  if (/(论文|文献|arxiv|学术|research paper|preprint)/.test(q)) add.push("arxiv", "openalex", "crossref", "pubmed", "semanticscholar");
+  if (/(新闻|快讯|资讯|breaking news|latest news)/.test(q)) add.push("bingnews");
+  if (/(什么是|是什么|啥是|是啥|什么意思|百科|维基百科|wikipedia|是谁|who is|history of)/.test(q)) add.push("wikipedia");
+  if (/(hacker\s?news|show\s?hn|tech news|科技新闻)/.test(q)) add.push("hn");
+  // Tech-vertical engines: only useful for technical questions, and actively
+  // harmful elsewhere (a medical query returned "React 面试题" and "鸿蒙 Next"
+  // from juejin). Broad but concrete — must fire for "python 虚拟环境", not for
+  // "喝柠檬水能防癌".
+  if (/(编程|代码|程序员|开发者|教程|报错|调试|\bbug\b|算法|面试|框架|源码|数据库|\bsql\b|docker|k8s|kubernetes|linux|\bgit\b|\bapi\b|\bsdk\b|javascript|typescript|python|\bjava\b|golang|\brust\b|\breact\b|\bvue\b|node\.?js|webpack|vite|\bcss\b|\bhtml\b|掘金|juejin|csdn|机器学习|深度学习|大模型|\bllm\b|模型部署|神经网络)/.test(q)) add.push("juejin", "csdn");
+  if (/(huggingface|数据集|dataset|模型权重|safetensors)/.test(q)) add.push("huggingface");
+  // Repo Q&A: only when the query actually names an owner/repo.
+  if (/(github|仓库|源码|实现|架构|internals|architecture|codebase)/.test(q)
+      && /\b[\w.-]+\/[\w.-]+\b/.test(q)) add.push("deepwiki");
+  // Library docs: a docs-ish ask about a library/API.
+  if (/(文档|用法|怎么用|\bapi\b|\bdocs?\b|usage|教程)/.test(q)
+      && /(python|javascript|typescript|rust|\bgo\b|\bjava\b|react|vue|node|tokio|npm|pip|docker|sql|redis|kafka|fastapi|django|flask|express|next\.?js)/.test(q)) add.push("context7");
+  return { engines: add, intlQuery: extractIntlQuery(query) };
+}
+export {
+  buildQuery, extractIntlQuery, rotationDeadline, rotationExpired,
+  routeIdentifier, routeAuto,
+};
