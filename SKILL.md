@@ -272,6 +272,13 @@ Do not dump stdout or JSON at the user. Answer in this shape:
 - `--site` / `--exclude-site` are enforced on the fused set, so the filter
   holds for every engine even though vertical engines ignore the `site:`
   operator internally.
+- **A DOI or arXiv id is a lookup, not a topic.** `10.1038/s41586-020-2649-2`,
+  `doi:…`, `arxiv.org/abs/2401.12345`, `arXiv:2401.12345v2` are recognised and
+  routed to the citation indexes (`crossref openalex semanticscholar`, plus
+  `arxiv` for an id), with the identifier passed through as `id_list` instead
+  of being searched as a phrase. `https://doi.org/…` and
+  `arxiv.org/pdf/<id>v2.pdf` normalise to one hit, so the same paper reported
+  by three engines collapses to one row.
 - A failed engine (e.g. `ddg: FAILED (HTTP 202)`) is normal and non-fatal:
   fusion continues with the rest. Do not retry the whole search because one
   engine failed.

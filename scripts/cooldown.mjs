@@ -57,7 +57,15 @@ export function numOr(value, fallback = 0) {
  * Ordering matters: "403 rate limit" is a rate limit, not an auth problem,
  * and "429" wins over a generic "blocked" because it carries a reset hint.
  */
-export function classifyFailure(errOrMessage, status) {
+export function classifyFailure(errOrMessage, status, { keyless = false } = {}) {
+  const kind = classifyKind(errOrMessage, status);
+  // A keyless engine cannot have a credential problem: a 401/403 there is a
+  // bot-wall or a geo-block. Benching it for the 6h auth window would take a
+  // working engine out for the rest of the day over one bad minute.
+  return keyless && kind === FAILURE_KIND.AUTH ? FAILURE_KIND.BLOCKED : kind;
+}
+
+function classifyKind(errOrMessage, status) {
   const msg = typeof errOrMessage === "string"
     ? errOrMessage
     : (errOrMessage && (errOrMessage.message || errOrMessage.error)) || "";

@@ -78,12 +78,21 @@ class EngineFailure(RuntimeError):
         self.status = status if status is not None else getattr(cause, "status", None)
 
 
-def classify_failure(err_or_message, status=None):
+def classify_failure(err_or_message, status=None, keyless=False):
     """Classify a failure from an exception, a message string, or a status.
 
-    Ordering matters: "403 rate limit" is a rate limit, not an auth problem,
-    and "429" wins over a generic "blocked" because it carries a reset hint.
+    `keyless` downgrades auth to blocked: a keyless engine cannot have a
+    credential problem, so a 401/403 there is a bot-wall or a geo-block, and
+    benching it for the 6h auth window would take a working engine out for the
+    rest of the day over one bad minute.
     """
+    kind = _classify_kind(err_or_message, status)
+    return BLOCKED if keyless and kind == AUTH else kind
+
+
+def _classify_kind(err_or_message, status=None):
+    """Ordering matters: "403 rate limit" is a rate limit, not an auth problem,
+    and "429" wins over a generic "blocked" because it carries a reset hint."""
     msg = err_or_message if isinstance(err_or_message, str) else str(err_or_message or "")
     if status:
         if status == 429:

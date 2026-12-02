@@ -37,7 +37,33 @@ export function isTrackingParam(name) {
  * order is preserved on purpose: the result is also the URL a user clicks, and
  * reordering parameters rewrites citations for no dedupe gain.
  */
+import { arxivIdentifier, doiIdentifier, withoutArxivVersion } from "./identifiers.mjs";
+
+/**
+ * Collapse the many spellings of one scholarly identifier onto its canonical
+ * landing page, or return null when the URL is not an identifier resolver.
+ *
+ * arXiv links arrive as /abs, /pdf, /html and /format, with or without a version
+ * suffix; a paper cited by two engines would otherwise count as two sources.
+ */
+export function canonicalIdentifierUrl(u) {
+  let x;
+  try {
+    x = new URL(u);
+  } catch {
+    return null;
+  }
+  if (x.username || x.password) return null;
+  const doi = doiIdentifier(u);
+  if (doi) return `https://doi.org/${doi}`;
+  const arxiv = arxivIdentifier(u);
+  if (arxiv) return `https://arxiv.org/abs/${withoutArxivVersion(arxiv)}`;
+  return null;
+}
+
 export function normalizeUrl(u) {
+  const canonical = canonicalIdentifierUrl(u);
+  if (canonical) return canonical;
   try {
     const x = new URL(u);
     x.hash = "";

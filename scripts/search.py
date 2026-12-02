@@ -44,6 +44,7 @@ import fuse as fusion
 import safe_text
 import serp_fallback
 from extra_engines import build_extra_engines
+from identifiers import identify_query
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -1394,10 +1395,19 @@ def engine_juejin(ctx):
     return out
 
 
-def engine_arxiv(ctx):
+def _arxiv_query_params(ctx):
+    """arXiv query params. An arXiv id is a lookup, not a topic:
+    `all:2401.12345` matches nothing, so the id goes through id_list."""
+    ident = identify_query(ctx["query"])
+    if ident and ident["kind"] == "arxiv":
+        return {"id_list": ident["value"], "max_results": "1"}
     query = ctx.get("intl_query") or ctx["query"]
-    params = {"search_query": f"all:{query}", "max_results": str(min(ctx["n"], 10))}
-    status, body = http_text("http://export.arxiv.org/api/query?" + urllib.parse.urlencode(params),
+    return {"search_query": f"all:{query}", "max_results": str(min(ctx["n"], 10))}
+
+
+def engine_arxiv(ctx):
+    params = _arxiv_query_params(ctx)
+    status, body = http_text("https://export.arxiv.org/api/query?" + urllib.parse.urlencode(params),
                              timeout=ctx["timeout"])
     if status != 200:
         raise RuntimeError(f"HTTP {status}")
@@ -1592,6 +1602,13 @@ def engine_csdn(ctx):
             for r in items[: ctx["n"]] if r.get("url") and r.get("title")]
 
 
+def _work_venue(work):
+    """Journal/venue name, or "" — OpenAlex sends `source: null` for works with
+    no host venue, and a plain .get("source", {}) returns that None."""
+    source = ((work.get("primary_location") or {}).get("source")) or {}
+    return source.get("display_name") or ""
+
+
 def engine_openalex(ctx):
     query = ctx.get("intl_query") or ctx["query"]
     params = {"search": query, "per-page": str(min(ctx["n"], 10))}
@@ -1604,7 +1621,7 @@ def engine_openalex(ctx):
     for r in items:
         doi_link = (f"https://doi.org/{re.sub(chr(94) + r'https?://doi[.]org/', '', r['doi'])}"
                     if r.get("doi") else r.get("id", ""))
-        venue = (r.get("primary_location") or {}).get("source", {}).get("display_name", "")
+        venue = _work_venue(r)
         out.append({"title": r.get("display_name") or doi_link, "url": doi_link,
                     "snippet": " · ".join(filter(None, [str(r.get("publication_year", "")), venue]))})
     return [r for r in out if r["url"].startswith("http")]
@@ -1735,8 +1752,26 @@ def _extract_intl_query(query: str) -> str:
     return max(cleaned, key=len) if cleaned else query
 
 
+def route_identifier(ident: dict) -> list[str]:
+    """Engines that can answer a whole-query identifier lookup exactly."""
+    if ident["kind"] == "arxiv":
+        return ["arxiv", "semanticscholar", "openalex"]
+    return ["crossref", "openalex", "semanticscholar"]
+
+
 def route_auto(query: str, env: dict | None = None) -> dict:
     """Query-intent routing: auto tier engines join on strong signals only."""
+    # A query that IS an identifier is a resolver lookup: route to the engines
+    # that can answer it exactly and skip keyword routing, which would otherwise
+    # fire on words inside the id or on the topic of the paper.
+    ident = identify_query(query)
+    if ident:
+        return {"engines": route_identifier(ident), "intl_query": _extract_intl_query(query)}
+    return _route_keywords(query, env)
+
+
+def _route_keywords(query: str, env: dict | None = None) -> dict:
+    """Keyword/topic routing — the path every non-identifier query takes."""
     add = []
     q = query.lower()
     # A query naming a code host wants repos, not blog posts. "github 教程" used
@@ -2138,12 +2173,13 @@ def main():
                                  "ms": int((time.time() - t0) * 1000), "results": results, "error": "",
                                  **({"attempts": attempts} if attempts > 1 else {})})
             except Exception as e:  # noqa: BLE001 - one engine must not kill the run
+                key_env = (ENGINES.get(name) or (None, None, None))[1]
                 statuses.append({"name": name, "ok": False, "count": 0,
                                  "ms": int((time.time() - t0) * 1000), "results": [],
                                  # Error strings end up in JSON, logs and bug
                                  # reports — mask credentials.
                                  "error": safe_text.redact_secrets(str(e)),
-                                 "kind": cd.classify_failure(e),
+                                 "kind": cd.classify_failure(e, keyless=not key_env),
                                  **(({"reset_ms": e.reset_ms} if e.reset_ms else {})
                                     if isinstance(e, cd.EngineFailure) else {}),
                                  **(({"attempts": e.attempts} if e.attempts > 1 else {})

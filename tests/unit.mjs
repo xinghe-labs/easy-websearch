@@ -4,9 +4,10 @@
  * Run: node --input-type=module tests/unit.mjs  (or just: node tests/unit.mjs)
  * Exit 0 = all pass, 1 = any failure.
  */
-import { routeAuto, looksLikeJunk, normalizeUrl, extractIntlQuery, searxngBaseAndAuth } from "../scripts/search.mjs";
+import { routeAuto, looksLikeJunk, normalizeUrl, extractIntlQuery, searxngBaseAndAuth, arxivQueryParams } from "../scripts/search.mjs";
 import { domainOf, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQuality } from "../scripts/fuse.mjs";
 import { truncateText, estimateTokens, redactSecrets } from "../scripts/safe-text.mjs";
+import { arxivIdentifier, doiIdentifier, identifyQuery } from "../scripts/identifiers.mjs";
 import { classifyFailure, parseResetDelay, parseKeyList } from "../scripts/cooldown.mjs";
 import { decodeBody, isPublicAddress, parseCharset } from "../scripts/netio.mjs";
 import { genericSerpHits } from "../scripts/serp-fallback.mjs";
@@ -75,6 +76,42 @@ eq("searxng noauth: header空", sa2.authorization, "");
 // ── fuse: URL 规范化与追踪参数 ──
 eq("fuse: 去追踪参数保留业务参数", normalizeUrl("https://example.com/p?utm_source=x&q=1&fbclid=y"), "https://example.com/p?q=1");
 eq("fuse: 去片段", normalizeUrl("https://example.com/a#s"), "https://example.com/a");
+
+// ── identifiers ──
+eq("doi: 裸 DOI 小写化", doiIdentifier("10.1145/3368089.3409742"), "10.1145/3368089.3409742");
+eq("doi: doi: 前缀", doiIdentifier("doi:10.1000/XYZ123"), "10.1000/xyz123");
+eq("doi: resolver URL 去参数", doiIdentifier("https://doi.org/10.1038/s41586-020-2649-2?utm_source=x"),
+  "10.1038/s41586-020-2649-2");
+eq("doi: 句中 DOI 不算", doiIdentifier("see 10.1000/xyz for details"), null);
+eq("doi: 坏百分号编码不抛", doiIdentifier("https://doi.org/10.1000%ZZ"), null);
+eq("arxiv: 裸 id", arxivIdentifier("2401.12345"), "2401.12345");
+eq("arxiv: 带版本", arxivIdentifier("arXiv:2401.12345v3"), "2401.12345v3");
+eq("arxiv: pdf URL", arxivIdentifier("https://arxiv.org/pdf/2401.12345v2.pdf"), "2401.12345v2");
+eq("arxiv: 旧式归档 id", arxivIdentifier("https://arxiv.org/abs/hep-th/9901001"), "hep-th/9901001");
+eq("arxiv: 10.48550 DOI 形式", arxivIdentifier("10.48550/arXiv.2401.12345"), "2401.12345");
+eq("identify: DOI", identifyQuery("10.1038/s41586-020-2649-2").canonicalUrl,
+  "https://doi.org/10.1038/s41586-020-2649-2");
+eq("identify: arXiv 去版本", identifyQuery("arXiv:2401.12345v3").canonicalUrl,
+  "https://arxiv.org/abs/2401.12345");
+eq("identify: 普通查询", identifyQuery("hello world"), null);
+eq("normalize: arXiv 版本归一并 pdf→abs", normalizeUrl("https://arxiv.org/pdf/2401.12345v2.pdf"),
+  "https://arxiv.org/abs/2401.12345");
+eq("normalize: DOI resolver 小写化", normalizeUrl("https://doi.org/10.1038/S41586-020-2649-2"),
+  "https://doi.org/10.1038/s41586-020-2649-2");
+eq("route: DOI 走文献引擎", routeAuto("10.1038/s41586-020-2649-2").engines.join(","),
+  "crossref,openalex,semanticscholar");
+eq("route: arXiv id 走 arxiv", routeAuto("2401.12345").engines.includes("arxiv"), true);
+eq("classify: 403 有 key 算 auth", classifyFailure("HTTP 403", 403), "auth");
+eq("classify: 403 无 key 降为 blocked", classifyFailure("HTTP 403", 403, { keyless: true }), "blocked");
+// arXiv 的导出 API 对机房 IP 整体 403，真实请求验不了，所以把参数构造单独抽出来断言。
+{
+  const idQ = arxivQueryParams({ query: "2401.12345", n: 10 });
+  eq("arxiv: id 走 id_list", `${idQ.id_list}|${idQ.max_results}|${idQ.search_query ?? "-"}`,
+    "2401.12345|1|-");
+  const kwQ = arxivQueryParams({ query: "diffusion model", n: 10 });
+  eq("arxiv: 关键词走 search_query", `${kwQ.search_query}|${kwQ.max_results}|${kwQ.id_list ?? "-"}`,
+    "all:diffusion model|10|-");
+}
 eq("fuse: domain 去 www", domainOf("https://www.example.com/a"), "example.com");
 eq("fuse: domain 坏 URL→空", domainOf("nope"), "");
 

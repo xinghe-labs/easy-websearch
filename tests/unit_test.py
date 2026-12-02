@@ -21,9 +21,11 @@ from fuse import (  # noqa: E402
     diversify_by_domain,
     domain_of,
 )
+from identifiers import arxiv_identifier, doi_identifier, identify_query  # noqa: E402
 from netio import decode_body, is_public_address, parse_charset  # noqa: E402
 from safe_text import estimate_tokens, redact_secrets, truncate_text  # noqa: E402
 from search import (  # noqa: E402
+    _arxiv_query_params,
     _extract_intl_query,
     _looks_like_junk,
     _searxng_base_and_auth,
@@ -110,6 +112,40 @@ eq("searxng noauth: header空", authorization2, "")
 eq("fuse: 去追踪参数保留业务参数", normalize_url("https://example.com/p?utm_source=x&q=1&fbclid=y"),
    "https://example.com/p?q=1")
 eq("fuse: 去片段", normalize_url("https://example.com/a#s"), "https://example.com/a")
+
+# ── identifiers ──
+eq("doi: 裸 DOI 小写化", doi_identifier("10.1145/3368089.3409742"), "10.1145/3368089.3409742")
+eq("doi: doi: 前缀", doi_identifier("doi:10.1000/XYZ123"), "10.1000/xyz123")
+eq("doi: resolver URL 去参数", doi_identifier("https://doi.org/10.1038/s41586-020-2649-2?utm_source=x"),
+   "10.1038/s41586-020-2649-2")
+eq("doi: 句中 DOI 不算", doi_identifier("see 10.1000/xyz for details"), None)
+eq("doi: 坏百分号编码不抛", doi_identifier("https://doi.org/10.1000%ZZ"), None)
+eq("arxiv: 裸 id", arxiv_identifier("2401.12345"), "2401.12345")
+eq("arxiv: 带版本", arxiv_identifier("arXiv:2401.12345v3"), "2401.12345v3")
+eq("arxiv: pdf URL", arxiv_identifier("https://arxiv.org/pdf/2401.12345v2.pdf"), "2401.12345v2")
+eq("arxiv: 旧式归档 id", arxiv_identifier("https://arxiv.org/abs/hep-th/9901001"), "hep-th/9901001")
+eq("arxiv: 10.48550 DOI 形式", arxiv_identifier("10.48550/arXiv.2401.12345"), "2401.12345")
+eq("identify: DOI", identify_query("10.1038/s41586-020-2649-2")["canonical_url"],
+   "https://doi.org/10.1038/s41586-020-2649-2")
+eq("identify: arXiv 去版本", identify_query("arXiv:2401.12345v3")["canonical_url"],
+   "https://arxiv.org/abs/2401.12345")
+eq("identify: 普通查询", identify_query("hello world"), None)
+eq("normalize: arXiv 版本归一并 pdf→abs", normalize_url("https://arxiv.org/pdf/2401.12345v2.pdf"),
+   "https://arxiv.org/abs/2401.12345")
+eq("normalize: DOI resolver 小写化", normalize_url("https://doi.org/10.1038/S41586-020-2649-2"),
+   "https://doi.org/10.1038/s41586-020-2649-2")
+eq("route: DOI 走文献引擎", ",".join(route_auto("10.1038/s41586-020-2649-2")["engines"]),
+   "crossref,openalex,semanticscholar")
+eq("route: arXiv id 走 arxiv", "arxiv" in route_auto("2401.12345")["engines"], True)
+eq("classify: 403 有 key 算 auth", classify_failure("HTTP 403", 403), "auth")
+eq("classify: 403 无 key 降为 blocked", classify_failure("HTTP 403", 403, keyless=True), "blocked")
+# arXiv 的导出 API 对机房 IP 整体 403，真实请求验不了，所以把参数构造单独抽出来断言。
+_id_q = _arxiv_query_params({"query": "2401.12345", "n": 10})
+eq("arxiv: id 走 id_list", f"{_id_q.get('id_list')}|{_id_q['max_results']}|{_id_q.get('search_query', '-')}",
+   "2401.12345|1|-")
+_kw_q = _arxiv_query_params({"query": "diffusion model", "n": 10})
+eq("arxiv: 关键词走 search_query", f"{_kw_q['search_query']}|{_kw_q['max_results']}|{_kw_q.get('id_list', '-')}",
+   "all:diffusion model|10|-")
 eq("fuse: domain 去 www", domain_of("https://www.example.com/a"), "example.com")
 eq("fuse: domain 坏 URL→空", domain_of("nope"), "")
 
