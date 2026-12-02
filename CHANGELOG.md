@@ -19,6 +19,23 @@ and were folded away in the renumbering; they sit between `0.2.1` and `0.2.2`
 in history. npm keeps the versions it was published under
 (`easy-websearch@1.5.1`): a published version cannot be renamed.
 
+## [Unreleased]
+
+### Added
+
+- **Four engines that close coverage gaps rather than add another SERP
+  reseller.** `zhihu` and `zhihusite` (ZHIHU_API_KEY) reach 知乎's own index —
+  the site `--site zhihu.com` could only reach indirectly through bing/baidu.
+  `zhihu` takes a native `publish_time>=<unix>` filter, so `--since` is exact
+  there instead of approximated. `yandex` (YANDEX_API_KEY + YANDEX_FOLDER_ID)
+  is the only engine that reaches ru/tr/kk/be/uz: `--lang` picks the market
+  (`SEARCH_TYPE_RU`/`_TR`/`_KK`/`_BE`/`_UZ`, else `_COM`) and `--since` maps to
+  Yandex's `PERIOD_*` buckets. `claude` (ANTHROPIC_API_KEY) completes the
+  server-side search family alongside openai/xai/gemini/mistral.
+- `deepseek` now uses DeepSeek's two official shapes instead of the generic
+  OpenAI-compatible one: `/v1/tools/search` (native `after:` time syntax,
+  `rerank_score`/`authority` ranking) and `/anthropic/v1/messages`.
+
 ## [0.2.3] — 2026-12-02
 
 - **The MCP server exposes what the CLI can do.** `web_search` gained `site`,

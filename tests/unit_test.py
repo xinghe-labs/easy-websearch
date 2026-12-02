@@ -16,6 +16,15 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
 
 from cooldown import classify_failure, parse_key_list, parse_reset_delay  # noqa: E402
+from extra_engines import (  # noqa: E402
+    claude_to_results,
+    deepseek_row,
+    parse_yandex_xml,
+    yandex_period,
+    yandex_search_type,
+    zhihu_filter,
+    zhihu_to_results,
+)
 from fuse import (  # noqa: E402
     assess_evidence_quality,
     dedupe_near_duplicates,
@@ -69,6 +78,17 @@ def eq(name, got, want):
     else:
         failed += 1
         print(f"FAIL: {name}\n  got:  {got!r}\n  want: {want!r}")
+
+
+def throws(name, fn):
+    global passed, failed
+    try:
+        fn()
+    except Exception:
+        passed += 1
+        return
+    failed += 1
+    print(f"FAIL:{ name} (no throw)")
 
 
 def ok(name, cond):
@@ -328,6 +348,77 @@ if _m:
 # honest note — assert the set is a subset of the real engines.
 for _name in sorted(TIME_AWARE_ENGINES):
     ok(f"time: {_name} 是已注册引擎", _name in ENGINES)
+
+# ── new engines: yandex / zhihu / claude / deepseek ──
+# Yandex answers with Base64 XML, so the parser is the only testable seam.
+YANDEX_XML = """<yandexsearch><response><results><grouping><group>
+<doc><url>https://example.ru/a?x=1&amp;y=2</url>
+<title>Пример &lt;b&gt;заголовка&lt;/b&gt;</title>
+<modtime>20250101T120000</modtime>
+<passages><passage>Первый фрагмент.</passage><passage>Второй.</passage></passages></doc>
+<doc><url>not-a-url</url><title>x</title></doc>
+</group></grouping></results></response></yandexsearch>"""
+_y = parse_yandex_xml(YANDEX_XML)
+eq("yandex: 只保留合法 URL", len(_y), 1)
+eq("yandex: 实体解码", _y[0]["url"], "https://example.ru/a?x=1&y=2")
+eq("yandex: 标题去标签", _y[0]["title"], "Пример заголовка")
+eq("yandex: 日期 + 片段", _y[0]["snippet"], "2025-01-01 · Первый фрагмент. Второй.")
+throws("yandex: 无 doc 抛错", lambda: parse_yandex_xml("<empty/>"))
+eq("yandex: ru 市场", yandex_search_type("ru"), "SEARCH_TYPE_RU")
+eq("yandex: tr 市场", yandex_search_type("tr"), "SEARCH_TYPE_TR")
+eq("yandex: 无 lang 走国际", yandex_search_type(""), "SEARCH_TYPE_COM")
+eq("yandex: 未知 lang 走国际", yandex_search_type("zh"), "SEARCH_TYPE_COM")
+_w1 = {"days": 1}
+_w5 = {"days": 5}
+_w20 = {"days": 20}
+_w40 = {"days": 40}
+eq("yandex: 1 天", yandex_period(_w1), "PERIOD_DAY")
+eq("yandex: 5 天进位到两周", yandex_period(_w5), "PERIOD_2_WEEKS")
+eq("yandex: 20 天", yandex_period(_w20), "PERIOD_MONTH")
+eq("yandex: 40 天无桶", yandex_period(_w40), "")
+
+
+def mcp_wrap(obj):
+    """Zhihu answers with JSON inside the MCP text block."""
+    return {"result": {"content": [{"type": "text", "text": json.dumps(obj)}]}}
+
+
+_zhihu_item = {"title": "如何学 Rust", "url": "https://www.zhihu.com/question/1",
+               "summary": "先读官方书", "author_name": "张三", "edit_time": 1735689600}
+_zhihu_ok = {"code": 0, "data": {"items": [_zhihu_item]}}
+_z = zhihu_to_results(mcp_wrap(_zhihu_ok))
+eq("zhihu: 一行", len(_z), 1)
+eq("zhihu: 日期 + 作者 + 摘要", _z[0]["snippet"], "2025-01-01 · 张三 · 先读官方书")
+_zhihu_bad = {"code": 40001, "message": "bad key"}
+throws("zhihu: code!=0 抛错", lambda: zhihu_to_results(mcp_wrap(_zhihu_bad)))
+_zhihu_raw = {"result": {"content": [{"text": "oops"}]}}
+throws("zhihu: 非 JSON 抛错", lambda: zhihu_to_results(_zhihu_raw))
+_w_after = {"after": "2025-01-01"}
+eq("zhihu: 原生时间过滤", zhihu_filter(_w_after), "publish_time>=1735689600")
+eq("zhihu: 无窗口不过滤", zhihu_filter(None), "")
+
+# Anthropic returns hits twice: as search-result blocks and as citations.
+_claude_blocks = {"content": [
+    {"type": "web_search_tool_result", "content": [
+        {"type": "web_search_result", "url": "https://a.test/1", "title": "A", "page_age": "2 days"}]},
+    {"type": "text", "citations": [
+        {"type": "web_search_result_location", "url": "https://a.test/1", "title": "A"},
+        {"type": "web_search_result_location", "url": "https://b.test/2", "title": "B"}]},
+]}
+_c = claude_to_results(_claude_blocks)
+eq("claude: 合并两类块并去重", len(_c), 2)
+eq("claude: page_age 进片段", _c[0]["snippet"], "2 days")
+_claude_empty = {"content": []}
+throws("claude: 无结果抛错", lambda: claude_to_results(_claude_empty))
+_claude_err = {"error": {"message": "invalid x-api-key"}}
+throws("claude: error 字段抛错", lambda: claude_to_results(_claude_err))
+
+_ds = {"url": "https://x.test", "title": "T", "summary": "S1", "snippet": "S2",
+       "date": "2025-02-03", "site_name": "X"}
+eq("deepseek: summary 与 snippet 都保留", deepseek_row(_ds)["snippet"], "2025-02-03 · X · S1 · S2")
+_no_url = {"title": "T"}
+eq("deepseek: 无 url 丢弃", deepseek_row(_no_url), None)
+
 
 # ── summary ──
 print(f"\n{passed} passed, {failed} failed")

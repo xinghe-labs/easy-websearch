@@ -1819,8 +1819,14 @@ ENGINES = {
 BACKUP_ENGINES_ENV = "EASY_WEB_SEARCH_ENGINES"
 
 # Key-gated providers live in their own module to keep this file navigable.
+# Some need more than their key (yandex wants the billing folder too); those
+# prerequisites are kept beside the registry so doctor and the default pool
+# agree on what "configured" means.
+ENGINE_EXTRA_KEYS: dict = {}
 for _name, _entry in build_extra_engines(http_text, parse_json).items():
     ENGINES.setdefault(_name, (_entry["fn"], _entry["key"], frozenset(_entry.get("flags", ()))))
+    if _entry.get("extra_keys"):
+        ENGINE_EXTRA_KEYS[_name] = tuple(_entry["extra_keys"])
 
 
 def _extract_intl_query(query: str) -> str:
@@ -1976,6 +1982,11 @@ def engine_groups() -> dict:
 def _engine_usable(name, env) -> bool:
     """Can this engine actually run right now? (key present, or keyless/optional)"""
     _, key, flags = ENGINES[name]
+    # A prerequisite that is not the key (yandex's billing folder) counts the
+    # same as a missing key: the engine cannot answer without it.
+    for extra in ENGINE_EXTRA_KEYS.get(name, ()):
+        if not env.get(extra):
+            return False
     if key is None or env.get(key):
         return True
     # A keyed engine needs its key. Keyed-default engines additionally stay out

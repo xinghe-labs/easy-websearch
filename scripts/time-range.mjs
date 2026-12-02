@@ -200,4 +200,7 @@ export function sogouTimeParams(time) {
 export const TIME_AWARE_ENGINES = new Set([
   "baidu", "bocha", "brave", "ddg", "exa", "googlecse", "keenable",
   "searxng", "serper", "serpapi", "so360", "sogouweb", "tavily", "you",
+  // zhihu takes a native `publish_time>=<unix>` filter; zhihusite does not, so
+  // only the global variant is listed. yandex takes PERIOD_* buckets.
+  "yandex", "zhihu",
 ]);
