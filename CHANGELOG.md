@@ -8,6 +8,18 @@ All notable changes are summarized here. Full notes per version live in
 
 ### Added
 
+- **The MCP server exposes what the CLI can do.** `web_search` gained `site`,
+  `exclude_site`, `since`, `fast`; `deep_research` gained `since`,
+  `max_searches`, `max_fetches`. They existed as CLI flags and in SKILL.md but
+  were unreachable from the MCP shape, which is the shape most agents actually
+  use. `engine_status` also gained `probe: true` — a live check through
+  `doctor` (OK/SKIP/WARN/FAIL per engine) instead of only reporting which keys
+  are configured, plus `direct: true` to answer "would this work without my
+  proxy?".
+- **MCP surface tests.** `tests/e2e.sh` had no coverage of the second of the
+  three shapes: `tools/list`, the static inventory, a missing-query rejection
+  and an unknown-tool JSON-RPC error are now asserted offline.
+
 - **`--since` time windows across the catalogue.** `--days N` only ever reached
   three engines (ddg, exa, bocha); every other provider silently searched
   unfiltered, so "news from this week" quietly returned 2021 results. `--since`
