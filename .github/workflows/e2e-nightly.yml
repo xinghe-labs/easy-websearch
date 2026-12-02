@@ -1,0 +1,55 @@
+name: e2e-nightly
+
+# The full end-to-end matrix, run once a night against live engines.
+#
+# It is not on every PR because it depends on the network: baseline engines are
+# scraped HTML and get anti-bot pages on bad days. That is exactly why it runs
+# on a schedule instead of being skipped forever — the offline suites cannot see
+# a flag that broke end-to-end wiring, or an MCP tool that stopped answering.
+#
+# A red run opens an issue rather than blocking anyone: triage, then either fix
+# the parser or re-capture the fixture.
+
+on:
+  schedule:
+    - cron: "30 2 * * *" # daily 02:30 UTC
+  workflow_dispatch: {}
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@101b3474143230c3562bd21f0b3c3f8254784571 # v4
+        with:
+          node-version: 20
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Run e2e matrix
+        id: e2e
+        continue-on-error: true
+        run: bash tests/e2e.sh
+
+      - name: Open issue on failure
+        if: steps.e2e.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          day=$(date -u +%F)
+          title="e2e-nightly failed ($day)"
+          existing=$(gh issue list --search "$title in:title" --state open --json number --jq 'length')
+          if [ "$existing" -ne 0 ]; then
+            echo "issue already open for $title — not filing a duplicate"
+            exit 0
+          fi
+          gh issue create \
+            --title "$title" \
+            --body "The nightly e2e matrix failed. Run \`bash tests/e2e.sh\` locally, then check whether an engine's markup or anti-bot rules changed (see \`references/engine-notes.md\`) or whether a flag/MCP surface regressed (see the offline suites in \`tests/parity.sh\`)."

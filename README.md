@@ -325,6 +325,35 @@ hits are then interleaved by site — one domain is capped at 3 of the returned
 results, and its 2nd/3rd hits stop forming a block. Nothing is silently
 dropped: anything past the cap moves to the tail.
 
+## Layout
+
+The pipeline is the file layout — `parse` → `route` → `run` → `render`:
+
+```
+scripts/
+  search.mjs          orchestration + the public export surface
+  parse.mjs           argv → options
+  route.mjs           query → which engines
+  run.mjs             concurrent execution + fusion
+  render.mjs          text and --json output
+  engines/
+    catalog.json      the one list: name, key, pool flags, prerequisites
+    registry.mjs      binds catalog rows to functions
+    scrape.mjs        HTML-scraped engines
+    api.mjs           JSON-API engines
+  doctor.mjs          per-engine health
+tests/                parity matrix (see below)
+```
+
+`catalog.json` is the single source of engine metadata for **both** runtimes:
+the Python twin reads the same file, so an engine cannot be keyless in one and
+keyed in the other. Each runtime only binds names to functions; if the catalog
+and the code disagree, both fail at import.
+
+Every assertion in `tests/` runs twice, once per runtime (`bash tests/parity.sh`
+— network-free, 10 suites). `tests/e2e.sh` is the network matrix and runs
+nightly in CI.
+
 ## Health check & troubleshooting
 
 ```bash

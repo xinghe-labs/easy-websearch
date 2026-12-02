@@ -40,6 +40,14 @@ in history. npm keeps the versions it was published under
   OpenAI-compatible one: `/v1/tools/search` (native `after:` time syntax,
   `rerank_score`/`authority` ranking) and `/anthropic/v1/messages`.
 
+- **Two CI gates that were missing.** `lint.yml` runs `node --check` on every
+  module and `python3 -m compileall` on every file, so a syntax error in a path
+  nothing imports yet fails at PR time instead of at user time.
+  `e2e-nightly.yml` runs the full `tests/e2e.sh` matrix daily against live
+  engines and opens an issue (deduplicated) instead of blocking: the offline
+  suites cannot see a broken flag or an MCP tool that stopped answering, and
+  the matrix was previously only ever run by hand.
+
 ### Changed
 
 - **`SKILL.md` is 344 lines instead of 594.** The parts an agent needs on every
@@ -57,16 +65,38 @@ in history. npm keeps the versions it was published under
   engine is which. `main()` went from 267 lines to a 20-line call chain. No
   behaviour change: the 175 unit assertions, the extraction corpus and the
   engine snapshots all pass unchanged.
+- **Engine metadata lives in one file, `scripts/engines/catalog.json`, and both
+  runtimes read it.** The name, key variable, pool flags and prerequisites for
+  all 74 engines used to be written out twice — once as a JS object, once as a
+  Python tuple literal — which is one typo away from an engine that is
+  "keyless" in one runtime and "needs a key" in the other. The catalog is now
+  the authority; `registry.mjs` and `search.py` only bind names to functions,
+  and both fail loudly at import if the catalog and the code disagree. A
+  missing or malformed catalog names the file and the fix instead of throwing a
+  bare parse error.
+
+### Fixed
+
+- **Python and Node disagreed about the internal tier name.** Node returned
+  `"always"` and relabelled it `always on` at render time; Python used
+  `"always on"` as the internal name too. `--help` printed the same thing on
+  both, so nothing looked wrong — but the two vocabularies were one typo apart
+  from a real split. Python now returns `"always"` and relabels, like Node.
 
 ### Testing
 
 - **Engine snapshots replay 22 recorded real responses through the real
   engines**, in both runtimes. The parser tests cover eight hand-trimmed
   documents; these cover whole requests — URL shape, headers, charset, status
-  handling and parsing — for the keyless engines that need no account. Three
-  are negative snapshots (`ddg 202`, `so360 302`, `sogouwechat 403`): a captcha
-  must fail loudly, not return zero hits, because "blocked" and "no results"
-  are different answers. Re-capture with `node tests/capture.mjs`.
+  handling and parsing — for the keyless engines that need no account. Five
+  are negative snapshots (`arxiv 403`, `baidu captcha`, `deepwiki 403`,
+  `so360 302`, `sogouweb 403`): a captcha must fail loudly, not return zero
+  hits, because "blocked" and "no results" are different answers. Re-capture
+  with `node tests/capture.mjs`.
+- **`tests/catalog.test.mjs` / `tests/catalog_test.py` guard the registry.**
+  Eleven checks per runtime: every catalog row is bound to a function, no
+  function is missing from the catalog, flags imply a key, key names are valid
+  env vars, and every engine lands in exactly one tier.
 
 ## [0.2.3] — 2026-12-02
 

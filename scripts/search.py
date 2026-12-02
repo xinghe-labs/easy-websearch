@@ -1786,66 +1786,110 @@ def engine_huggingface(ctx):
     return out
 
 
+BACKUP_ENGINES_ENV = "EASY_WEB_SEARCH_ENGINES"
+
 # (name, engine_fn, env_key, flags): baseline engines run by default; keyed
 # engines join when their key exists; backup engines also need an explicit
 # opt-in (--engine or EASY_WEB_SEARCH_ENGINES) because anonymous quotas are low.
-ENGINES = {
-    "ddg": (engine_ddg, None, frozenset()),
-    "bing": (engine_bing, None, frozenset()),
-    "brave": (engine_brave, "BRAVE_API_KEY", frozenset()),
-    "tavily": (engine_tavily, "TAVILY_API_KEY", frozenset()),
-    "serper": (engine_serper, "SERPER_API_KEY", frozenset()),
-    "exa": (engine_exa, "EXA_API_KEY", frozenset()),
-    # Keyless Exa MCP (free tier) — the backend the built-in web_search uses.
-    "examcp": (engine_examcp, None, frozenset()),
-    # Keyless Parallel MCP (free tier) — page excerpts, like examcp.
-    "parallelmcp": (engine_parallel_mcp, None, frozenset()),
-    # Keyless MCP verticals: repo Q&A and library docs (auto tier).
-    "deepwiki": (engine_deepwiki, None, frozenset({"auto"})),
-    "context7": (engine_context7, None, frozenset({"auto"})),
-    # Keyless degoog public instance — Google results.
-    "degoog": (engine_degoog, None, frozenset()),
-    "firecrawl": (engine_firecrawl, "FIRECRAWL_API_KEY", frozenset({"optional_key", "keyed_default"})),
-    "bocha": (engine_bocha, "BOCHA_API_KEY", frozenset()),
-    "metaso": (engine_metaso, "METASO_API_KEY", frozenset()),
-    "linkup": (engine_linkup, "LINKUP_API_KEY", frozenset()),
-    "ollama": (engine_ollama, "OLLAMA_API_KEY", frozenset()),
-    "searxng": (engine_searxng, "SEARXNG_BASE_URL", frozenset({"setup_instance"})),
-    "wikipedia": (engine_wikipedia, None, frozenset({"auto"})),
-    "stackexchange": (engine_stack_exchange, None, frozenset({"auto"})),
-    "github": (engine_github, None, frozenset({"auto"})),
-    "bingnews": (engine_bing_news, None, frozenset({"auto"})),
-    "semanticscholar": (engine_semantic_scholar, "S2_API_KEY", frozenset({"auto", "optional_key"})),
-    "gitee": (engine_gitee, "GITEE_TOKEN", frozenset({"auto"})),
-    "hn": (engine_hn, None, frozenset({"auto"})),
-    "juejin": (engine_juejin, None, frozenset({"auto"})),
-    "arxiv": (engine_arxiv, None, frozenset({"auto"})),
-    "mwmbl": (engine_mwmbl, None, frozenset()),
-    "csdn": (engine_csdn, None, frozenset({"auto"})),
-    "openalex": (engine_openalex, None, frozenset({"auto"})),
-    "crossref": (engine_crossref, None, frozenset({"auto"})),
-    "pubmed": (engine_pubmed, None, frozenset({"auto"})),
-    "googlecse": (engine_google_cse, "GOOGLE_API_KEY", frozenset()),
-    "huggingface": (engine_huggingface, None, frozenset({"auto"})),
-    "baidu": (engine_baidu, None, frozenset()),
-    "sogouweb": (engine_sogou_web, None, frozenset()),
-    "so360": (engine_so360, None, frozenset()),
-    "sogouweixin": (engine_sogou_weixin, None, frozenset({"backup"})),
-    "anysearch": (engine_anysearch, "ANYSEARCH_API_KEY", frozenset({"optional_key", "backup"})),
-    "keenable": (engine_keenable, "KEENABLE_API_KEY", frozenset({"optional_key", "backup"})),
+# Implementations only. Metadata (key name, pool flags, prerequisites) lives in
+# engines/catalog.json, shared with the Node twin, so an engine cannot be
+# "keyless" here and "needs EXA_API_KEY" there.
+_ENGINE_FNS = {
+    "ddg": engine_ddg,
+    "bing": engine_bing,
+    "brave": engine_brave,
+    "tavily": engine_tavily,
+    "serper": engine_serper,
+    "exa": engine_exa,
+    "examcp": engine_examcp,
+    "parallelmcp": engine_parallel_mcp,
+    "deepwiki": engine_deepwiki,
+    "context7": engine_context7,
+    "degoog": engine_degoog,
+    "firecrawl": engine_firecrawl,
+    "bocha": engine_bocha,
+    "metaso": engine_metaso,
+    "linkup": engine_linkup,
+    "ollama": engine_ollama,
+    "searxng": engine_searxng,
+    "wikipedia": engine_wikipedia,
+    "stackexchange": engine_stack_exchange,
+    "github": engine_github,
+    "bingnews": engine_bing_news,
+    "semanticscholar": engine_semantic_scholar,
+    "gitee": engine_gitee,
+    "hn": engine_hn,
+    "juejin": engine_juejin,
+    "arxiv": engine_arxiv,
+    "mwmbl": engine_mwmbl,
+    "csdn": engine_csdn,
+    "openalex": engine_openalex,
+    "crossref": engine_crossref,
+    "pubmed": engine_pubmed,
+    "googlecse": engine_google_cse,
+    "huggingface": engine_huggingface,
+    "baidu": engine_baidu,
+    "sogouweb": engine_sogou_web,
+    "so360": engine_so360,
+    "sogouweixin": engine_sogou_weixin,
+    "anysearch": engine_anysearch,
+    "keenable": engine_keenable,
 }
-
-BACKUP_ENGINES_ENV = "EASY_WEB_SEARCH_ENGINES"
-
 # Key-gated providers live in their own module to keep this file navigable.
-# Some need more than their key (yandex wants the billing folder too); those
-# prerequisites are kept beside the registry so doctor and the default pool
-# agree on what "configured" means.
-ENGINE_EXTRA_KEYS: dict = {}
-for _name, _entry in build_extra_engines(http_text, parse_json).items():
-    ENGINES.setdefault(_name, (_entry["fn"], _entry["key"], frozenset(_entry.get("flags", ()))))
-    if _entry.get("extra_keys"):
-        ENGINE_EXTRA_KEYS[_name] = tuple(_entry["extra_keys"])
+_EXTRA = build_extra_engines(http_text, parse_json)
+_ENGINE_FNS.update({_name: _entry["fn"] for _name, _entry in _EXTRA.items()})
+
+_CATALOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engines", "catalog.json")
+# Import-time load: a missing or malformed catalog means the install is
+# broken, so say which file and how to fix it instead of a bare traceback.
+try:
+    with open(_CATALOG_PATH, encoding="utf-8") as _fh:
+        _CATALOG = json.load(_fh)
+except (OSError, ValueError) as _exc:
+    raise RuntimeError(
+        "engine catalog unreadable at " + _CATALOG_PATH + " (" + str(_exc) + "). "
+        "Reinstall the package, or restore scripts/engines/catalog.json from git."
+    ) from _exc
+
+
+def _flags_for(meta):
+    """Translate one catalog row into the flag names this runtime uses."""
+    flags = set()
+    if meta.get("optionalKey"):
+        flags.add("optional_key")
+    if meta.get("keyedDefault"):
+        flags.add("keyed_default")
+    if meta.get("auto"):
+        flags.add("auto")
+    if meta.get("backup"):
+        flags.add("backup")
+    setup = meta.get("setup")
+    if setup == "instance":
+        flags.add("setup_instance")
+    elif setup == "cli":
+        flags.add("setup_cli")
+    return frozenset(flags)
+
+
+# (name, engine_fn, env_key, flags): baseline engines run by default; keyed
+# engines join when their key exists; backup engines also need an explicit
+# opt-in (--engine or EASY_WEB_SEARCH_ENGINES) because anonymous quotas are low.
+ENGINES = {}
+# Some engines need more than their key (yandex wants the billing folder too);
+# those prerequisites are kept beside the registry so doctor and the default
+# pool agree on what "configured" means.
+ENGINE_EXTRA_KEYS = {}
+for _name, _meta in _CATALOG.items():
+    _fn = _ENGINE_FNS.get(_name)
+    if _fn is None:
+        raise RuntimeError("catalog lists engine " + repr(_name) + " but no function is registered")
+    ENGINES[_name] = (_fn, _meta.get("key"), _flags_for(_meta))
+    if _meta.get("extraKeys"):
+        ENGINE_EXTRA_KEYS[_name] = tuple(_meta["extraKeys"])
+
+_ORPHANS = sorted(set(_ENGINE_FNS) - set(_CATALOG))
+if _ORPHANS:
+    raise RuntimeError("engine(s) implemented but missing from catalog.json: " + ", ".join(_ORPHANS))
 
 
 def _extract_intl_query(query: str) -> str:
@@ -1986,12 +2030,12 @@ def engine_tier(name: str) -> str:
         return "need a key"
     if "auto" in flags:
         return "on intent"
-    return "always on"
+    return "always"
 
 
 def engine_groups() -> dict:
     """Grouped engine names for --help, derived from the registry."""
-    groups = {"always on": [], "on intent": [], "opt-in": [],
+    groups = {"always": [], "on intent": [], "opt-in": [],
               "self-hosted": [], "local cli": [], "need a key": []}
     for name in ENGINES:
         groups[engine_tier(name)].append(name)
@@ -2135,7 +2179,8 @@ def main():
         "opt-in": "   (--engine or EASY_WEB_SEARCH_ENGINES)",
         "self-hosted": "   (point the URL at your own instance)",
     }
-    epilog = "\n".join(f"  {label:<11} {', '.join(names)}{hints.get(label, '')}"
+    labels = {"always": "always on"}
+    epilog = "\n".join(f"  {labels.get(label, label):<11} {', '.join(names)}{hints.get(label, '')}"
                        for label, names in groups.items() if names)
     p.epilog = f"Engines ({len(ENGINES)} total):\n{epilog}\n\nRun scripts/doctor.py to check engine health."
     args = p.parse_args()
