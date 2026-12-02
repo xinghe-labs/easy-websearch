@@ -29,7 +29,12 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cooldown as cd  # noqa: E402
 import safe_text  # noqa: E402
-from search import ENGINES, available_engines, set_force_direct  # noqa: E402
+from search import (  # noqa: E402
+    ENGINE_EXTRA_KEYS,
+    ENGINES,
+    available_engines,
+    set_force_direct,
+)
 
 # Failures that say "the network/engine is having a bad day", not "your
 # install is broken". Demoted to WARN unless --strict is passed.
@@ -49,20 +54,22 @@ _INSTANCE_HINTS = {
 }
 
 
-def _missing_key_note(key: str, flags: frozenset, key_urls: dict) -> str:
+def _missing_key_note(keys: list, flags: frozenset, key_urls: dict) -> str:
     """Explain why an engine is skipped, in words the user can act on.
 
     "get it: <signup>" is wrong advice for a prerequisite that is not a
     credential — a self-hosted instance or a local CLI is configured, not
     applied for.
     """
+    key = keys[0]
     if "setup_instance" in flags:
         hint = _INSTANCE_HINTS.get(key, "point it at your own instance (see README)")
         return f"{key} not set — {hint}"
     if "setup_cli" in flags:
         return f"{key} not set — install the local CLI (README)"
-    where = f" — get it: {key_urls[key]}" if key in key_urls else ""
-    return f"{key} not set{where}"
+    urls = [key_urls[k] for k in keys if k in key_urls]
+    where = f" — get it: {' ; '.join(urls)}" if urls else ""
+    return f"{' + '.join(keys)} not set{where}"
 
 
 def main() -> None:
@@ -173,6 +180,10 @@ def main() -> None:
         "MISTRAL_API_KEY": "console.mistral.ai/api-keys",
         "BAIZHI_API_KEY": "agent-toolkit.app.baizhi.cloud",
         "ZAI_API_KEY": "open.bigmodel.cn",
+        "ZHIHU_API_KEY": "developer.zhihu.com",
+        "YANDEX_API_KEY": "Yandex Cloud → Search API v2 (Api-Key)",
+        "YANDEX_FOLDER_ID": "console.cloud.yandex.com → folder id that owns the key",
+        "ANTHROPIC_API_KEY": "console.anthropic.com → API keys",
         "NINEROUTER_BASE_URL": "self-hosted — set the router base URL (…/v1)",
         "CLOUDFLARE_API_TOKEN": "dash.cloudflare.com → API Tokens (+ CLOUDFLARE_ACCOUNT_ID)",
         "BRIGHTDATA_API_KEY": "brightdata.com (+ BRIGHTDATA_ZONE)",
@@ -183,7 +194,13 @@ def main() -> None:
         optional_key = "optional_key" in flags
         backup = "backup" in flags
         if key and not env.get(key) and not optional_key:
-            note = _missing_key_note(key, flags, KEY_URLS)
+            missing = [key]
+        else:
+            missing = []
+        # An engine can need more than its key (yandex: the billing folder).
+        missing.extend(k for k in ENGINE_EXTRA_KEYS.get(name, ()) if not env.get(k))
+        if missing:
+            note = _missing_key_note(missing, flags, KEY_URLS)
             return {"engine": name, "status": "SKIP", "ms": 0, "note": note}
         t0 = time.time()
         try:

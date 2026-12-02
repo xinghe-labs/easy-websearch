@@ -278,4 +278,7 @@ def sogou_time_params(window):
 TIME_AWARE_ENGINES = frozenset({
     "baidu", "bocha", "brave", "ddg", "exa", "googlecse", "keenable",
     "searxng", "serper", "serpapi", "so360", "sogouweb", "tavily", "you",
+    # zhihu takes a native `publish_time>=<unix>` filter; zhihusite does not, so
+    # only the global variant is listed. yandex takes PERIOD_* buckets.
+    "yandex", "zhihu",
 })

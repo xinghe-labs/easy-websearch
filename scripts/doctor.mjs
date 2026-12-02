@@ -133,6 +133,10 @@ const KEY_URLS = {
   MISTRAL_API_KEY: "console.mistral.ai/api-keys",
   BAIZHI_API_KEY: "agent-toolkit.app.baizhi.cloud",
   ZAI_API_KEY: "open.bigmodel.cn",
+  ZHIHU_API_KEY: "developer.zhihu.com",
+  YANDEX_API_KEY: "Yandex Cloud → Search API v2 (Api-Key)",
+  YANDEX_FOLDER_ID: "console.cloud.yandex.com → folder id that owns the key",
+  ANTHROPIC_API_KEY: "console.anthropic.com → API keys",
   NINEROUTER_BASE_URL: "self-hosted — set the router base URL (…/v1)",
   CLOUDFLARE_API_TOKEN: "dash.cloudflare.com → API Tokens (+ CLOUDFLARE_ACCOUNT_ID)",
   BRIGHTDATA_API_KEY: "brightdata.com (+ BRIGHTDATA_ZONE)",
@@ -143,7 +147,14 @@ const rows = await Promise.all(ALL.map(async (name) => {
   const key = typeof e === "function" ? null : e.key;
   const optionalKey = typeof e === "object" && !!e.optionalKey;
   const backup = typeof e === "object" && !!e.backup;
-  const keyMissing = key && !process.env[key] && !optionalKey;
+  // An engine can need more than one variable (yandex wants a key AND the
+  // billing folder it belongs to). Missing any of them is a SKIP, not a FAIL.
+  const missing = [];
+  if (key && !process.env[key] && !optionalKey) missing.push(key);
+  if (typeof e === "object" && Array.isArray(e.extraKeys)) {
+    for (const extra of e.extraKeys) if (!process.env[extra]) missing.push(extra);
+  }
+  const keyMissing = missing.length > 0;
   const enabled = defaultSet.includes(name) || optIn.includes(name);
   if (keyMissing) {
     // "get it: <signup>" is wrong advice for a prerequisite that is not a
@@ -153,7 +164,10 @@ const rows = await Promise.all(ALL.map(async (name) => {
     let note;
     if (setup === "instance") note = `${key} not set — ${INSTANCE_HINTS[key] || "point it at your own instance (see README)"}`;
     else if (setup === "cli") note = `${key} not set — install the local CLI (README)`;
-    else note = `${key} not set${KEY_URLS[key] ? ` — get it: ${KEY_URLS[key]}` : ""}`;
+    else {
+      const urls = missing.map((v) => KEY_URLS[v]).filter(Boolean);
+      note = `${missing.join(" + ")} not set${urls.length ? ` — get it: ${urls.join(" ; ")}` : ""}`;
+    }
     return { engine: name, status: "SKIP", ms: 0, note };
   }
   const t0 = Date.now();

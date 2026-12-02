@@ -21,7 +21,194 @@
 const MIN_TIMEOUT = 12000;
 
 import { truncateText } from "./safe-text.mjs";
-import { serpGoogleTbs, startDateOf } from "./time-range.mjs";
+import { serpGoogleTbs, startDateOf, daysOf } from "./time-range.mjs";
+
+// ── Parsers ──────────────────────────────────────────────────────────────
+// Kept at module scope so tests can exercise them without a network call or
+// an API key. Each one takes the provider's raw envelope and returns the same
+// { title, url, snippet } rows every other engine produces, or throws with a
+// message that names what went wrong.
+
+const ZHIHU_MCP_URL = "https://developer.zhihu.com/api/mcp/v1";
+
+/** MCP answers `{ result: { content: [{ type, text }] } }`; the payload is text. */
+export function mcpContentText(data) {
+  const content = data?.result?.content;
+  if (!Array.isArray(content)) return "";
+  const text = content.find((c) => c && typeof c.text === "string");
+  return text ? text.text : "";
+}
+
+/** One Zhihu item → one row, or null when it has no usable URL. */
+function zhihuRow(it) {
+  if (!it || typeof it.url !== "string" || !/^https?:\/\//.test(it.url)) return null;
+  const date = Number.isFinite(it.edit_time) && it.edit_time > 0
+    ? new Date(it.edit_time * 1000).toISOString().slice(0, 10)
+    : "";
+  const author = typeof it.author_name === "string" ? it.author_name.trim() : "";
+  const meta = [date, author].filter(Boolean).join(" · ");
+  const body = truncateText(String(it.summary || "").replace(/\s+/g, " ").trim(), 400, { marker: "" });
+  return {
+    title: truncateText(String(it.title || it.url).replace(/\s+/g, " ").trim(), 200, { marker: "" }),
+    url: it.url,
+    snippet: meta ? (body ? `${meta} · ${body}` : meta) : body,
+  };
+}
+
+/**
+ * Zhihu wraps the real payload in JSON *inside* the MCP text block and reports
+ * failures as `{ code: 40001 }` with HTTP 200. Treating that as "zero results"
+ * would hide an auth or quota problem behind an empty list.
+ */
+export function zhihuToResults(data, n = 10) {
+  const text = mcpContentText(data);
+  if (!text) throw new Error("zhihu: empty MCP content");
+  let inner;
+  try {
+    inner = JSON.parse(text);
+  } catch {
+    throw new Error(`zhihu: content is not JSON (${truncateText(text, 120, { marker: "" })})`);
+  }
+  if (typeof inner?.code === "number" && inner.code !== 0) {
+    throw new Error(`zhihu API error ${inner.code}: ${truncateText(String(inner.message || ""), 160, { marker: "" })}`);
+  }
+  const items = inner?.data?.items;
+  if (!Array.isArray(items)) throw new Error("zhihu: response has no data.items");
+  const out = items.map(zhihuRow).filter(Boolean).slice(0, n);
+  if (out.length === 0) throw new Error("no results parsed");
+  return out;
+}
+
+/** Zhihu's native time filter: `publish_time>=<unix seconds>`. */
+export function zhihuFilter(time) {
+  if (!time) return "";
+  const t = Date.parse(`${startDateOf(time)}T00:00:00Z`);
+  return Number.isFinite(t) ? `publish_time>=${Math.floor(t / 1000)}` : "";
+}
+
+const YANDEX_URL = "https://searchapi.api.cloud.yandex.net/v2/web/search";
+
+// Yandex splits the index by market; the language flag picks one. "com" is the
+// international index and the only sane default for a query with no lang.
+export const YANDEX_SEARCH_TYPES = {
+  ru: "SEARCH_TYPE_RU", tr: "SEARCH_TYPE_TR", kk: "SEARCH_TYPE_KK",
+  be: "SEARCH_TYPE_BE", uz: "SEARCH_TYPE_UZ",
+};
+
+export function yandexSearchType(lang) {
+  return YANDEX_SEARCH_TYPES[String(lang || "").trim().toLowerCase()] || "SEARCH_TYPE_COM";
+}
+
+// Yandex only accepts these three buckets, so a 5-day window becomes 2 weeks.
+const YANDEX_PERIODS = [[1, "PERIOD_DAY"], [14, "PERIOD_2_WEEKS"], [31, "PERIOD_MONTH"]];
+
+export function yandexPeriod(time) {
+  const days = daysOf(time);
+  if (!Number.isFinite(days) || days <= 0) return "";
+  for (const [max, period] of YANDEX_PERIODS) if (days <= max) return period;
+  return "";
+}
+
+const xmlText = (raw) => String(raw ?? "")
+  .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+  .replace(/<[^>]*>/g, " ")
+  .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+  .replace(/&apos;/g, "'").replace(/&amp;/g, "&")
+  // Titles arrive with their markup entity-escaped, so stripping <...> before
+  // unescaping leaves a literal "<b>" in the text. Strip again afterwards, but
+  // only real tag shapes — "a < b > c" must survive.
+  .replace(/<\/?[a-zA-Z][^>]*>/g, " ")
+  .replace(/\s+/g, " ").trim();
+
+/** `20250101` or `20250101T120000` → `2025-01-01`. */
+function yandexDate(raw) {
+  const m = String(raw ?? "").trim().match(/^(\d{4})(\d{2})(\d{2})/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : "";
+}
+
+/**
+ * The REST API answers with Base64 XML (`rawData`), not JSON rows: one <doc>
+ * per hit, <passage> children for the snippet, <modtime> for the date.
+ */
+export function parseYandexXml(xml, n = 10) {
+  const out = [];
+  for (const m of String(xml ?? "").matchAll(/<doc(?:\s[^>]*)?>([\s\S]*?)<\/doc>/g)) {
+    const block = m[1];
+    const url = xmlText(block.match(/<url>([\s\S]*?)<\/url>/)?.[1]);
+    if (!/^https?:\/\//.test(url)) continue;
+    const title = xmlText(block.match(/<title>([\s\S]*?)<\/title>/)?.[1]);
+    const passages = [...block.matchAll(/<passage>([\s\S]*?)<\/passage>/g)]
+      .map((p) => xmlText(p[1])).filter(Boolean);
+    const date = yandexDate(xmlText(block.match(/<modtime>([\s\S]*?)<\/modtime>/)?.[1]));
+    const body = truncateText(passages.slice(0, 3).join(" "), 400, { marker: "" });
+    out.push({
+      title: truncateText(title || url, 200, { marker: "" }),
+      url,
+      snippet: date ? (body ? `${date} · ${body}` : date) : body,
+    });
+    if (out.length >= n) break;
+  }
+  if (out.length === 0) throw new Error("yandex: no <doc> entries in the XML");
+  return out;
+}
+
+/** DeepSeek's native rows: `summary` is the long text, `snippet` the short one. */
+export function deepseekRow(r) {
+  if (!r || typeof r.url !== "string" || !r.url) return null;
+  const summary = String(r.summary || "").trim();
+  const snip = String(r.snippet || "").trim();
+  const parts = [];
+  const date = String(r.date || "").slice(0, 10);
+  const site = String(r.site_name || r.site || "").trim();
+  if (date) parts.push(date);
+  if (site) parts.push(site);
+  if (summary) parts.push(summary);
+  if (snip && snip !== summary) parts.push(snip);
+  const body = parts.join(" · ").replace(/\s+/g, " ").trim();
+  return {
+    title: truncateText(String(r.title || r.url).replace(/\s+/g, " ").trim(), 200, { marker: "" }),
+    url: r.url,
+    snippet: truncateText(body, 400, { marker: "" }),
+  };
+}
+
+function claudeRow(url, title, date) {
+  if (typeof url !== "string" || !/^https?:\/\//.test(url)) return null;
+  return {
+    title: truncateText(String(title || url), 200, { marker: "" }),
+    url,
+    snippet: typeof date === "string" ? date : "",
+  };
+}
+
+/** Search-result blocks first, then citation blocks — both carry URLs. */
+export function claudeToResults(data, n = 10) {
+  if (data?.error) {
+    throw new Error(`claude API error: ${truncateText(String(data.error.message || ""), 200, { marker: "" })}`);
+  }
+  const rows = [];
+  const seen = new Set();
+  const add = (url, title, date) => {
+    const row = claudeRow(url, title, date);
+    if (!row || seen.has(row.url)) return;
+    seen.add(row.url);
+    rows.push(row);
+  };
+  for (const block of data?.content || []) {
+    if (block?.type === "web_search_tool_result" && Array.isArray(block.content)) {
+      for (const hit of block.content) {
+        if (hit?.type === "web_search_result") add(hit.url, hit.title, hit.page_age);
+      }
+    }
+    if (block?.type === "text" && Array.isArray(block.citations)) {
+      for (const c of block.citations) {
+        if (c?.type === "web_search_result_location") add(c.url, c.title, "");
+      }
+    }
+  }
+  if (rows.length === 0) throw new Error("claude: no web_search results in the response");
+  return rows.slice(0, n);
+}
 
 export function buildExtraEngines({ fetchText, parseJson }) {
   const request = async (url, { method = "POST", headers = {}, body, timeout = MIN_TIMEOUT } = {}) => {
@@ -284,11 +471,17 @@ export function buildExtraEngines({ fetchText, parseJson }) {
     deepseek: {
       key: "DEEPSEEK_API_KEY",
       fn: async (ctx) => {
+        // The native endpoint has no date field — the window goes into the
+        // query as `after:YYYY-MM-DD`, the only filter the API understands.
+        const after = startDateOf(ctx.time);
+        const q = after ? `${ctx.query} after:${after}` : ctx.query;
         const data = await request("https://api.deepseek.com/v1/tools/search", {
           headers: { authorization: `Bearer ${process.env.DEEPSEEK_API_KEY}` },
-          body: { query: ctx.query, count: Math.min(ctx.n, 10) },
+          // Billed per request, not per row, so over-fetch and let dedupe trim.
+          body: { query: q, count: Math.min(50, Math.max(ctx.n, Math.ceil(ctx.n * 1.5))) },
         });
-        return collect(data?.results || data?.data || [], ctx);
+        const rows = Array.isArray(data?.results) ? data.results : [];
+        return collect(rows, ctx, deepseekRow);
       },
     },
     kimi: {
@@ -388,8 +581,104 @@ export function buildExtraEngines({ fetchText, parseJson }) {
         return collect(walk(data, [], ctx.n), ctx, (x) => x);
       },
     },
+    claude: {
+      // Anthropic's server-side web_search tool. ANTHROPIC_BASE_URL also points
+      // this at DeepSeek's Anthropic-compatible endpoint (/anthropic), which
+      // speaks the same block format — one engine, two providers.
+      key: "ANTHROPIC_API_KEY",
+      fn: async (ctx) => {
+        const base = (process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com/v1").replace(/\/+$/, "");
+        const url = base.endsWith("/messages") ? base : `${base}/messages`;
+        const data = await request(url, {
+          headers: {
+            "x-api-key": process.env.ANTHROPIC_API_KEY,
+            "anthropic-version": "2023-06-01",
+          },
+          body: {
+            model: process.env.ANTHROPIC_SEARCH_MODEL || "claude-sonnet-4-5",
+            max_tokens: 1024,
+            messages: [{ role: "user", content: ctx.query }],
+            tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 5 }],
+          },
+          timeout: 45000,
+        });
+        return claudeToResults(data, ctx.n);
+      },
+    },
+
+    // ── Non-English indexes ──────────────────────────────────────────────
+    yandex: {
+      // The only engine that indexes ru/tr/kk/be/uz at all. `searchType` picks
+      // the market from --lang; YANDEX_FOLDER_ID is the billing folder the key
+      // belongs to (extraKeys keeps it out of the pool when unset).
+      key: "YANDEX_API_KEY",
+      extraKeys: ["YANDEX_FOLDER_ID"],
+      fn: async (ctx) => {
+        const folder = process.env.YANDEX_FOLDER_ID;
+        if (!folder) throw new Error("YANDEX_FOLDER_ID not set — the folder the Search API key belongs to");
+        const body = {
+          query: { searchType: yandexSearchType(ctx.lang), queryText: ctx.query },
+          groupSpec: {
+            groupMode: "GROUP_MODE_FLAT",
+            groupsOnPage: String(Math.min(Math.max(ctx.n, 1), 50)),
+            docsInGroup: "1",
+          },
+          maxPassages: "3",
+          folderId: folder,
+          responseFormat: "FORMAT_XML",
+        };
+        const period = yandexPeriod(ctx.time);
+        if (period) body.period = period;
+        const data = await request(YANDEX_URL, {
+          headers: { authorization: `Api-Key ${process.env.YANDEX_API_KEY}` },
+          body,
+          timeout: 30000,
+        });
+        const raw = typeof data?.rawData === "string" ? data.rawData : "";
+        if (!raw) throw new Error("yandex: response has no rawData");
+        return parseYandexXml(Buffer.from(raw, "base64").toString("utf8"), ctx.n);
+      },
+    },
 
     // ── MCP-shaped (tools/call over JSON-RPC) ────────────────────────────
+    // Zhihu: the Chinese Q&A corpus. `zhihu` searches the open web through
+    // Zhihu's index, `zhihusite` restricts to zhihu.com itself. Both need a
+    // key from developer.zhihu.com; the site variant has no time filter.
+    zhihu: {
+      key: "ZHIHU_API_KEY",
+      fn: async (ctx) => {
+        const args = {
+          query: truncateText(ctx.query, 100, { marker: "" }),
+          count: Math.min(Math.max(ctx.n, 1), 20),
+          search_db: "all",
+        };
+        const filter = zhihuFilter(ctx.time);
+        if (filter) args.filter = filter;
+        const data = await request(ZHIHU_MCP_URL, {
+          headers: { authorization: `Bearer ${process.env.ZHIHU_API_KEY}` },
+          body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "global_search", arguments: args } },
+          timeout: 20000,
+        });
+        return zhihuToResults(data, ctx.n);
+      },
+    },
+    zhihusite: {
+      key: "ZHIHU_API_KEY",
+      fn: async (ctx) => {
+        const data = await request(ZHIHU_MCP_URL, {
+          headers: { authorization: `Bearer ${process.env.ZHIHU_API_KEY}` },
+          body: {
+            jsonrpc: "2.0", id: 1, method: "tools/call",
+            params: {
+              name: "zhihu_search",
+              arguments: { query: truncateText(ctx.query, 100, { marker: "" }), count: Math.min(Math.max(ctx.n, 1), 20) },
+            },
+          },
+          timeout: 20000,
+        });
+        return zhihuToResults(data, ctx.n);
+      },
+    },
     baizhi: {
       key: "BAIZHI_API_KEY",
       fn: async (ctx) => {

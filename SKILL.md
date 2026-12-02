@@ -126,7 +126,9 @@ because there is no signup page to send you to.
 |---|---|
 | Google SERP resellers | `serpapi` (SERPAPI_API_KEY), `serpbase` (SERPBASE_API_KEY), `searchapi` (SEARCHAPI_API_KEY), `serply` (SERPLY_API_KEY), `xcrawl` (XCRAWL_API_KEY) |
 | Modern search APIs | `kagi` (KAGI_API_KEY), `serpdive` (SERPDIVE_API_KEY), `valyu` (VALYU_API_KEY), `you` (YOU_API_KEY), `jina` (JINA_API_KEY), `search1api` (SEARCH1API_API_KEY), `searchinfinity` (SEARCHINFINITY_API_KEY), `querit` (QUERIT_API_KEY), `sofya` (SOFYA_API_KEY), `outcrawl` (OUTCRAWL_API_KEY), `ceramic` (CERAMIC_API_KEY), `tinyfish` (TINYFISH_API_KEY), `tabstack` (TABSTACK_API_KEY), `parallel` (PARALLEL_API_KEY), `deepseek` (DEEPSEEK_API_KEY), `kimi` (KIMI_API_KEY), `perplexity` (PERPLEXITY_API_KEY) |
-| LLM-native search | `openai` (OPENAI_API_KEY), `xai` (XAI_API_KEY), `gemini` (GEMINI_API_KEY), `mistral` (MISTRAL_API_KEY) |
+| LLM-native search | `openai` (OPENAI_API_KEY), `xai` (XAI_API_KEY), `gemini` (GEMINI_API_KEY), `mistral` (MISTRAL_API_KEY), `claude` (ANTHROPIC_API_KEY) |
+| Chinese Q&A / UGC | `zhihu` (ZHIHU_API_KEY) searches 知乎's global index with a native `publish_time>=` filter, so `--since` is exact; `zhihusite` (ZHIHU_API_KEY) is 站内 only |
+| Language-specific | `yandex` (YANDEX_API_KEY + YANDEX_FOLDER_ID) — the only engine that reaches ru/tr/kk/be/uz; `--lang` picks the market |
 | MCP-shaped | `baizhi` (BAIZHI_API_KEY), `zai` (ZAI_API_KEY) |
 | MCP-shaped, **keyless** | `deepwiki` (GitHub repo Q&A), `context7` (library docs) — auto tier, no key |
 | Self-hosted | `searxng` (SEARXNG_BASE_URL), `ninerouter` (NINEROUTER_BASE_URL) — endpoint, not a key |
@@ -179,10 +181,10 @@ Options:
 |---|---|
 | `-n 10` | max results (default 10) |
 | `--days 7` | time window in days |
-| `--since 7d` | time window, richer: `day`/`week`/`month`/`year`, `12h`/`3d`/`2mo`/`1y`, or `2026-01-01`. Honoured by bocha, brave, ddg, exa, googlecse, keenable, searxng, serper, serpapi, tavily, you — the rest still run and report `time window not applied by this engine` |
+| `--since 7d` | time window, richer: `day`/`week`/`month`/`year`, `12h`/`3d`/`2mo`/`1y`, or `2026-01-01`. Honoured by baidu, bocha, brave, ddg, exa, googlecse, keenable, searxng, serper, serpapi, so360, sogouweb, tavily, yandex, you, zhihu — the rest still run and report `time window not applied by this engine` |
 | `--site example.com` | restrict to domain (repeatable) |
 | `--exclude-site foo.com` | exclude domain (repeatable) |
-| `--lang zh` | language/region boost: `zh` or `en` |
+| `--lang zh` | language/region boost: `zh` or `en` — and on `yandex` it selects the market (`ru`/`tr`/`kk`/`be`/`uz`) |
 | `--engine ddg,bing` | restrict/enable engines (backups `anysearch`,`keenable` need this or `EASY_WEB_SEARCH_ENGINES`) |
 | `--timeout 8` | per-**attempt** timeout in seconds; engines that rotate endpoint variants (bing, baidu, so360) can take a multiple of this before they give up |
 | `--direct` | bypass the proxy for every engine (`EASY_WEB_SEARCH_DIRECT=1` does the same for the whole session). Use it when doctor reports several scrape engines failing behind a proxy — see Troubleshooting below |

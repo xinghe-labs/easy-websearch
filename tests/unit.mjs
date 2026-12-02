@@ -10,8 +10,12 @@ import { truncateText, estimateTokens, redactSecrets } from "../scripts/safe-tex
 import { arxivIdentifier, doiIdentifier, identifyQuery } from "../scripts/identifiers.mjs";
 import { classifyFailure, parseResetDelay, parseKeyList } from "../scripts/cooldown.mjs";
 import { decodeBody, isPublicAddress, parseCharset } from "../scripts/netio.mjs";
-import { genericSerpHits } from "../scripts/serp-fallback.mjs";
-import { installKeyPools } from "../scripts/search.mjs";
+import{  genericSerpHits } from "../scripts/serp-fallback.mjs";
+import{  installKeyPools } from "../scripts/search.mjs";
+import {
+  parseYandexXml, yandexSearchType, yandexPeriod, zhihuToResults, zhihuFilter,
+  claudeToResults, deepseekRow,
+} from "../scripts/extra-engines.mjs";
 import {
   parseTimeRange, isoDaysAgo, startDateOf, daysOf, approximateTimeRange, braveFreshness,
   serpGoogleTbs, searxngTimeRange, keenablePublishedAfter, googleDateRestrict, ddgDf,
@@ -19,6 +23,9 @@ import {
 } from "../scripts/time-range.mjs";
 
 let pass = 0, fail = 0;
+function throws(name, fn){ 
+  try{  fn(); fail++; console.error("FAIL: " + name + " (no throw)"); } catch{  pass++; }
+}
 function ok(name, cond) {
   if (cond) { pass++; } else { fail++; console.error(`FAIL: ${name}`); }
 }
@@ -278,6 +285,59 @@ eq("time: sogou 无窗口→null", sogouTimeParams(undefined), null);
 for (const name of TIME_AWARE_ENGINES) {
   ok(`time: ${name} 是已注册引擎`, Object.hasOwn(ENGINES, name));
 }
+
+// ── new engines: yandex / zhihu / claude / deepseek ──
+// Yandex answers with Base64 XML, so the parser is the only testable seam.
+const YANDEX_XML = `<yandexsearch><response><results><grouping><group>
+<doc><url>https://example.ru/a?x=1&amp;y=2</url>
+<title>Пример &lt;b&gt;заголовка&lt;/b&gt;</title>
+<modtime>20250101T120000</modtime>
+<passages><passage>Первый фрагмент.</passage><passage>Второй.</passage></passages></doc>
+<doc><url>not-a-url</url><title>x</title></doc>
+</group></grouping></results></response></yandexsearch>`;
+const yRows = parseYandexXml(YANDEX_XML);
+eq("yandex: 只保留合法 URL", yRows.length, 1);
+eq("yandex: 实体解码", yRows[0].url, "https://example.ru/a?x=1&y=2");
+eq("yandex: 标题去标签", yRows[0].title, "Пример заголовка");
+eq("yandex: 日期 + 片段", yRows[0].snippet, "2025-01-01 · Первый фрагмент. Второй.");
+throws("yandex: 无 doc 抛错", () => parseYandexXml("<empty/>"));
+eq("yandex: ru 市场", yandexSearchType("ru"), "SEARCH_TYPE_RU");
+eq("yandex: tr 市场", yandexSearchType("tr"), "SEARCH_TYPE_TR");
+eq("yandex: 无 lang 走国际", yandexSearchType(""), "SEARCH_TYPE_COM");
+eq("yandex: 未知 lang 走国际", yandexSearchType("zh"), "SEARCH_TYPE_COM");
+const w1 ={  days: 1 }, w5 ={  days: 5 }, w20 ={  days: 20 }, w40 ={  days: 40 };
+eq("yandex: 1 天", yandexPeriod(w1), "PERIOD_DAY");
+eq("yandex: 5 天进位到两周", yandexPeriod(w5), "PERIOD_2_WEEKS");
+eq("yandex: 20 天", yandexPeriod(w20), "PERIOD_MONTH");
+eq("yandex: 40 天无桶", yandexPeriod(w40), "");
+
+// Zhihu hides the payload in a JSON string inside the MCP text block, and
+// reports auth/quota failures with HTTP 200 — both are easy to miss.
+const mcpWrap = (obj) => ({  result:{  content: [{  type: "text", text: JSON.stringify(obj) } ] } } );
+const zhihuItem ={  title: "如何学 Rust", url: "https://www.zhihu.com/question/1", summary: "先读官方书", author_name: "张三", edit_time: 1735689600 };
+const zRows = zhihuToResults(mcpWrap({  code: 0, data:{  items: [ zhihuItem ] } } ));
+eq("zhihu: 一行", zRows.length, 1);
+eq("zhihu: 日期 + 作者 + 摘要", zRows[0].snippet, "2025-01-01 · 张三 · 先读官方书");
+throws("zhihu: code!=0 抛错", () => zhihuToResults(mcpWrap({  code: 40001, message: "bad key" } )));
+throws("zhihu: 非 JSON 抛错", () => zhihuToResults({  result:{  content: [{  text: "oops" } ] } } ));
+eq("zhihu: 原生时间过滤", zhihuFilter({  after: "2025-01-01" } ), "publish_time>=1735689600");
+eq("zhihu: 无窗口不过滤", zhihuFilter(null), "");
+
+// Anthropic returns hits twice: as search-result blocks and as citations.
+const claudeBlocks ={  content: [
+ {  type: "web_search_tool_result", content: [{  type: "web_search_result", url: "https://a.test/1", title: "A", page_age: "2 days" } ] },
+ {  type: "text", citations: [{  type: "web_search_result_location", url: "https://a.test/1", title: "A" },{  type: "web_search_result_location", url: "https://b.test/2", title: "B" } ] },
+] };
+const cRows = claudeToResults(claudeBlocks);
+eq("claude: 合并两类块并去重", cRows.length, 2);
+eq("claude: page_age 进片段", cRows[0].snippet, "2 days");
+throws("claude: 无结果抛错", () => claudeToResults({  content: [] } ));
+throws("claude: error 字段抛错", () => claudeToResults({  error:{  message: "invalid x-api-key" } } ));
+
+const dsRow ={  url: "https://x.test", title: "T", summary: "S1", snippet: "S2", date: "2025-02-03", site_name: "X" };
+eq("deepseek: summary 与 snippet 都保留", deepseekRow(dsRow).snippet, "2025-02-03 · X · S1 · S2");
+eq("deepseek: 无 url 丢弃", deepseekRow({  title: "T" } ), null);
+
 
 // ── summary ──
 console.log(`\n${pass} passed, ${fail} failed`);
