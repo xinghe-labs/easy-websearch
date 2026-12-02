@@ -30,6 +30,26 @@ function ok(name, cond, detail) {
   else{  fail++; console.error("FAIL: " + name + (detail ? " — " + detail : "")); }
 }
 
+/** Serve the recorded exchanges in order; a call past the end is a failure. */
+function stubFor(exchanges) {
+  let served = 0;
+  const stub = async () => {
+    const ex = exchanges[served++];
+    if (!ex) throw new Error("engine made " + served + " requests; fixture holds " + exchanges.length);
+    const res ={  status: ex.status, body: ex.body, headers: {}, retryAfterMs: null };
+    return res;
+  };
+  return stub;
+}
+
+function ctxFor(fx) {
+  return{  query: fx.query, n: 10, lang: "en", time: null, timeout: 15000, intlQuery: fx.query };
+}
+
+function fnOf(entry) {
+  return typeof entry === "function" ? entry : entry.fn;
+}
+
 const files = readdirSync(SNAP).filter((f) => f.endsWith(".json")).sort();
 if (files.length < 20) {
   console.error("FAIL: expected at least 20 engine fixtures, found " + files.length);
@@ -37,33 +57,25 @@ if (files.length < 20) {
 }
 console.log("engine fixtures: " + files.length + "\n");
 
-for (const file of files) {
+const fixtures = files.map((file) => {
   const fx = JSON.parse(readFileSync(join(SNAP, file), "utf8"));
-  const name = fx.engine || file.replace(/\.json$/, "");
+  fx.engine = fx.engine || file.replace(/\.json$/, "");
+  return fx;
+});
+
+for (const fx of fixtures) {
+  const name = fx.engine;
   const entry = ENGINES[name];
   if (!entry) {
     ok(name + ": registered", false, "engine is not in the registry");
     continue;
   }
-  const fn = typeof entry === "function" ? entry : entry.fn;
-  const ctx ={  query: fx.query, n: 10, lang: "en", time: null, timeout: 15000, intlQuery: fx.query };
 
-  // Serve the recorded exchanges in order. A call beyond what was recorded is
-  // a real regression: the engine started making a request the fixture does
-  // not describe, so its parsing is no longer the thing under test.
-  const exchanges = fx.exchanges || [];
-  let calls = 0;
-  setFetchStub(async () =>{ 
-    const ex = exchanges[calls];
-    calls++;
-    if (!ex) throw new Error("engine made " + calls + " requests; fixture holds " + exchanges.length);
-    return{  status: ex.status, body: ex.body, headers: {}, retryAfterMs: null };
-  });
-
+  setFetchStub(stubFor(fx.exchanges || []));
   let hits = null;
   let err = null;
   try {
-    hits = await fn(ctx);
+    hits = await fnOf(entry)(ctxFor(fx));
   } catch (e) {
     err = e;
   } finally {
@@ -71,54 +83,46 @@ for (const file of files) {
   }
 
   if (fx.expected_error) {
-    // Negative snapshot: the recorded response MUST be rejected with the same
-    // class of failure. Silent zero hits here would hide a captcha wall.
+    // Negative snapshot: the recorded response MUST be rejected. Silent zero
+    // hits here would hide a captcha wall.
     ok(name + ": rejects recorded failure", err !== null,
        err === null ? "returned " + hits.length + " hits instead of throwing" : undefined);
-    if (err) {
-      ok(name + ": failure message kept", typeof err.message === "string" && err.message.length > 0);
-    }
+    if (err) ok(name + ": failure message kept", typeof err.message === "string" && err.message.length > 0);
     continue;
   }
 
   ok(name + ": parses without throwing", err === null, err && err.message);
   if (err) continue;
-  // An empty recording is legitimate: huggingface answers "[]" for a query it
-  // has no models for. Only demand hits when the recording had some.
-  if (!fx.hits) {
+
+  // A recording of zero hits is legitimate (the provider answered, for this
+  // query it had nothing). Replaying it must yield zero, not "looks broken".
+  if (fx.hits === 0) {
     ok(name + ": empty recording replays empty", Array.isArray(hits) && hits.length === 0,
-       "recorded 0, replayed " + (hits ? hits.length : "null"));
+       "recorded 0, replayed " + (Array.isArray(hits) ? hits.length : "non-array"));
     continue;
   }
-  ok(name + ": returns hits", Array.isArray(hits) && hits.length > 0, "got " + (hits ? hits.length : "null"));
-  // Replay must reproduce the recorded count exactly. A parser that starts
-  // dropping hits still "returns hits", so the count is the assertion that
-  // catches a half-broken selector.
+
+  ok(name + ": returns hits", Array.isArray(hits) && hits.length > 0,
+     "got " + (Array.isArray(hits) ? hits.length : "null"));
+
   if (typeof fx.hits === "number") {
     ok(name + ": hit count matches the recording", hits.length === fx.hits,
        "recorded " + fx.hits + ", replayed " + hits.length);
   }
-  if (!hits || !hits.length) continue;
-  ok(name + ": every hit has a title", hits.every((h) => typeof h.title === "string" && h.title.trim().length > 0));
-  ok(name + ": every hit has an http url", hits.every((h) => /^https?:\/\//.test(h.url || "")));
-  ok(name + ": urls are absolute", hits.every((h) =>{  try{  return !!new URL(h.url); } catch{  return false; } }));
-}
+  if (!hits.length) continue;
 
-// An engine that only ever returns one hit is fine; an engine that returns the
-// SAME hit ten times is a parser loop. Cheap guard against that class.
-for (const file of files) {
-  const fx = JSON.parse(readFileSync(join(SNAP, file), "utf8"));
-  if (fx.expected_error) continue;
-  const entry = ENGINES[fx.engine];
-  if (!entry) continue;
-  const fn = typeof entry === "function" ? entry : entry.fn;
-  const ctx ={  query: fx.query, n: 10, lang: "en", time: null, timeout: 15000, intlQuery: fx.query };
-  setFetchStub(async () => ({ status: fx.status, body: fx.body, headers: {}, retryAfterMs: null }));
-  let hits = [];
-  try{  hits = await fn(ctx); } catch (e){  /* covered above */ }
-  setFetchStub(null);
+  ok(name + ": every hit has a title",
+     hits.every((h) => typeof h.title === "string" && h.title.trim().length > 0));
+  ok(name + ": every hit has an http url",
+     hits.every((h) => /^https?:\/\//.test(h.url || "")));
+  ok(name + ": urls are absolute",
+     hits.every((h) =>{  try{  return Boolean(new URL(h.url)); } catch{  return false; } }));
+
+  // An engine that only ever returns one hit is fine; an engine that returns
+  // the SAME hit ten times is a parser loop. Cheap guard against that class.
   if (hits.length > 1) {
-    ok(fx.engine + ": hits are distinct", new Set(hits.map((h) => h.url)).size > 1);
+    const distinct = new Set(hits.map((h) => h.url)).size;
+    ok(name + ": hits are distinct", distinct > 1, hits.length + " hits, " + distinct + " distinct urls");
   }
 }
 

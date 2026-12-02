@@ -61,11 +61,20 @@ export function startDateOf(time) {
   return isoDaysAgo(Math.max(1, Math.round(Number(time.days) || 0)));
 }
 
-/** Whole days from `after` to today, clamped to >= 1. */
+/**
+ * Whole calendar days from `after` to today (UTC), clamped to >= 1.
+ *
+ * Compares date to date, not instant to date: measuring from Date.now() made
+ * the answer depend on the hour, so `--since 2d` came out as 2 days before
+ * noon UTC and 3 after it — and those two pick different provider buckets
+ * for the same query.
+ */
 export function daysSince(after) {
   const t = Date.parse(`${after}T00:00:00Z`);
   if (!Number.isFinite(t)) return 1;
-  return Math.max(1, Math.round((Date.now() - t) / 86400000));
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const today = Date.parse(todayIso + "T00:00:00Z");
+  return Math.max(1, Math.round((today - t) / 86400000));
 }
 
 /** Window length in days, whichever shape it arrived in. */

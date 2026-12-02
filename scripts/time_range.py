@@ -94,12 +94,20 @@ def start_date_of(window):
 
 
 def days_since(after):
-    """Whole days from ``after`` to today, clamped to >= 1."""
+    """Whole calendar days from ``after`` to today (UTC), clamped to >= 1.
+
+    Compares date to date, not instant to date: measuring from ``time.time()``
+    made the answer depend on the hour, so ``--since 2d`` came out as 2 days
+    before noon UTC and 3 after it — and those two pick different provider
+    buckets for the same query.
+    """
     try:
-        stamp = _time.mktime(_time.strptime(after, "%Y-%m-%d")) - _time.timezone
+        then = _time.mktime(_time.strptime(after, "%Y-%m-%d"))
     except (ValueError, OverflowError):
         return 1
-    return max(1, round((_time.time() - stamp) / 86400))
+    now = _time.gmtime()
+    today = _time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1))
+    return max(1, round((today - then) / 86400))
 
 
 def days_of(window):
