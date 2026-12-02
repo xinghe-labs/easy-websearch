@@ -8,7 +8,7 @@ PASS=0; FAIL=0
 check() { if [ "$2" -eq 0 ]; then PASS=$((PASS+1)); echo "PASS: $1"; else FAIL=$((FAIL+1)); echo "FAIL: $1"; fi; }
 
 # node suites (pure functions + parser snapshots)
-node tests/unit.mjs >/dev/null 2>&1;          check "node: unit (55 pure-fn)" $?
+node tests/unit.mjs >/dev/null 2>&1;          check "node: unit (pure-fn matrix)" $?
 node tests/parsers.test.mjs >/dev/null 2>&1;  check "node: parser snapshots" $?
 
 # python twin suites — the same matrices, byte-for-byte assertions

@@ -37,6 +37,7 @@ import { truncateText, oneLine, redactSecrets } from "./safe-text.mjs";
 import {
   parseTimeRange, startDateOf, daysOf, braveFreshness, serpGoogleTbs, searxngTimeRange,
   keenablePublishedAfter, googleDateRestrict, ddgDf, bochaFreshness, approximateTimeRange,
+  baiduGpc, so360AdvTime, sogouTimeParams,
   TIME_AWARE_ENGINES,
 } from "./time-range.mjs";
 
@@ -144,10 +145,16 @@ function suggestEngine(raw) {
  * --help grouping and the default pool, so the help text cannot drift from what
  * actually runs.
  */
-function engineTier(name) {
+export function engineTier(name) {
   if (typeof ENGINES[name] === "function") return "always";
   const e = ENGINES[name];
   if (e.backup) return "opt-in";
+  // A self-hosted instance or a local CLI is a *prerequisite*, not a
+  // credential: telling someone to "apply for a key" for SEARXNG_BASE_URL is
+  // advice they cannot follow. Keep the two apart in every surface that shows
+  // a tier (--help grouping, engine_status, doctor).
+  if (e.setup === "instance") return "self-hosted";
+  if (e.setup === "cli") return "local cli";
   if (e.key && (!e.optionalKey || e.keyedDefault)) return "need a key";
   if (e.auto) return "on intent";
   return "always";
@@ -157,17 +164,27 @@ function printHelp() {
   // Engine lists are derived from the registry, so --help can never advertise a
   // stale subset again.
   const names = Object.keys(ENGINES);
-  const tiers = { always: [], "on intent": [], "opt-in": [], "need a key": [] };
+  const tiers = { always: [], "on intent": [], "opt-in": [], "self-hosted": [], "local cli": [], "need a key": [] };
   for (const n of names) tiers[engineTier(n)].push(n);
   const wrap = (arr) => arr.join(", ");
+  // Only print groups that have members — an empty "local cli" row is noise.
+  const GROUPS = [
+    ["always on", "always", ""],
+    ["on intent", "on intent", ""],
+    ["opt-in", "opt-in", "   (--engine or EASY_WEB_SEARCH_ENGINES)"],
+    ["self-hosted", "self-hosted", "   (point the URL at your own instance)"],
+    ["local cli", "local cli", ""],
+    ["need a key", "need a key", ""],
+  ];
+  const engineLines = GROUPS
+    .filter(([, key]) => tiers[key].length)
+    .map(([label, key, hint]) => `  ${label.padEnd(11)} ${wrap(tiers[key])}${hint}`)
+    .join("\n");
 
   console.log(USAGE);
   console.log(`
 Engines (${names.length} total):
-  always on   ${wrap(tiers.always)}
-  on intent   ${wrap(tiers["on intent"])}
-  opt-in      ${wrap(tiers["opt-in"])}   (--engine or EASY_WEB_SEARCH_ENGINES)
-  need a key  ${wrap(tiers["need a key"])}
+${engineLines}
 
 Options:
   -n, --num <k>           max results (default 10)
@@ -1160,8 +1177,8 @@ async function resolveRedirect(url, timeout) {
 // (m.baidu.com, `word` param) sits behind a looser WAF and serves as the
 // fallback. The <h3><a> markup is shared by both UIs.
 const BAIDU_VARIANTS = [
-  (q, rn) => ({ url: `https://www.baidu.com/s?wd=${encodeURIComponent(q)}&rn=${rn}`, referer: "https://www.baidu.com/" }),
-  (q, rn) => ({ url: `https://m.baidu.com/s?word=${encodeURIComponent(q)}&rn=${rn}`, referer: "https://www.baidu.com/" }),
+  (q, rn, gpc) => ({ url: `https://www.baidu.com/s?wd=${encodeURIComponent(q)}&rn=${rn}${gpc ? `&gpc=${encodeURIComponent(gpc)}` : ""}`, referer: "https://www.baidu.com/" }),
+  (q, rn, gpc) => ({ url: `https://m.baidu.com/s?word=${encodeURIComponent(q)}&rn=${rn}${gpc ? `&gpc=${encodeURIComponent(gpc)}` : ""}`, referer: "https://www.baidu.com/" }),
 ];
 
 function parseBaiduResults(ctx, body) {
@@ -1184,11 +1201,12 @@ function parseBaiduResults(ctx, body) {
 
 async function engineBaidu(ctx) {
   const rn = String(Math.min(Math.max(ctx.n, 1), 20));
+  const gpc = baiduGpc(ctx.time);
   let lastErr;
   const deadline = rotationDeadline(ctx);
   for (const variant of BAIDU_VARIANTS) {
     if (lastErr && rotationExpired(deadline)) break;
-    const { url, referer } = variant(ctx.query, rn);
+    const { url, referer } = variant(ctx.query, rn, gpc);
     try {
       const { status, body, retryAfterMs } = await retryFetch(url, {
         timeout: ctx.timeout,
@@ -1269,6 +1287,12 @@ function resolveSo360Links(urls, timeout) {
 
 async function engineSogouWeb(ctx) {
   const params = new URLSearchParams({ query: ctx.query });
+  // Sogou's own time filter: s_from picks the bucket, tsn=1 switches it on.
+  const timed = sogouTimeParams(ctx.time);
+  if (timed) {
+    params.set("s_from", timed.s_from);
+    params.set("tsn", timed.tsn);
+  }
   const { status, body, retryAfterMs } = await retryFetch("https://www.sogou.com/web?" + params.toString(), {
     timeout: ctx.timeout,
     headers: { referer: "https://www.sogou.com/" },
@@ -1347,18 +1371,19 @@ function parseSo360Mobile(ctx, body) {
 }
 
 const SO360_VARIANTS = [
-  { url: (q) => `https://www.so.com/s?q=${encodeURIComponent(q)}`, referer: "https://www.so.com/", parse: parseSo360Desktop },
-  { url: (q) => `https://m.so.com/s?q=${encodeURIComponent(q)}`, referer: "https://m.so.com/", parse: parseSo360Mobile },
+  { url: (q, adv) => `https://www.so.com/s?q=${encodeURIComponent(q)}${adv ? `&adv_t=${adv}` : ""}`, referer: "https://www.so.com/", parse: parseSo360Desktop },
+  { url: (q, adv) => `https://m.so.com/s?q=${encodeURIComponent(q)}${adv ? `&adv_t=${adv}` : ""}`, referer: "https://m.so.com/", parse: parseSo360Mobile },
 ];
 
 async function engineSo360(ctx) {
+  const adv = so360AdvTime(ctx.time);
   let lastErr;
   const deadline = rotationDeadline(ctx);
   for (const variant of SO360_VARIANTS) {
     if (lastErr && rotationExpired(deadline)) break;
     const { url: buildUrl, referer, parse } = variant;
     try {
-      const { status, body, retryAfterMs } = await fetchText(buildUrl(ctx.query), {
+      const { status, body, retryAfterMs } = await fetchText(buildUrl(ctx.query, adv), {
         timeout: ctx.timeout,
         headers: { referer },
       });
@@ -1846,7 +1871,7 @@ const ENGINES = {
   metaso: { fn: engineMetaso, key: "METASO_API_KEY" },
   linkup: { fn: engineLinkup, key: "LINKUP_API_KEY" },
   ollama: { fn: engineOllama, key: "OLLAMA_API_KEY" },
-  searxng: { fn: engineSearxng, key: "SEARXNG_BASE_URL" },
+  searxng: { fn: engineSearxng, key: "SEARXNG_BASE_URL", setup: "instance" },
   // ── Vertical engines (official keyless APIs) — auto tier ──
   wikipedia: { fn: engineWikipedia, key: null, auto: true },
   stackexchange: { fn: engineStackExchange, key: null, auto: true },

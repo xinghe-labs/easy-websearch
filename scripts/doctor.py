@@ -41,6 +41,30 @@ TRANSIENT = re.compile(
 )
 
 
+# A self-hosted engine's env var is an endpoint, not a credential: say where to
+# point it instead of where to sign up.
+_INSTANCE_HINTS = {
+    "SEARXNG_BASE_URL": "point it at your SearXNG instance (README: SearXNG)",
+    "NINEROUTER_BASE_URL": "point it at your router base URL, e.g. https://your-router/v1",
+}
+
+
+def _missing_key_note(key: str, flags: frozenset, key_urls: dict) -> str:
+    """Explain why an engine is skipped, in words the user can act on.
+
+    "get it: <signup>" is wrong advice for a prerequisite that is not a
+    credential — a self-hosted instance or a local CLI is configured, not
+    applied for.
+    """
+    if "setup_instance" in flags:
+        hint = _INSTANCE_HINTS.get(key, "point it at your own instance (see README)")
+        return f"{key} not set — {hint}"
+    if "setup_cli" in flags:
+        return f"{key} not set — install the local CLI (README)"
+    where = f" — get it: {key_urls[key]}" if key in key_urls else ""
+    return f"{key} not set{where}"
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="easy-websearch doctor")
     p.add_argument("--timeout", type=int, default=8)
@@ -159,8 +183,8 @@ def main() -> None:
         optional_key = "optional_key" in flags
         backup = "backup" in flags
         if key and not env.get(key) and not optional_key:
-            where = f" — get it: {KEY_URLS[key]}" if key in KEY_URLS else ""
-            return {"engine": name, "status": "SKIP", "ms": 0, "note": f"{key} not set{where}"}
+            note = _missing_key_note(key, flags, KEY_URLS)
+            return {"engine": name, "status": "SKIP", "ms": 0, "note": note}
         t0 = time.time()
         try:
             results = fn(ctx)

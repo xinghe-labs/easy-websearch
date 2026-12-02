@@ -237,9 +237,45 @@ def bocha_freshness(window):
     return "oneYear"
 
 
+def baidu_gpc(window):
+    """Baidu: ``gpc=stf=<from>,<to>|stftype=1``, bounds in unix **seconds**.
+
+    Baidu takes an exact window rather than a bucket, so nothing is rounded.
+    Same dialect SearXNG's baidu engine emits (searx/engines/baidu.py:113).
+    """
+    if not window:
+        return ""
+    days = days_of(window)
+    if not days > 0:
+        return ""
+    to = int(_time.time())
+    frm = to - round(days * 86400)
+    return f"stf={frm},{to}|stftype=1"
+
+
+def so360_adv_time(window):
+    """360 Search: ``adv_t=d|w|m|y`` (buckets only)."""
+    if not window:
+        return ""
+    d = days_of(window)
+    if not d > 0:
+        return ""
+    return {"day": "d", "week": "w", "month": "m", "year": "y"}.get(approximate_time_range(d), "")
+
+
+def sogou_time_params(window):
+    """Sogou web: ``s_from=inttime_<bucket>`` together with ``tsn=1``."""
+    if not window:
+        return None
+    d = days_of(window)
+    if not d > 0:
+        return None
+    return {"s_from": f"inttime_{approximate_time_range(d)}", "tsn": "1"}
+
+
 # Engines that turn the ctx window into a provider parameter. Used for honest
 # notes about the ones that cannot.
 TIME_AWARE_ENGINES = frozenset({
-    "bocha", "brave", "ddg", "exa", "googlecse", "keenable", "searxng",
-    "serper", "serpapi", "tavily", "you",
+    "baidu", "bocha", "brave", "ddg", "exa", "googlecse", "keenable",
+    "searxng", "serper", "serpapi", "so360", "sogouweb", "tavily", "you",
 })

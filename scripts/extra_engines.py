@@ -361,6 +361,7 @@ def build_extra_engines(http_text, parse_json):
         # ── Self-hosted / account-scoped ───────────────────────────────
         "ninerouter": {
             "key": "NINEROUTER_BASE_URL",
+            "flags": frozenset({"setup_instance"}),
             "fn": lambda ctx: collect((lambda d: d.get("results") or d.get("data") or [])(request(
                 (env("NINEROUTER_BASE_URL") or "").rstrip("/") + "/search",
                 headers=({"authorization": f"Bearer {env('NINEROUTER_API_KEY')}"}
@@ -389,7 +390,10 @@ def build_extra_engines(http_text, parse_json):
                 raise RuntimeError(f"{key} not set — this engine needs an API key "
                                    "(see README for the signup link)")
             return inner(ctx)
-        return {"key": key, "fn": run}
+        # flags ride along so the tier logic (self-hosted vs keyed) still sees
+        # them after the guard wrap — dropping them silently re-labels the
+        # engine as "need a key" in --help and doctor.
+        return {"key": key, "fn": run, "flags": entry.get("flags", ())}
 
     return {name: _guarded(entry) for name, entry in engines.items()}
 
