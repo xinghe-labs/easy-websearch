@@ -153,28 +153,137 @@ const inline = (s) =>
   decodeEntities(s.replace(/<(script|style|noscript|svg)[^>]*>[\s\S]*?<\/\1>/gi, "")
     .replace(/<[^>]*>/g, "")).replace(/[ \t]+/g, " ").trim();
 
+// ------------------------------------------------- boilerplate removal ----
+// Chrome is removed *before* conversion, by block, with a depth counter. A
+// plain `<div class="footer">[\s\S]*?</div>` stops at the first nested close
+// and leaves the footer's own children behind; counting the same tag name
+// keeps the whole block. Nothing here is a DOM: it is one left-to-right scan.
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input",
+  "link", "meta", "param", "source", "track", "wbr"]);
+const BLOCK_TAGS = new Set(["div", "section", "aside", "nav", "footer", "header", "form",
+  "ul", "ol", "table", "figure", "p", "span", "h1", "h2", "h3", "h4", "h5", "h6"]);
+// Dropped by tag name alone: these never hold article text.
+const DROP_TAGS = new Set(["nav", "footer", "aside", "form"]);
+// Whole-token matches on class/id.
+const BOILERPLATE_EXACT = new Set([
+  "ad", "ads", "adslot", "ad-slot", "adverts", "advertisement", "advertisements",
+  "adsbygoogle", "sponsor", "sponsored", "promo", "promoted", "promotion",
+  "share", "shares", "sharing", "share-buttons", "share-bar", "social", "socials",
+  "related", "related-posts", "related-articles", "recommend", "recommended",
+  "read-next", "readmore", "newsletter", "subscribe", "signup", "sign-up", "subscription",
+  "sidebar", "widget", "widgets", "widget-area", "comment", "comments", "comment-list",
+  "comment-form", "comment-area", "disqus", "disqus_thread", "reply", "replies", "responses",
+  "breadcrumb", "breadcrumbs", "toc", "table-of-contents", "on-this-page",
+  "cookie", "cookies", "cookie-banner", "consent", "gdpr", "banner", "popup", "modal",
+  "overlay", "footer", "site-footer", "page-footer", "nav", "navigation", "navbar", "menu",
+  "topnav", "top-bar", "site-nav", "main-nav", "post-nav", "post-navigation",
+  "pagination", "pager", "paging", "prev-next", "next-prev", "tags", "tag-list",
+  "skip-link", "masthead", "icp", "beian",
+]);
+// First segment of a compound token (`related-articles` → `related`).
+const BOILERPLATE_HEADS = new Set([
+  "ad", "ads", "adslot", "advert", "advertisement", "adsbygoogle", "sponsor", "sponsored",
+  "promo", "promoted", "share", "shares", "sharing", "social", "related", "recommend",
+  "recommended", "read-next", "newsletter", "subscribe", "signup", "sidebar", "widget",
+  "comment", "comments", "disqus", "reply", "responses", "breadcrumb", "breadcrumbs", "toc",
+  "cookie", "cookies", "consent", "popup", "overlay", "masthead", "icp", "beian",
+  "nav", "menu", "footer", "banner", "pagination", "pager",
+]);
+// Last segment (`gallery-nav`, `inline-promo` → nav, promo).
+const BOILERPLATE_TAILS = new Set(["nav", "menu", "footer", "sidebar", "widget", "comments",
+  "share", "promo", "ad", "ads", "banner", "popup", "toc"]);
+
+function isBoilerplateAttr(tagText) {
+  const m = /(?:class|id)\s*=\s*["']([^"']*)["']/i.exec(tagText);
+  if (!m) return false;
+  for (const raw of m[1].toLowerCase().split(/\s+/)) {
+    if (!raw) continue;
+    if (BOILERPLATE_EXACT.has(raw)) return true;
+    const parts = raw.split(/[-_]/);
+    if (parts.length > 1 && (BOILERPLATE_HEADS.has(parts[0]) || BOILERPLATE_TAILS.has(parts[parts.length - 1]))) return true;
+  }
+  return false;
+}
+
+/** End offset (exclusive) of the block opened at `from`, or null if unclosed. */
+function blockEnd(html, from, name) {
+  const re = new RegExp(`<(/?)${name}\\b((?:"[^"]*"|'[^']*'|[^>"'])*)>`, "gi");
+  re.lastIndex = from;
+  let depth = 1, m;
+  while ((m = re.exec(html))) {
+    if (m[1]) {
+      if (--depth === 0) return re.lastIndex;
+    } else if (!/\/\s*$/.test(m[2]) && !VOID_TAGS.has(name)) depth++;
+  }
+  return null;
+}
+
+/**
+ * Remove chrome blocks. An article's own <header> (h1 + byline, no nav) is
+ * kept: dropping every <header> loses the byline on most CMS themes.
+ */
+function dropBoilerplate(html) {
+  const re = /<(\/?)([a-zA-Z][\w-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
+  let out = "", last = 0, m;
+  while ((m = re.exec(html))) {
+    const tagText = m[0];
+    if (m[1]) continue;
+    const name = m[2].toLowerCase();
+    if (!BLOCK_TAGS.has(name)) continue;
+    const byAttr = isBoilerplateAttr(tagText);
+    if (!byAttr && !DROP_TAGS.has(name)) continue;
+    const end = blockEnd(html, re.lastIndex, name);
+    // An unclosed block is more likely a truncated page than chrome: leaving it
+    // in costs a few words, eating it would cost the article.
+    if (end === null) continue;
+    if (name === "header" && !byAttr) {
+      const inner = html.slice(re.lastIndex, end);
+      if (/<h1\b/i.test(inner) && !/<nav\b/i.test(inner)) continue;
+    }
+    out += html.slice(last, m.index);
+    last = end;
+    re.lastIndex = end;
+  }
+  return out + html.slice(last);
+}
+
 export function htmlToMarkdown(html) {
   let h = html
+    // <head> holds no article text, but its <title>/<meta> text would land in
+    // the body as a stray line right above the real headline.
+    .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, "")
     .replace(/<script[\s\S]*?<\/script>/gi, "")
     .replace(/<style[\s\S]*?<\/style>/gi, "")
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, "")
-    .replace(/<(nav|header|footer|aside|form)[^>]*>[\s\S]*?<\/\1>/gi, "")
-    // Footer/boilerplate blocks identified by id/class (ICP 备案, copyright…)
-    .replace(/<div[^>]*(?:id|class)=["'][^"']*(?:footer|copyright|icp|beian)[^"']*["'][^>]*>[\s\S]*?<\/div>/gi, "")
     .replace(/<!--[\s\S]*?-->/g, "");
+  h = dropBoilerplate(h);
   const title = (h.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1];
   const desc = (h.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i) ||
                 h.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']description["']/i) || [])[1];
   h = h
     .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lv, t) => `\n\n${"#".repeat(+lv)} ${inline(t)}\n\n`)
     .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_, t) => `\n- ${inline(t)}`)
+    // Cells become `a | b | c` — space-joined numbers are unreadable
+    // ("npm 3,412,000 12.4%").
+    .replace(/<\/(td|th)>/gi, " | ")
     .replace(/<\/(p|div|section|article|tr|blockquote|pre)>/gi, "\n\n")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<hr\s*\/?>/gi, "\n\n---\n\n")
     .replace(/<[^>]*>/g, " ");
-  let text = decodeEntities(h).replace(/[ \t]+/g, " ").replace(/\n\s*\n\s*\n+/g, "\n\n").trim();
+  let text = decodeEntities(h)
+    .replace(/[ \t]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n\s*\n\s*\n+/g, "\n\n")
+    // Drop the separator we just added at the end of a row.
+    .replace(/[ \t]*(\|[ \t]*)+$/gm, "")
+    .trim();
+  // A CMS emits the same headline twice: <title> and the article's own <h1>.
+  const titleLine = title && title.trim() ? `# ${inline(title)}` : "";
+  if (titleLine && text.startsWith(`${titleLine}\n`)) {
+    text = text.slice(titleLine.length).replace(/^\s+/, "");
+  }
   const meta = [];
-  if (title && title.trim()) meta.push(`# ${inline(title)}`);
+  if (titleLine) meta.push(titleLine);
   if (desc) meta.push(`> ${inline(desc)}`);
   if (meta.length) text = meta.join("\n\n") + "\n\n" + text;
   return text;
@@ -200,6 +309,35 @@ const MODIFIED_META = [
   "last-modified", "lastmod",
 ];
 
+// JSON-LD is the shape CMSes emit when the og: tags are missing, and the only
+// one that carries a machine-readable date on most news sites. @graph and
+// nested objects are common, so walk the tree instead of reading top level.
+const JSONLD_KEYS = {
+  published: ["datePublished", "dateCreated", "uploadDate", "datePosted"],
+  modified: ["dateModified", "lastReviewed"],
+};
+
+function jsonLdDate(html, which) {
+  const keys = JSONLD_KEYS[which];
+  const re = /<script[^>]+type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    let data;
+    try { data = JSON.parse(m[1].trim()); } catch { continue; }
+    const queue = Array.isArray(data) ? data.slice() : [data];
+    let budget = 500;
+    while (queue.length && budget-- > 0) {
+      const node = queue.shift();
+      if (!node || typeof node !== "object") continue;
+      for (const k of keys) if (typeof node[k] === "string") return node[k];
+      for (const v of Object.values(node)) {
+        if (v && typeof v === "object") queue.push(...(Array.isArray(v) ? v : [v]));
+      }
+    }
+  }
+  return null;
+}
+
 export function extractPageDate(html) {
   const head = String(html || "").slice(0, 300000);
   if (!head) return { date: null, date_kind: null };
@@ -222,8 +360,11 @@ export function extractPageDate(html) {
   const modified = toDay(firstMeta(MODIFIED_META));
   if (modified) return { date: modified, date_kind: "modified" };
   const published = toDay(firstMeta(PUBLISHED_META)) ||
+    toDay(jsonLdDate(head, "published")) ||
     toDay((/(?:<time|relative-time|date-time)[^>]*\sdatetime\s*=\s*["']([^"']+)["']/i.exec(head) || [])[1]);
   if (published) return { date: published, date_kind: "published" };
+  const ldModified = toDay(jsonLdDate(head, "modified"));
+  if (ldModified) return { date: ldModified, date_kind: "modified" };
   return { date: null, date_kind: null };
 }
 

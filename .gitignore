@@ -14,3 +14,6 @@ __pycache__/
 .env
 .env.*
 *.tgz
+
+# Extraction corpus scratch output (node/python parity dumps)
+tests/corpus/.out/

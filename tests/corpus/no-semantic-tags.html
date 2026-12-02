@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head>
+<meta charset="utf-8">
+<title>How we cut build times in half</title>
+</head><body>
+<div id="page"><div class="wrapper">
+  <div class="topnav"><a href="/">Home</a><a href="/blog">Blog</a><a href="/contact">Contact</a></div>
+  <div class="content-column">
+    <div class="post-title"><h1>How we cut build times in half</h1></div>
+    <div class="post-body">
+      <p>Our CI took 22 minutes. Now it takes 11. Nothing about the code changed; only the order in which we ran things.</p>
+      <p>The first win was caching the package store. The second was splitting the test suite into four shards that run in parallel.</p>
+      <h2>The part that surprised us</h2>
+      <p>Incremental compilation was the smallest contributor. Most of the time was spent restoring a cache we then ignored.</p>
+      <p>Measure before you optimise, then measure again after; the second measurement is where the honesty lives.</p>
+    </div>
+  </div>
+  <div class="sidebar"><h3>More from the blog</h3><ul><li><a href="/a">Shipping on Fridays</a></li><li><a href="/b">Our incident review template</a></li></ul></div>
+  <div class="site-footer"><p>Engineering blog &copy; 2025</p></div>
+</div></div>
+</body></html>

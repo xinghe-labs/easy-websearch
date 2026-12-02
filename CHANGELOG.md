@@ -36,8 +36,37 @@ All notable changes are summarized here. Full notes per version live in
 - `scripts/time-range.mjs` / `scripts/time_range.py`: one window object in,
   eleven provider spellings out (mirrored, 25 unit assertions each).
 
+- **Extraction regression corpus.** `tests/corpus/` — ten fixtures shaped like
+  pages that actually ship (WordPress chrome, ad slots and sponsored blocks, a
+  docs TOC, an ICP footer, div-only markup, an eight-comment thread, lazy
+  figures, a short page) plus a manifest of what must survive and what must
+  not. `tests/corpus.mjs` and `tests/corpus_test.py` score recall and
+  precision, and with `--parity` compare both runtimes' output character by
+  character, so the extractor can no longer be "improved" in one language
+  only. Wired into `tests/parity.sh` as two suites.
+
 ### Fixed
 
+- **`<head>` text leaked into the body.** `<title>` and `<meta>` were only
+  read for the header block, never removed, so every page carried a stray
+  duplicate of its own headline above the real one.
+- **Nested boilerplate blocks were only partly removed.**
+  `<div class="footer">…<div>…</div></div>` matched up to the *first* closing
+  tag, leaving the footer's own children in the output. Block removal now
+  counts the same tag name before cutting (both runtimes).
+- **Boilerplate is matched by class/id token, not by substring.** `sidebar`,
+  `related-*`, `comments`, `newsletter`, `ad-slot`, `share-*`, `gallery-nav`,
+  `icp-beian` and friends are now removed on pages that never use `<aside>` or
+  `<footer>`. Measured on the corpus: precision 32% → 97%, recall 100%.
+- **An article's own `<header>` was dropped**, which lost the byline on most
+  CMS themes (`<header class="entry-header">` wraps the h1 and the date). It
+  is kept when it holds an `<h1>` and no `<nav>`.
+- **JSON-LD dates were never read.** `extractPageDate`'s docstring promised
+  `datePublished`/`dateModified` but no code parsed `application/ld+json`, so
+  news pages whose only date is JSON-LD came back undated. It now walks
+  `@graph` and nested objects (bounded at 500 nodes).
+- Table cells were space-joined (`npm 3,412,000 12.4%`); they now come out as
+  `npm | 3,412,000 | 12.4%`.
 - `searxng` sent `language=en` twice and never sent `zh-CN` for `--lang zh`
   (copy-paste `else if` that compared `en` against itself).
 - **`--since` reached three engines it claimed to, and missed three it could.**

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<title>Understanding Zero-Dependency HTTP Clients</title>
+<meta name="description" content="Why fewer dependencies survive longer in production.">
+<meta property="article:published_time" content="2024-11-05T09:30:00Z">
+<script>window.dataLayer=[];function ga(){}ga('send','pageview');</script>
+<style>.hidden{display:none}</style>
+</head><body class="post-template-default single single-post">
+<header class="site-header"><div class="wrap">
+  <a class="logo" href="/">DevNotes</a>
+  <nav class="main-nav"><ul><li><a href="/start">Start Here</a></li><li><a href="/archive">Archive</a></li></ul></nav>
+  <form role="search" action="/search"><input name="s" placeholder="Search for:"><button>Go</button></form>
+</div></header>
+<div class="site-content"><main class="content-area"><article class="post">
+  <header class="entry-header">
+    <h1 class="entry-title">Understanding Zero-Dependency HTTP Clients</h1>
+    <div class="entry-meta">By <span class="author">Dana Okafor</span> &middot; <time datetime="2024-11-05">November 5, 2024</time></div>
+  </header>
+  <div class="entry-content">
+    <p>A client that ships with nothing is a client you can read in one sitting. That is the whole argument, and it is stronger than it sounds.</p>
+    <p>Every dependency you add is a promise that its maintainers will still be awake in three years. Node's built-in <code>http</code> module makes no such promise because it needs none: it is already there.</p>
+    <h2>The cost of a lockfile</h2>
+    <p>Consider what happens when a transitive package is abandoned mid-major. You cannot patch it, you cannot pin it, and you cannot read it.</p>
+    <blockquote><p>Dependencies are not free. They are borrowed time.</p></blockquote>
+    <h2>What you give up</h2>
+    <ul><li>No supply-chain surprises</li><li>No version resolution</li><li>No audit tickets</li></ul>
+    <p>The trade is worth it for a tool that runs once per task and exits.</p>
+  </div>
+  <div class="sharedaddy share-buttons"><a href="#">Share on X</a><a href="#">Share on LinkedIn</a></div>
+</article>
+<div id="comments" class="comments-area">
+  <h3>3 thoughts on the article</h3>
+  <ol class="comment-list">
+    <li class="comment"><div class="comment-author">Marco</div><p>Great post, but what about TLS pinning?</p><div class="reply"><a href="#">Reply</a></div></li>
+    <li class="comment"><div class="comment-author">Priya</div><p>We removed 40 packages last quarter and nothing broke.</p><div class="reply"><a href="#">Reply</a></div></li>
+  </ol>
+  <h3 id="reply-title">Leave a Reply</h3>
+  <form><textarea placeholder="Comment"></textarea><button>Post Comment</button></form>
+</div>
+</main>
+<aside class="sidebar widget-area">
+  <section class="widget"><h3>Recent Posts</h3><ul><li><a href="/a">Parsing HTML with regex</a></li></ul></section>
+</aside>
+</div>
+<footer class="site-footer"><p>&copy; 2025 DevNotes. All rights reserved.</p></footer>
+</body></html>
