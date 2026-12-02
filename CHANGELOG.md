@@ -6,17 +6,20 @@ All notable changes are summarized here. Full notes per version live in
 
 ## Version numbering
 
-This project is numbered `0.x`. Releases published before the renumbering
-keep their original names in git tags (`v1.1`–`v1.9.0`) and on npm; the
-sections below were renumbered one-to-one, so an old tag still maps cleanly:
+This project is numbered `0.x`. Every published release was renumbered
+one-to-one, tags included, so the sections below and the tags on the
+releases page agree:
 
 `1.0.0→0.1.0` · `1.1.0→0.1.1` · `1.2.0→0.1.2` · `1.3.0→0.1.3` · `1.4.0→0.1.4` ·
 `1.5.0→0.1.5` · `1.5.1→0.1.6` · `1.6.0→0.1.7` · `1.6.1→0.2.0` · `1.7.0→0.2.1` ·
 `1.9.0→0.2.2` · `1.10.0→0.2.3`.
 
-## [Unreleased]
+Four tags — `1.7.1`, `1.8.0`, `1.8.1`, `1.8.2` — shipped without a section here
+and were folded away in the renumbering; they sit between `0.2.1` and `0.2.2`
+in history. npm keeps the versions it was published under
+(`easy-websearch@1.5.1`): a published version cannot be renamed.
 
-### Added
+## [0.2.3] — 2026-12-02
 
 - **The MCP server exposes what the CLI can do.** `web_search` gained `site`,
   `exclude_site`, `since`, `fast`; `deep_research` gained `since`,
@@ -55,7 +58,6 @@ sections below were renumbered one-to-one, so an old tag still maps cleanly:
   character, so the extractor can no longer be "improved" in one language
   only. Wired into `tests/parity.sh` as two suites.
 
-### Fixed
 
 - **`<head>` text leaked into the body.** `<title>` and `<meta>` were only
   read for the header block, never removed, so every page carried a stray
@@ -94,9 +96,6 @@ sections below were renumbered one-to-one, so an old tag still maps cleanly:
   point the endpoint. `build_extra_engines` also stopped dropping the `flags`
   field when wrapping engines in the key guard, which is what made the tier
   unreachable for `ninerouter`.
-
-
-## [0.2.3] — 2026-11-12
 
 Port of the hardening set proven in `dsh-free-search`, both runtimes (parity):
 
@@ -186,7 +185,6 @@ Port of the hardening set proven in `dsh-free-search`, both runtimes (parity):
   SKILL.md promised but nothing computed — is now real, and a pack whose pages
   state no date says so (`no fetched page carries a publish date — freshness
   unverified`) instead of looking merely thin.
-
 
 ## [0.2.2] — 2026-11-09
 
