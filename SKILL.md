@@ -171,7 +171,8 @@ Options:
 | Flag | Meaning |
 |---|---|
 | `-n 10` | max results (default 10) |
-| `--days 7` | time window (DDG: d/w/m granularity; Exa: exact date) |
+| `--days 7` | time window in days |
+| `--since 7d` | time window, richer: `day`/`week`/`month`/`year`, `12h`/`3d`/`2mo`/`1y`, or `2026-01-01`. Honoured by bocha, brave, ddg, exa, googlecse, keenable, searxng, serper, serpapi, tavily, you — the rest still run and report `time window not applied by this engine` |
 | `--site example.com` | restrict to domain (repeatable) |
 | `--exclude-site foo.com` | exclude domain (repeatable) |
 | `--lang zh` | language/region boost: `zh` or `en` |
@@ -249,7 +250,11 @@ Do not dump stdout or JSON at the user. Answer in this shape:
   `engines[]` array and is for *your* diagnosis, not for the user's answer.
   Surface it only when the user asks, or when the failures are why you cannot
   answer at all (then say it in the answer body, not as a trailing note).
-- "Latest / today" questions → pass `--days` and state the window.
+- "Latest / today" questions → pass `--since 7d` (or `--days 7`) and state the
+  window. A date inside `--since 2026-01-01` is honoured exactly by brave, exa,
+  keenable and you; bucket-only engines round it to day/week/month/year, and
+  engines with no time parameter say so in `note` instead of silently ignoring
+  it.
 - Very long content → write a file and give the path; don't pour 20k
   characters into the chat.
 

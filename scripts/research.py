@@ -26,6 +26,7 @@ import cache as page_cache
 import fuse
 import page
 import safe_text
+import time_range as tr
 from cooldown import classify_failure
 from search import available_engines, engine_benched, set_force_direct
 
@@ -35,6 +36,8 @@ p.add_argument("question", nargs="+")
 p.add_argument("--queries", default="", help="explicit sub-queries (comma-separated)")
 p.add_argument("--depth", type=int, default=2, help="pages to fetch per sub-query")
 p.add_argument("--lang", default="", help="language boost")
+p.add_argument("--since", default="",
+               help="time window for the searches: day|week|month|year, 12h|3d|2mo|1y, or 2026-01-01")
 p.add_argument("--max-searches", type=int, default=8)
 p.add_argument("--max-fetches", type=int, default=12)
 p.add_argument("--timeout", type=int, default=8)
@@ -43,6 +46,10 @@ p.add_argument("--no-cache", action="store_true", help="ignore the page cache")
 p.add_argument("--json", action="store_true")
 p.add_argument("--direct", action="store_true", help="bypass proxy for all requests")
 args = p.parse_args()
+# One window object for every sub-search: research is where "latest" matters
+# most, and the quality gate can only vouch for freshness if the searches were
+# actually filtered.
+time_window = tr.parse_time_range(args.since)
 
 question = " ".join(args.question).strip().strip("\"'")
 if not question:
@@ -94,7 +101,8 @@ def run_search(sub_query):
         return None
     budget["searches"] += 1
     engine_ctx = {
-        "query": sub_query, "n": 5, "days": 0, "lang": args.lang,
+        "query": sub_query, "n": 5, "days": tr.days_of(time_window),
+        "time": time_window, "lang": args.lang,
         "timeout": args.timeout, "engines": "", "json": True,
         "site": [], "exclude_site": [], "env": {},
     }
@@ -231,6 +239,10 @@ evidence_pack = {
     "cache_enabled": page_cache.cache_enabled(),
     "coverage": {},
 }
+# Only present when a window was asked for, so the shape stays stable for
+# callers that never use --since.
+if time_window:
+    evidence_pack["time_window"] = time_window
 
 if args.json:
     print(json.dumps(evidence_pack, ensure_ascii=False, indent=2))

@@ -14,6 +14,7 @@ import os
 import re
 import urllib.parse
 
+import time_range as tr
 from safe_text import truncate_text
 
 MIN_TIMEOUT = 12
@@ -92,6 +93,18 @@ def build_extra_engines(http_text, parse_json):
     def env(name):
         return os.environ.get(name) or ""
 
+    # Time windows arrive as one normalised object; each provider wants its own
+    # spelling, so these build only the keys that provider understands.
+    def _tbs(ctx):
+        """Google's own tbs syntax, forwarded verbatim by SerpApi."""
+        tbs = tr.serp_google_tbs(ctx.get("time"))
+        return {"tbs": tbs} if tbs else {}
+
+    def _after(ctx):
+        """You.com takes an absolute lower bound rather than a bucket."""
+        after = tr.start_date_of(ctx.get("time"))
+        return {"after_date": after} if after else {}
+
     def bearer(name):
         return {"authorization": f"Bearer {env(name)}"}
 
@@ -127,7 +140,7 @@ def build_extra_engines(http_text, parse_json):
             "fn": lambda ctx: collect(organic_of(request(
                 "https://serpapi.com/search.json?" + urllib.parse.urlencode({
                     "engine": "google", "q": ctx["query"], "num": min(ctx["n"], 10),
-                    "api_key": env("SERPAPI_API_KEY")}), method="GET")), ctx),
+                    "api_key": env("SERPAPI_API_KEY"), **_tbs(ctx)}), method="GET")), ctx),
         },
         "serpbase": {
             "key": "SERPBASE_API_KEY",
@@ -184,7 +197,8 @@ def build_extra_engines(http_text, parse_json):
             "fn": lambda ctx: collect(_walk(request(
                 "https://ydc-index.io/v1/search",
                 headers={"x-api-key": env("YOU_API_KEY")},
-                body={"query": ctx["query"], "count": min(ctx["n"], 10)}), [], ctx["n"]), ctx,
+                body={"query": ctx["query"], "count": min(ctx["n"], 10), **_after(ctx)}),
+                [], ctx["n"]), ctx,
                 mapper=lambda x: x),
         },
         "jina": {

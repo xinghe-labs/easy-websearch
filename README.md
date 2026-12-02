@@ -358,8 +358,10 @@ later or use a keyed engine.
 
 - Baseline HTML scraping (DDG/Bing) can break when engines change markup —
   CI re-probes engines weekly and opens an issue when one dies.
-- `--days` is approximate on DDG (day/week/month granularity) and not
-  supported by Bing HTML.
+- `--days` / `--since` is approximate on DDG (day/week/month granularity) and
+  not supported by Bing HTML, bingnews, or the vertical engines (arxiv, github,
+  hn, pubmed…). Those still run and say `time window not applied by this
+  engine` rather than pretending the filter applied.
 - Baidu/Sogou anti-bot pages are fingerprint-sensitive: the node runtime
   passes consistently; the python runtime may intermittently hit
   verification pages — those engines fail soft and other engines cover.

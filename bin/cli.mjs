@@ -45,7 +45,7 @@ Usage:
   easy-websearch research "q" [options]     multi-round evidence collector
   easy-websearch mcp-serve                  start MCP server (JSON-RPC 2.0 stdio)
 
-Common search options:  --lang zh|en   -n 10   --days 7   --site d
+Common search options:  --lang zh|en   -n 10   --days 7   --since 7d   --site d
                         --engine ddg,bing   --json   --timeout 8
 Run 'easy-websearch search --help' for the full option list of each command.
 Docs: https://github.com/xinghe-labs/easy-websearch`);

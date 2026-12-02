@@ -21,6 +21,7 @@
 const MIN_TIMEOUT = 12000;
 
 import { truncateText } from "./safe-text.mjs";
+import { serpGoogleTbs, startDateOf } from "./time-range.mjs";
 
 export function buildExtraEngines({ fetchText, parseJson }) {
   const request = async (url, { method = "POST", headers = {}, body, timeout = MIN_TIMEOUT } = {}) => {
@@ -84,6 +85,9 @@ export function buildExtraEngines({ fetchText, parseJson }) {
           engine: "google", q: ctx.query, num: String(Math.min(ctx.n, 10)),
           api_key: process.env.SERPAPI_API_KEY,
         });
+        // Google's own tbs syntax, forwarded verbatim by SerpApi.
+        const tbs = serpGoogleTbs(ctx.time);
+        if (tbs) p.set("tbs", tbs);
         const data = await request(`https://serpapi.com/search.json?${p}`, { method: "GET" });
         return collect(organicOf(data), ctx);
       },
@@ -162,9 +166,13 @@ export function buildExtraEngines({ fetchText, parseJson }) {
     you: {
       key: "YOU_API_KEY",
       fn: async (ctx) => {
+        const body = { query: ctx.query, count: Math.min(ctx.n, 10) };
+        // You.com takes an absolute lower bound rather than a bucket.
+        const after = startDateOf(ctx.time);
+        if (after) body.after_date = after;
         const data = await request("https://ydc-index.io/v1/search", {
           headers: { "x-api-key": process.env.YOU_API_KEY },
-          body: { query: ctx.query, count: Math.min(ctx.n, 10) },
+          body,
         });
         return collect(walk(data, [], ctx.n), ctx, (x) => x);
       },

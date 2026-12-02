@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """easy-websearch — multi-engine web search with RRF fusion and graceful degradation.
 
-Zero dependencies (stdlib only). Python >= 3.11 (datetime.UTC). Honors
-HTTP(S)_PROXY env vars automatically via urllib.
+Zero dependencies (stdlib only). Python >= 3.11 (page.py uses datetime.UTC).
+Honors HTTP(S)_PROXY env vars automatically via urllib.
 
 Usage:
-  python3 search.py "query" [-n 10] [--days 7] [--site example.com]
-       [--exclude-site foo.com] [--lang zh] [--engine ddg,bing]
-       [--timeout 8] [--json]
+  python3 search.py "query" [-n 10] [--days 7] [--since 7d|2026-01-01]
+       [--site example.com] [--exclude-site foo.com] [--lang zh]
+       [--engine ddg,bing] [--timeout 8] [--json]
 
 Engines (baseline, no key): ddg, bing
 Engines (enabled when env key present): brave (BRAVE_API_KEY),
@@ -23,7 +23,6 @@ import argparse
 import base64
 import concurrent.futures
 import contextlib
-import datetime
 import html
 import ipaddress
 import json
@@ -44,6 +43,7 @@ import cooldown as cd
 import fuse as fusion
 import safe_text
 import serp_fallback
+import time_range as tr
 from extra_engines import build_extra_engines
 from identifiers import identify_query
 
@@ -320,8 +320,9 @@ def _ddg_params(ctx):
         params["kl"] = "cn-zh"
     elif ctx["lang"] == "en":
         params["kl"] = "us-en"
-    if ctx["days"] > 0:
-        params["df"] = "d" if ctx["days"] <= 1 else ("w" if ctx["days"] <= 7 else "m")
+    df = tr.ddg_df(ctx.get("time"))
+    if df:
+        params["df"] = df
     return params
 
 
@@ -633,6 +634,11 @@ def engine_brave(ctx):
     params = {"q": ctx["query"], "count": str(min(ctx["n"], 20))}
     if ctx["lang"] == "zh":
         params.update({"country": "cn", "search_lang": "zh-hans"})
+    # Brave is the only provider that takes an absolute span, so a --since date
+    # is honoured exactly here instead of being rounded to a bucket.
+    freshness = tr.brave_freshness(ctx.get("time"))
+    if freshness:
+        params["freshness"] = freshness
     status, body = http_text(
         "https://api.search.brave.com/res/v1/web/search?" + urllib.parse.urlencode(params),
         headers={"accept": "application/json", "x-subscription-token": ctx["env"]["BRAVE_API_KEY"]},
@@ -644,8 +650,12 @@ def engine_brave(ctx):
 
 
 def engine_tavily(ctx):
-    payload = json.dumps({"api_key": ctx["env"]["TAVILY_API_KEY"], "query": ctx["query"],
-                          "max_results": min(ctx["n"], 20)}).encode()
+    payload = {"api_key": ctx["env"]["TAVILY_API_KEY"], "query": ctx["query"],
+               "max_results": min(ctx["n"], 20)}
+    # Tavily only understands the four fixed buckets.
+    if tr.days_of(ctx.get("time")) > 0:
+        payload["time_range"] = tr.approximate_time_range(tr.days_of(ctx.get("time")))
+    payload = json.dumps(payload).encode()
     status, body = http_text("https://api.tavily.com/search", method="POST", data=payload,
                              headers={"content-type": "application/json"}, timeout=ctx["timeout"])
     if status != 200:
@@ -658,6 +668,9 @@ def engine_serper(ctx):
     payload = {"q": ctx["query"], "num": min(ctx["n"], 20)}
     if ctx["lang"] == "zh":
         payload.update({"gl": "cn", "hl": "zh-cn"})
+    tbs = tr.serp_google_tbs(ctx.get("time"))
+    if tbs:
+        payload["tbs"] = tbs
     status, body = http_text("https://google.serper.dev/search", method="POST",
                              data=json.dumps(payload).encode(),
                              headers={"content-type": "application/json", "x-api-key": ctx["env"]["SERPER_API_KEY"]},
@@ -879,9 +892,9 @@ def engine_examcp(ctx):
 
 def engine_exa(ctx):
     payload = {"query": ctx["query"], "numResults": min(ctx["n"], 20)}
-    if ctx["days"] > 0:
-        payload["startPublishedDate"] = (datetime.datetime.now(datetime.UTC)
-                                         - datetime.timedelta(days=ctx["days"])).strftime("%Y-%m-%d")
+    start_date = tr.start_date_of(ctx.get("time"))
+    if start_date:
+        payload["startPublishedDate"] = start_date
     status, body = http_text("https://api.exa.ai/search", method="POST",
                              data=json.dumps(payload).encode(),
                              headers={"content-type": "application/json", "x-api-key": ctx["env"]["EXA_API_KEY"]},
@@ -917,6 +930,9 @@ def engine_keenable(ctx):
     path = "/v1/search" if keyed else "/v1/search/public"
     payload = {"query": ctx["query"], "max_results": min(max(ctx["n"], 1), 50),
                "snippet_max_length": 400}
+    published_after = tr.keenable_published_after(ctx.get("time"))
+    if published_after:
+        payload["published_after"] = published_after
     headers = {"content-type": "application/json"}
     if keyed:
         headers["x-api-key"] = ctx["env"]["KEENABLE_API_KEY"]
@@ -961,11 +977,8 @@ def engine_firecrawl(ctx):
 
 def engine_bocha(ctx):
     # freshness: noLimit | oneDay | oneWeek | oneMonth | oneYear
-    d = ctx["days"]
-    freshness = ("noLimit" if d <= 0 else "oneDay" if d <= 1 else
-                 "oneWeek" if d <= 7 else "oneMonth" if d <= 31 else "oneYear")
-    payload = {"query": ctx["query"], "freshness": freshness, "summary": False,
-               "count": min(max(ctx["n"], 1), 50)}
+    payload = {"query": ctx["query"], "freshness": tr.bocha_freshness(ctx.get("time")),
+               "summary": False, "count": min(max(ctx["n"], 1), 50)}
     status, body = http_text("https://api.bochaai.com/v1/web-search", method="POST",
                              data=json.dumps(payload).encode(),
                              headers={"content-type": "application/json",
@@ -1515,6 +1528,9 @@ def engine_google_cse(ctx):
         params["hl"] = "zh-CN"
     elif ctx["lang"] == "en":
         params["hl"] = "en"
+    date_restrict = tr.google_date_restrict(ctx.get("time"))
+    if date_restrict:
+        params["dateRestrict"] = date_restrict
     status, body = http_text("https://www.googleapis.com/customsearch/v1?" + urllib.parse.urlencode(params),
                              timeout=ctx["timeout"], headers={"accept": "application/json"})
     if status != 200:
@@ -1631,6 +1647,9 @@ def engine_searxng(ctx):
         params["language"] = "zh-CN"
     elif ctx["lang"] == "en":
         params["language"] = "en"
+    time_range = tr.searxng_time_range(ctx.get("time"))
+    if time_range:
+        params["time_range"] = time_range
     extra = {"accept": "application/json"}
     if authorization:
         extra["authorization"] = authorization
@@ -2056,6 +2075,7 @@ def main():
     p.add_argument("query", nargs="+")
     p.add_argument("-n", "--num", type=int, default=10)
     p.add_argument("--days", type=int, default=0)
+    p.add_argument("--since", default="")
     p.add_argument("--site", action="append", default=[])
     p.add_argument("--exclude-site", dest="exclude_site", action="append", default=[])
     p.add_argument("--lang", default="")
@@ -2115,6 +2135,7 @@ def main():
            if os.environ.get(k)}
 
     ctx = {"query": build_query(args), "n": args.num, "days": args.days,
+           "time": tr.parse_time_range(args.since) or ({"days": args.days} if args.days > 0 else None),
            "lang": args.lang.lower(), "timeout": args.timeout, "env": env}
     if args.engine:
         resolved, unknown = [], []
@@ -2291,12 +2312,13 @@ def main():
         if s["ok"] and s["count"] == 0:
             s["note"] = "reachable, no hits for this query"
 
-    # --days is not supported by every engine — say so instead of silently
-    # ignoring it.
-    if ctx["days"] > 0:
+    # A time window is only honoured by engines that have a provider parameter
+    # for it (see time_range.TIME_AWARE_ENGINES). Say so per engine instead of
+    # letting a filtered search look unfiltered.
+    if ctx.get("time"):
         for s in statuses:
-            if s["name"] == "bing" and s["ok"]:
-                s["note"] = "days ignored by bing"
+            if s["ok"] and s["name"] not in tr.TIME_AWARE_ENGINES:
+                s["note"] = "time window not applied by this engine"
 
     all_engines = cooldown_skipped + statuses
     ranked = fuse(ok_results)

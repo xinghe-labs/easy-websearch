@@ -4,6 +4,31 @@ All notable changes are summarized here. Full notes per version live in
 [`.github/releases/`](.github/releases/) and on the
 [Releases page](https://github.com/xinghe-labs/easy-websearch/releases).
 
+## [Unreleased]
+
+### Added
+
+- **`--since` time windows across the catalogue.** `--days N` only ever reached
+  three engines (ddg, exa, bocha); every other provider silently searched
+  unfiltered, so "news from this week" quietly returned 2021 results. `--since`
+  takes what people and agents actually type — `day`/`week`/`month`/`year`,
+  `12h`/`3d`/`2mo`/`1y`, or an absolute `2026-01-01` — and each engine now gets
+  its own dialect: Brave `freshness` (including an exact
+  `YYYY-MM-DDtoYYYY-MM-DD` span), Serper/SerpApi `tbs`, Google CSE
+  `dateRestrict`, SearXNG `time_range`, Keenable `published_after`, Tavily
+  `time_range`, Exa `startPublishedDate`, Bocha `freshness`, DDG `df`, You.com
+  `after_date`. Absolute dates stay exact on brave/exa/keenable/you; the rest
+  round to their nearest bucket. Engines with no time parameter now report
+  `time window not applied by this engine` instead of silently ignoring the
+  flag — the old note only ever admitted it for bing.
+- `scripts/time-range.mjs` / `scripts/time_range.py`: one window object in,
+  eleven provider spellings out (mirrored, 25 unit assertions each).
+
+### Fixed
+
+- `searxng` sent `language=en` twice and never sent `zh-CN` for `--lang zh`
+  (copy-paste `else if` that compared `en` against itself).
+
 ## [1.10.0] — 2026-11-12
 
 Port of the hardening set proven in `dsh-free-search`, both runtimes (parity):

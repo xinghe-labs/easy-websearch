@@ -300,12 +300,12 @@ check "engine alias duckduckgo -> ddg" $?
 node scripts/search.mjs "test" --engine ddgx 2>&1 | grep -q 'did you mean "ddg"'
 check "unknown engine suggests closest name" $?
 
-# --- P2-6: days-ignored note (bing must be OK, or soft-fail for a legit reason) ---
+# --- P2-6: time-window note (an engine without a time parameter must say so) ---
 node scripts/search.mjs "AI news" --days 7 -n 1 --json 2>/dev/null | json "
 const b = d.engines.find(e => e.name === 'bing');
 if (!b) process.exit(1);
-if (b.ok && b.note !== 'days ignored by bing') process.exit(1);
-if (!b.ok && !/junk|HTTP|skipped|timeout|no results/i.test(b.error)) process.exit(1);"; check "days-ignored note in json" $?
+if (b.ok && b.note !== 'time window not applied by this engine') process.exit(1);
+if (!b.ok && !/junk|HTTP|skipped|timeout|no results/i.test(b.error)) process.exit(1);"; check "time-window note in json" $?
 
 # --- P0-2: junk detector unit test (synthetic) ---
 node --input-type=module -e "
