@@ -107,6 +107,21 @@ eq("bypass: 私网 IP 直连", shouldBypassProxyUrl("http://192.168.1.10:8080/se
 eq("bypass: 裸主机名直连", shouldBypassProxyUrl("http://searxng:8080/"), true);
 eq("bypass: ::1 直连", shouldBypassProxyUrl("http://[::1]:8080/"), true);
 eq("bypass: 公网站点走代理", shouldBypassProxyUrl("https://example.com/"), false);
+// 页面日期：新鲜度声称的唯一证据源。
+{
+  const pg = await import("../scripts/page.mjs");
+  eq("date: article:published_time",
+    pg.extractPageDate('<meta property="article:published_time" content="2026-02-28T10:00:00Z">').date,
+    "2026-02-28");
+  eq("date: modified 优先于 published",
+    pg.extractPageDate('<meta property="article:published_time" content="2020-01-01">' +
+      '<meta property="article:modified_time" content="2026-03-01">').date_kind, "modified");
+  eq("date: 中文年月日", pg.extractPageDate('<meta name="date" content="2026年3月1日">').date, "2026-03-01");
+  eq("date: epoch 秒", pg.extractPageDate('<meta name="pubdate" content="1772000000">').date, "2026-02-25");
+  eq("date: <time datetime>", pg.extractPageDate('<time datetime="2026-01-15">').date, "2026-01-15");
+  eq("date: 无日期返回 null", pg.extractPageDate("<html><body>hi</body></html>").date, null);
+  eq("date: epoch 0 当无效", pg.extractPageDate('<meta name="date" content="0">').date, null);
+}
 eq("classify: 403 有 key 算 auth", classifyFailure("HTTP 403", 403), "auth");
 eq("classify: 403 无 key 降为 blocked", classifyFailure("HTTP 403", 403, { keyless: true }), "blocked");
 // arXiv 的导出 API 对机房 IP 整体 403，真实请求验不了，所以把参数构造单独抽出来断言。

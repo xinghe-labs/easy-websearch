@@ -45,7 +45,8 @@ def main() -> None:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     elif out.get("ok"):
         print(out["content"])
-        print(f"\n--- [via {out['via']}, {out['chars']} chars] ---", file=sys.stderr)
+        stamp = f", {out['date_kind']} {out['date']}" if out.get("date") else ""
+        print(f"\n--- [via {out['via']}, {out['chars']} chars{stamp}] ---", file=sys.stderr)
     else:
         print(f"FAILED: {out.get('error')}", file=sys.stderr)
         sys.exit(1)

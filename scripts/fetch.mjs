@@ -44,7 +44,7 @@ if (flags.json) {
   console.log(JSON.stringify(out, null, 2));
 } else if (out.ok) {
   console.log(out.content);
-  console.error(`\n--- [via ${out.via}, ${out.chars} chars] ---`);
+  console.error(`\n--- [via ${out.via}, ${out.chars} chars${out.date ? `, ${out.date_kind} ${out.date}` : ""}] ---`);
 } else {
   console.error(`FAILED: ${out.error}`);
   process.exit(1);

@@ -356,6 +356,7 @@ export function assessEvidenceQuality({ evidence = [], crossHits = [], fetchStat
   const urls = new Set();
   const domains = new Set();
   let fetched = 0;
+  let dated = 0;
   let hits = 0;
   for (const group of evidence) {
     for (const r of group.results || []) {
@@ -365,6 +366,7 @@ export function assessEvidenceQuality({ evidence = [], crossHits = [], fetchStat
       const d = domainOf(r.url);
       if (d) domains.add(d);
       if (r.fetched) fetched++;
+      if (r.date) dated++;
     }
   }
   const sources = urls.size;
@@ -386,6 +388,13 @@ export function assessEvidenceQuality({ evidence = [], crossHits = [], fetchStat
   if (fetchFailures) notes.push(`${fetchFailures} page fetches failed`);
   if (crossHits.length) notes.push(`${crossHits.length} URLs confirmed by 2+ engines`);
   else notes.push("no cross-engine agreement on any URL");
+  // Freshness is a separate axis from coverage: a pack can be strong on sources
+  // and still say nothing about how old they are.
+  if (fetched > 0 && dated === 0) {
+    notes.push("no fetched page carries a publish date — freshness unverified");
+  } else if (dated > 0) {
+    notes.push(`${dated} of ${fetched || dated} fetched pages carry a date`);
+  }
 
   const score = Math.min(1, (Math.min(sources, 8) / 8) * 0.4 +
     (Math.min(domainCount, 4) / 4) * 0.3 + (Math.min(fetched, 4) / 4) * 0.3);
@@ -396,6 +405,7 @@ export function assessEvidenceQuality({ evidence = [], crossHits = [], fetchStat
     domains: domainCount,
     hits,
     fetched,
+    dated,
     fetch_failures: fetchFailures,
     notes,
   };

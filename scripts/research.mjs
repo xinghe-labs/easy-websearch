@@ -165,6 +165,11 @@ async function fetchPage(url) {
     // first N chars of a page whose answer is in the middle.
     const excerpt = smartTruncate(got.content, flags.excerptChars, { query: question });
     const value = { url, ok: true, chars: got.chars, via: got.via, excerpt };
+    // The page's own date is the only freshness evidence in the pack.
+    if (got.date) {
+      value.date = got.date;
+      value.date_kind = got.date_kind;
+    }
     cacheSet(`page:${url}`, value);
     return value;
   } catch (e) {
@@ -206,6 +211,11 @@ for (const sr of searchResults.filter(Boolean)) {
       r.content_excerpt = fenceUntrusted(f.excerpt, { source: r.url });
       if (f.via) r.fetch_via = f.via;
       if (f.cached) r.from_cache = true;
+      // The page's own date — the only freshness evidence in the pack.
+      if (f.date) {
+        r.date = f.date;
+        r.date_kind = f.date_kind;
+      }
       budget.tokens += estimateTokens(r.content_excerpt);
     }
     // A failed page fetch must be visible: the agent is told to read
