@@ -58,7 +58,19 @@ function setForceDirect(v = true) { FORCE_DIRECT = v; }
 const shouldBypassProxyUrl = (url) => {
   try { return shouldBypassProxy(new URL(url).hostname); } catch { return false; }
 };
-function fetchText(url, { method = "GET", headers = {}, body, timeout = DEFAULT_TIMEOUT } = {}, depth = 0) {
+// Fixture seam. Engine snapshots (tests/engines.test.mjs) replay a recorded
+// response through the real engine instead of reimplementing its parsing,
+// which is the only way a snapshot can prove the engine still understands
+// the shape. Null in production, so the hot path is one null check.
+let FETCH_STUB = null;
+function setFetchStub(fn){ 
+  FETCH_STUB = fn;
+}
+function fetchText(url, opts = {}, depth = 0){ 
+  if (FETCH_STUB) return FETCH_STUB(url, opts, fetchTextReal);
+  return fetchTextReal(url, opts, depth);
+}
+function fetchTextReal(url, { method = "GET", headers = {}, body, timeout = DEFAULT_TIMEOUT } = {}, depth = 0) {
   let u;
   try { u = new URL(url); } catch { return Promise.reject(new Error(`invalid URL: ${url}`)); }
   const isHttps = u.protocol === "https:";
@@ -234,6 +246,6 @@ const stripTags = (s) => decodeEntities(s.replace(/<[^>]*>/g, "")).replace(/\s+/
 export {
   UA, DESCRIPTIVE_UA, DEFAULT_TIMEOUT, storeCookies, cookieHeader, proxyConnect,
   setForceDirect, shouldBypassProxyUrl, httpStatusError, httpBodyError,
-  parseRetryAfter, isRetryable, fetchText, retryFetch, parseJson,
+  parseRetryAfter, isRetryable, fetchText, fetchTextReal, retryFetch, parseJson, setFetchStub,
   decodeEntities, stripTags,
 };

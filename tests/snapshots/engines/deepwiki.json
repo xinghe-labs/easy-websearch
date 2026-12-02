@@ -1,0 +1,6 @@
+{
+ "engine": "deepwiki",
+ "query": "typescript satisfies operator",
+ "exchanges": [],
+ "expected_error": "no owner/repo in query"
+}

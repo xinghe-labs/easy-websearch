@@ -40,6 +40,34 @@ in history. npm keeps the versions it was published under
   OpenAI-compatible one: `/v1/tools/search` (native `after:` time syntax,
   `rerank_score`/`authority` ranking) and `/anthropic/v1/messages`.
 
+### Changed
+
+- **`SKILL.md` is 344 lines instead of 594.** The parts an agent needs on every
+  turn (how to run it, what the flags mean, how to present results, the
+  `quality` gate, anti-patterns) stayed; the parts it needs occasionally moved
+  to `references/` — `providers.md` (74-provider catalogue, multi-key rotation,
+  aliases, proxy rules), `interpreting.md` (cooldown lengths, dedupe and
+  off-topic filtering, doctor table reading), `evidence-pack.md` (the full
+  `research --json` schema), `install.md` (skill/MCP/CLI wiring). The file is
+  injected into context on every activation, so its length was a per-call cost
+  paid for detail most calls never touch.
+- **`search.mjs` is a pipeline plus eight modules instead of one 2,376-line
+  file.** `parse.mjs` → `route.mjs` → `run.mjs` → `render.mjs` is now visible in
+  the file layout, with `engines/registry.mjs` as the one place that knows which
+  engine is which. `main()` went from 267 lines to a 20-line call chain. No
+  behaviour change: the 175 unit assertions, the extraction corpus and the
+  engine snapshots all pass unchanged.
+
+### Testing
+
+- **Engine snapshots replay 22 recorded real responses through the real
+  engines**, in both runtimes. The parser tests cover eight hand-trimmed
+  documents; these cover whole requests — URL shape, headers, charset, status
+  handling and parsing — for the keyless engines that need no account. Three
+  are negative snapshots (`ddg 202`, `so360 302`, `sogouwechat 403`): a captcha
+  must fail loudly, not return zero hits, because "blocked" and "no results"
+  are different answers. Re-capture with `node tests/capture.mjs`.
+
 ## [0.2.3] — 2026-12-02
 
 - **The MCP server exposes what the CLI can do.** `web_search` gained `site`,

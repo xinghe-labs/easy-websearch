@@ -1,0 +1,5 @@
+# Recorded provider responses are verbatim: they contain the provider's own
+# typos ("prodution", "stauts"), which is exactly what the parser must cope
+# with. Correcting them would make the fixture stop representing reality.
+[files]
+extend-exclude = ["tests/snapshots/**"]
