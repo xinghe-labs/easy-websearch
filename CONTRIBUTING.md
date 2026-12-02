@@ -47,7 +47,7 @@ references/           engine schemas & research workflow notes
    (`optional_key`/`backup` flags) — or auto tier (`auto` flag, routed by
    query intent in `routeAuto`/`route_auto`; keep both pattern sets in sync).
 4. Add the key to the env-collection list in `search.py` `main()` — this is
-   easy to miss and has bitten us before (see v1.2 notes).
+   easy to miss and has bitten us before (see the `v1.2 → v0.1.2` release notes).
 5. Extend the tests: pure-function assertions (`tests/unit.mjs` +
    `tests/unit_test.py`, kept in lockstep) for new routing patterns; HTML/RSS
    parsers need a trimmed snapshot in `tests/snapshots/` covered by
