@@ -1,0 +1,220 @@
+{
+  "anysearch": {
+    "key": "ANYSEARCH_API_KEY",
+    "optionalKey": true,
+    "backup": true
+  },
+  "arxiv": {
+    "auto": true
+  },
+  "baidu": {},
+  "baizhi": {
+    "key": "BAIZHI_API_KEY"
+  },
+  "bing": {},
+  "bingnews": {
+    "auto": true
+  },
+  "bocha": {
+    "key": "BOCHA_API_KEY"
+  },
+  "brave": {
+    "key": "BRAVE_API_KEY"
+  },
+  "brightdata": {
+    "key": "BRIGHTDATA_API_KEY"
+  },
+  "ceramic": {
+    "key": "CERAMIC_API_KEY"
+  },
+  "claude": {
+    "key": "ANTHROPIC_API_KEY"
+  },
+  "cloudflare": {
+    "key": "CLOUDFLARE_API_TOKEN"
+  },
+  "context7": {
+    "auto": true
+  },
+  "crossref": {
+    "auto": true
+  },
+  "csdn": {
+    "auto": true
+  },
+  "ddg": {},
+  "deepseek": {
+    "key": "DEEPSEEK_API_KEY"
+  },
+  "deepwiki": {
+    "auto": true
+  },
+  "degoog": {},
+  "exa": {
+    "key": "EXA_API_KEY"
+  },
+  "examcp": {},
+  "firecrawl": {
+    "key": "FIRECRAWL_API_KEY",
+    "optionalKey": true,
+    "keyedDefault": true
+  },
+  "gemini": {
+    "key": "GEMINI_API_KEY"
+  },
+  "gitee": {
+    "key": "GITEE_TOKEN",
+    "auto": true
+  },
+  "github": {
+    "auto": true
+  },
+  "googlecse": {
+    "key": "GOOGLE_API_KEY"
+  },
+  "hn": {
+    "auto": true
+  },
+  "huggingface": {
+    "auto": true
+  },
+  "jina": {
+    "key": "JINA_API_KEY"
+  },
+  "juejin": {
+    "auto": true
+  },
+  "kagi": {
+    "key": "KAGI_API_KEY"
+  },
+  "keenable": {
+    "key": "KEENABLE_API_KEY",
+    "optionalKey": true,
+    "backup": true
+  },
+  "kimi": {
+    "key": "MOONSHOT_API_KEY"
+  },
+  "linkup": {
+    "key": "LINKUP_API_KEY"
+  },
+  "metaso": {
+    "key": "METASO_API_KEY"
+  },
+  "mistral": {
+    "key": "MISTRAL_API_KEY"
+  },
+  "mwmbl": {},
+  "ninerouter": {
+    "key": "NINEROUTER_BASE_URL",
+    "setup": "instance"
+  },
+  "ollama": {
+    "key": "OLLAMA_API_KEY"
+  },
+  "openai": {
+    "key": "OPENAI_API_KEY"
+  },
+  "openalex": {
+    "auto": true
+  },
+  "outcrawl": {
+    "key": "OUTCRAWL_API_KEY"
+  },
+  "parallel": {
+    "key": "PARALLEL_API_KEY"
+  },
+  "parallelmcp": {},
+  "perplexity": {
+    "key": "PERPLEXITY_API_KEY"
+  },
+  "pubmed": {
+    "auto": true
+  },
+  "querit": {
+    "key": "QUERIT_API_KEY"
+  },
+  "search1api": {
+    "key": "SEARCH1API_API_KEY"
+  },
+  "searchapi": {
+    "key": "SEARCHAPI_API_KEY"
+  },
+  "searchinfinity": {
+    "key": "SEARCHINFINITY_API_KEY"
+  },
+  "searxng": {
+    "key": "SEARXNG_BASE_URL",
+    "setup": "instance"
+  },
+  "semanticscholar": {
+    "key": "S2_API_KEY",
+    "optionalKey": true,
+    "auto": true
+  },
+  "serpapi": {
+    "key": "SERPAPI_API_KEY"
+  },
+  "serpbase": {
+    "key": "SERPBASE_API_KEY"
+  },
+  "serpdive": {
+    "key": "SERPDIVE_API_KEY"
+  },
+  "serper": {
+    "key": "SERPER_API_KEY"
+  },
+  "serply": {
+    "key": "SERPLY_API_KEY"
+  },
+  "so360": {},
+  "sofya": {
+    "key": "SOFYA_API_KEY"
+  },
+  "sogouweb": {},
+  "sogouweixin": {
+    "backup": true
+  },
+  "stackexchange": {
+    "auto": true
+  },
+  "tabstack": {
+    "key": "TABSTACK_API_KEY"
+  },
+  "tavily": {
+    "key": "TAVILY_API_KEY"
+  },
+  "tinyfish": {
+    "key": "TINYFISH_API_KEY"
+  },
+  "valyu": {
+    "key": "VALYU_API_KEY"
+  },
+  "wikipedia": {
+    "auto": true
+  },
+  "xai": {
+    "key": "XAI_API_KEY"
+  },
+  "xcrawl": {
+    "key": "XCRAWL_API_KEY"
+  },
+  "yandex": {
+    "key": "YANDEX_API_KEY",
+    "extraKeys": [
+      "YANDEX_FOLDER_ID"
+    ]
+  },
+  "you": {
+    "key": "YOU_API_KEY"
+  },
+  "zai": {
+    "key": "ZAI_API_KEY"
+  },
+  "zhihu": {
+    "key": "ZHIHU_API_KEY"
+  },
+  "zhihusite": {
+    "key": "ZHIHU_API_KEY"
+  }
+}

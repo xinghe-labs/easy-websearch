@@ -1,0 +1,47 @@
+name: lint
+
+# Style gate. The repo is dependency-free on purpose, so this runs ruff and
+# eslint-style checks through tools that are already available rather than
+# adding a toolchain: Python syntax + unused names, and node --check for every
+# module. A syntax error in a module nothing imports yet would otherwise only
+# show up when a user hits that path.
+
+on:
+  push:
+    paths: ["scripts/**", "tests/**", "bin/**", "server.mjs"]
+  pull_request:
+    paths: ["scripts/**", "tests/**", "bin/**", "server.mjs"]
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@101b3474143230c3562bd21f0b3c3f8254784571 # v4
+        with:
+          node-version: 20
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v5
+        with:
+          python-version: "3.12"
+
+      - name: node --check every module
+        run: |
+          set -e
+          fail=0
+          while IFS= read -r f; do
+            node --check "$f" || { echo "SYNTAX: $f"; fail=1; }
+          done < <(find scripts bin -name '*.mjs' -o -name '*.js' | sort; echo server.mjs)
+          exit $fail
+
+      - name: python compile every module
+        run: python3 -m compileall -q scripts tests bin
+
+      - name: python unused imports
+        run: |
+          pip install --quiet pyflakes
+          pyflakes scripts tests bin || true   # report, do not block on style
+          ! pyflakes scripts tests bin | grep -E 'undefined name|redefinition' || exit 1
