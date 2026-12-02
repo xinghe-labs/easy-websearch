@@ -178,14 +178,27 @@ export function isPublicAddress(address) {
 // must not be tunnelled.
 const DIRECT_HOSTS = [
   "baidu.com", "weixin.sogou.com", "sogou.com", "so.com", "360.cn",
+  // CSDN's search API answers direct where a datacenter proxy exit gets an
+  // empty page; python forced this per call, so node has to agree.
+  "csdn.net",
   "localhost", "127.0.0.1",
 ];
 
-/** True when `host` (a hostname) should bypass HTTPS_PROXY/HTTP_PROXY. */
+/**
+ * True when `host` (a hostname) should bypass HTTPS_PROXY/HTTP_PROXY.
+ * A LAN target is unreachable through a proxy: private literals, `.local`
+ * names and bare hostnames (`searxng`, no dot) are resolved locally only, so
+ * tunnelling them through a proxy fails with a name-resolution error that
+ * looks like the self-hosted instance is down.
+ */
 export function shouldBypassProxy(host) {
-  const h = String(host || "").toLowerCase();
+  const h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (!h) return false;
-  return DIRECT_HOSTS.some((d) => h === d || h.endsWith("." + d));
+  if (h === "::1") return true;
+  if (DIRECT_HOSTS.some((d) => h === d || h.endsWith("." + d))) return true;
+  if (!h.includes(".") && !h.includes(":")) return true;
+  if (h.endsWith(".local")) return true;
+  return net.isIP(h) ? !isPublicAddress(h) : false;
 }
 
 const BLOCKED_HOSTNAMES = [

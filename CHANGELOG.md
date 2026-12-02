@@ -70,6 +70,23 @@ Port of the hardening set proven in `dsh-free-search`, both runtimes (parity):
   engine answering 401/403 is now benched as `blocked` (5 m) instead of `auth`
   (6 h), so one Cloudflare minute can no longer remove a working engine for the
   day; the arXiv export endpoint is queried over https (http cost a 301 hop).
+- **Wikipedia works again**: Wikimedia answers a browser-mimicking UA from a
+  non-browser TLS stack with `429 Wikimedia Error` and serves the same request
+  under an honest client name — `wikipedia` was silently contributing nothing
+  to every 百科/什么是 query. It now sends
+  `easy-websearch/1.10 (+https://github.com/xinghe-labs/easy-websearch)`.
+- **Actionable 4xx**: a JSON error body is surfaced instead of a bare status
+  (`HTTP 403: Unfortunately, your IP address looks like a VPN or proxy …`
+  instead of `HTTP 403`), so the fix (set a key / use `--direct`) is in the
+  error itself. Body text is one-lined and capped at 200 chars.
+- **Proxy bypass is host-based in both runtimes**: `csdn.net` joins the direct
+  list (python forced it per call, node proxied it — the CSDN API answers
+  direct and returns an empty page through a datacenter exit), and a LAN
+  target is never tunnelled — private literals, `.local` names, bare hostnames
+  (`searxng`) and `::1`. A self-hosted SearXNG on a LAN address used to fail
+  with a name-resolution error that looked like the instance was down.
+- `sogouweixin` reports a 0-byte body as `empty response (0 bytes) — needs a
+  session cookie` instead of blaming the parser with `no results parsed`.
 
 ## [1.9.0] — 2026-11-09
 
