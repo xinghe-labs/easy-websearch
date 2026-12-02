@@ -14,11 +14,14 @@ import os
 import re
 import urllib.parse
 
+from safe_text import truncate_text
+
 MIN_TIMEOUT = 12
 
 
 def _trim(value, limit=400):
-    return re.sub(r"\s+", " ", str(value if value is not None else "")).strip()[:limit]
+    text = re.sub(r"\s+", " ", str(value if value is not None else "")).strip()
+    return truncate_text(text, limit, marker="")
 
 
 def _normalize(item):
@@ -91,6 +94,31 @@ def build_extra_engines(http_text, parse_json):
 
     def bearer(name):
         return {"authorization": f"Bearer {env(name)}"}
+
+    def kimi_search(ctx):
+        # Moonshot's web-search tool API. Keys are regional: api.moonshot.cn for
+        # China accounts, api.moonshot.ai for international ones — override with
+        # KIMI_BASE_URL when the key belongs to the other region.
+        base = (os.environ.get("KIMI_BASE_URL") or "https://api.moonshot.cn").rstrip("/")
+        data = request(f"{base}/v1/tools/search",
+                       headers=bearer("MOONSHOT_API_KEY"),
+                       body={"text_query": ctx["query"], "limit": min(ctx["n"], 20)})
+
+        def chunk_text(item):
+            chunks = item.get("chunks")
+            if not isinstance(chunks, list):
+                return ""
+            parts = [c if isinstance(c, str) else (c or {}).get("text") or "" for c in chunks]
+            return " ".join(p for p in parts if p)
+
+        # `chunks` is the page text Moonshot returns next to the snippet; it is
+        # [{ text }], not an array of strings.
+        rows = data.get("search_results") if isinstance(data, dict) else []
+        items = [{"url": r.get("url"),
+                  "title": r.get("title") or r.get("url"),
+                  "snippet": chunk_text(r) or r.get("snippet") or ""}
+                 for r in (rows or []) if isinstance(r, dict) and r.get("url")]
+        return collect(items, ctx)
 
     engines = {
         # ── Google-shaped SERP resellers ────────────────────────────────
@@ -246,11 +274,8 @@ def build_extra_engines(http_text, parse_json):
                 body={"query": ctx["query"], "count": min(ctx["n"], 10)})), ctx),
         },
         "kimi": {
-            "key": "KIMI_API_KEY",
-            "fn": lambda ctx: collect(_walk(request(
-                "https://api.kimi.com/coding/v1/search",
-                headers=bearer("KIMI_API_KEY"),
-                body={"text_query": ctx["query"]}), [], ctx["n"]), ctx, mapper=lambda x: x),
+            "key": "MOONSHOT_API_KEY",
+            "fn": kimi_search,
         },
         "perplexity": {
             "key": "PERPLEXITY_API_KEY",

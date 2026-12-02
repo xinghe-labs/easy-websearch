@@ -369,5 +369,59 @@ check "setup second run updates in place" $?
 node scripts/setup.mjs --list >/dev/null 2>&1; check "setup --list exits 0" $?
 rm -rf "$SETUP_TARGET"
 
+# --- fetch: charset decoding + SSRF guard (local fixture, no network) ---
+# A GBK page used to arrive as mojibake because the body was decoded as UTF-8
+# unconditionally; a page on 127.0.0.1 used to be fetched happily because
+# nothing checked where the URL pointed.
+PORT=8731
+node -e '
+const http = require("http");
+const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4]); // 中文
+// Long enough that the markdown extractor does not reject it as a stub.
+const para = Buffer.concat([Buffer.from("<p>"), gbk, Buffer.from("测试页面：这一段用于验证字符集解码，内容需要足够长，否则抽取器会判定为无效页面。</p>")]);
+const s = http.createServer((req, res) => {
+  res.writeHead(200, { "content-type": "text/html; charset=gbk" });
+  res.end(Buffer.concat([Buffer.from("<html><body><h1>"), gbk, Buffer.from("</h1>"), para, para, para, para, Buffer.from("</body></html>")]));
+});
+s.listen(process.argv[1], "127.0.0.1");
+setTimeout(() => process.exit(0), 40000);
+' "$PORT" &
+SRV=$!
+sleep 1
+EASY_WEB_SEARCH_ALLOW_PRIVATE=1 node scripts/fetch.mjs "http://127.0.0.1:$PORT/gbk" --json >/tmp/t_gbk.out 2>&1
+check "node fetch GBK page (declared charset)" $?
+grep -q "中文" /tmp/t_gbk.out; check "node fetch GBK decoded to 中文" $?
+
+if command -v python3 >/dev/null 2>&1; then
+  EASY_WEB_SEARCH_ALLOW_PRIVATE=1 python3 scripts/fetch.py "http://127.0.0.1:$PORT/gbk" --json >/tmp/t_gbk_py.out 2>&1
+  check "py fetch GBK page (declared charset)" $?
+  grep -q "中文" /tmp/t_gbk_py.out; check "py fetch GBK decoded to 中文" $?
+fi
+
+# Same URL, no allowlist: the guard must refuse before any socket work.
+if node scripts/fetch.mjs "http://127.0.0.1:$PORT/gbk" >/tmp/t_ssrf.out 2>&1; then
+  check "node fetch blocks loopback (SSRF)" 1
+else
+  grep -qiE "private|loopback|ssrf|local network" /tmp/t_ssrf.out
+  check "node fetch blocks loopback (SSRF)" $?
+fi
+if command -v python3 >/dev/null 2>&1; then
+  if python3 scripts/fetch.py "http://127.0.0.1:$PORT/gbk" >/tmp/t_ssrf_py.out 2>&1; then
+    check "py fetch blocks loopback (SSRF)" 1
+  else
+    grep -qiE "private|loopback|ssrf|local network" /tmp/t_ssrf_py.out
+    check "py fetch blocks loopback (SSRF)" $?
+  fi
+fi
+
+# The cloud metadata endpoint is the reason this guard exists.
+if node scripts/fetch.mjs "http://169.254.169.254/latest/meta-data/" >/tmp/t_meta.out 2>&1; then
+  check "node fetch blocks link-local (metadata endpoint)" 1
+else
+  grep -qiE "private|loopback|link-local|ssrf" /tmp/t_meta.out
+  check "node fetch blocks link-local (metadata endpoint)" $?
+fi
+kill $SRV 2>/dev/null
+
 echo; echo "== $PASS passed, $FAIL failed =="
 exit $FAIL

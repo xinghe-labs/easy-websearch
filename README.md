@@ -212,6 +212,16 @@ Put keys in your agent's env (e.g. Claude Code `~/.claude/settings.json`):
 Then `easy-websearch doctor` (or `node scripts/doctor.mjs`) — each missing
 key prints where to get it.
 
+Any `*_API_KEY` also accepts **several keys** (comma, semicolon or newline
+separated). The engine rotates through them and benches only the key that
+failed, so one exhausted free tier does not take the engine down.
+
+Common aliases are accepted too, so an existing export usually just works:
+`KIMI_API_KEY` → `MOONSHOT_API_KEY`, `GOOGLE_CSE_API_KEY` → `GOOGLE_API_KEY`,
+`SEMANTIC_SCHOLAR_API_KEY` → `S2_API_KEY`. Kimi keys are regional —
+`MOONSHOT_API_KEY` targets `api.moonshot.cn`; set
+`KIMI_BASE_URL=https://api.moonshot.ai` for an international key.
+
 ## Self-hosted SearXNG (unlimited, no keys)
 
 Full deployment guide (docker-compose, settings.yml, remote servers, NAT,
@@ -254,6 +264,13 @@ Decomposes into sub-queries → parallel search → fetches top pages → output
 a structured evidence pack with cross-hit annotations. The agent reads this
 and writes the cited answer.
 
+The pack opens with a `quality` gate (`strong` / `fair` / `weak` — sources,
+domains, pages actually read, dated hits) so a thin pack is visible before
+anyone writes an answer from it. Page text arrives inside
+`<<<UNTRUSTED PAGE CONTENT>>>` fences, and pages are cached for 6 h so a
+follow-up question on the same topic re-reads them for free (`--no-cache`
+disables it).
+
 ## Usage
 
 The agent runs these itself when you ask it to search; you can also run them directly.
@@ -295,10 +312,18 @@ Bing `/ck/a` and DDG `/l/?uddg=` redirects decoded), so pages that
 *multiple independent engines* agree on rise to the top.
 
 Failure is expected and handled: any engine can time out, get rate-limited,
-or serve an anti-bot page — its status is reported, it enters a 10-minute
-cooldown (skipped on subsequent default runs; override with `--engine` or
-`--no-cooldown`), and fusion proceeds with the rest. If *all* engines fail,
-you get their error messages, not silence.
+or serve an anti-bot page — its status is reported, it enters a cooldown
+(skipped on subsequent default runs; override with `--engine` or
+`--no-cooldown`), and fusion proceeds with the rest. The bench length follows
+the failure: 10 min transient, 30 min for a bad/expired key, 60 min for a
+rate limit (or whatever `Retry-After` names). If *all* engines fail, you get
+their error messages, not silence.
+
+Two post-fusion passes keep a thin result set honest: near-duplicate hits (the
+same article syndicated on five sites) collapse to the best-ranked copy, and
+hits are then interleaved by site — one domain is capped at 3 of the returned
+results, and its 2nd/3rd hits stop forming a block. Nothing is silently
+dropped: anything past the cap moves to the tail.
 
 ## Health check & troubleshooting
 
@@ -308,9 +333,10 @@ node scripts/doctor.mjs        # same, from a skill folder
 python3 scripts/doctor.py --json
 ```
 
-**An engine says `skipped (cooldown: ...)`** — it failed recently (timeout,
-bot-block, bad key). Failing engines are skipped for 10 minutes on default
-searches so they don't burn every request. State lives in
+**An engine says `skipped (cooldown: 30m auth)`** — it failed recently (timeout,
+bot-block, bad key). Failing engines are skipped on default searches so they
+don't burn every request; the length follows the failure class (10 min
+transient, 30 min auth/quota, 60 min rate limit). State lives in
 `$XDG_CACHE_HOME/easy-websearch/cooldowns.json` (`~/.cache/...` by default).
 Reset it with `easy-websearch doctor --clear-cooldown`, bypass per-run with
 `--no-cooldown`, or name the engine explicitly (`--engine ddg`).

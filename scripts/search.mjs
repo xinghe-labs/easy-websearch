@@ -24,11 +24,45 @@ import https from "node:https";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  normalizeUrl, fuseResults, dedupeNearDuplicates, diversifyByDomain, assessConfidence,
+} from "./fuse.mjs";
+import {
+  classifyFailure, cooldownMsFor, describeKind, FAILURE_KIND, KeyPool, numOr, parseKeyList,
+} from "./cooldown.mjs";
+import { decodeBody, shouldBypassProxy } from "./netio.mjs";
+import { genericSerpHits } from "./serp-fallback.mjs";
+import { truncateText, oneLine, redactSecrets } from "./safe-text.mjs";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 const DEFAULT_TIMEOUT = 8000;
 const RRF_K = 60;
+
+// -------------------------------------------------------------- env ----
+/**
+ * Env aliases: the same key is often exported under a different name than the
+ * one we read (KIMI_API_KEY vs MOONSHOT_API_KEY, GOOGLE_CSE_API_KEY vs
+ * GOOGLE_API_KEY). Copying the alias onto the canonical name when the canonical
+ * one is unset keeps availability checks, doctor and the engine itself in
+ * agreement — otherwise doctor says "no key" while the user's key sits in the
+ * shell under the other name.
+ */
+const KEY_ALIASES = {
+  MOONSHOT_API_KEY: ["KIMI_API_KEY"],
+  GOOGLE_API_KEY: ["GOOGLE_CSE_API_KEY"],
+  S2_API_KEY: ["SEMANTIC_SCHOLAR_API_KEY"],
+};
+
+export function applyKeyAliases(env = process.env) {
+  for (const [canonical, aliases] of Object.entries(KEY_ALIASES)) {
+    if (env[canonical]) continue;
+    const found = aliases.find((name) => env[name]);
+    if (found) env[canonical] = env[found];
+  }
+}
+
+applyKeyAliases();
 
 // ------------------------------------------------------------ config ----
 // ~/.config/easy-websearch/config.json — defaults for CLI flags.
@@ -42,8 +76,8 @@ function loadConfig() {
 // ---------------------------------------------------------------- args ----
 const USAGE = 'Usage: node search.mjs "query" [-n 10] [--days 7] [--site d] [--exclude-site d] [--lang zh] [--engine ddg,bing] [--timeout 8] [--no-cooldown] [--direct] [--json]';
 
-const VALUE_FLAGS = new Set(["-n", "--num", "--days", "--site", "--exclude-site", "--lang", "--engine", "--timeout"]);
-const KNOWN_FLAGS = new Set([...VALUE_FLAGS, "--json", "--no-cooldown", "--direct", "--fast", "--help", "-h"]);
+const VALUE_FLAGS = new Set(["-n", "--num", "--days", "--site", "--exclude-site", "--lang", "--engine", "--timeout", "--max-per-domain"]);
+const KNOWN_FLAGS = new Set([...VALUE_FLAGS, "--json", "--no-cooldown", "--no-dedupe", "--direct", "--fast", "--help", "-h"]);
 
 // What people actually type vs what the registry calls it.
 const ENGINE_ALIASES = {
@@ -93,27 +127,35 @@ function suggestEngine(raw) {
   return bestD <= Math.max(2, Math.floor(n.length / 3)) ? best : null;
 }
 
+/**
+ * Which tier an engine belongs to, from its registry entry alone. Drives both
+ * --help grouping and the default pool, so the help text cannot drift from what
+ * actually runs.
+ */
+function engineTier(name) {
+  if (typeof ENGINES[name] === "function") return "always";
+  const e = ENGINES[name];
+  if (e.backup) return "opt-in";
+  if (e.key && (!e.optionalKey || e.keyedDefault)) return "need a key";
+  if (e.auto) return "on intent";
+  return "always";
+}
+
 function printHelp() {
   // Engine lists are derived from the registry, so --help can never advertise a
   // stale subset again.
   const names = Object.keys(ENGINES);
-  const isFn = (n) => typeof ENGINES[n] === "function";
-  const obj = (n) => (typeof ENGINES[n] === "object" ? ENGINES[n] : {});
-  const baseline = names.filter((n) => isFn(n));
-  const keylessDefault = names.filter((n) => !isFn(n) && !obj(n).auto && !obj(n).backup
-    && (!obj(n).key || obj(n).optionalKey));
-  const keylessAuto = names.filter((n) => !isFn(n) && obj(n).auto && (!obj(n).key || obj(n).optionalKey));
-  const backup = names.filter((n) => !isFn(n) && obj(n).backup);
-  const keyed = names.filter((n) => !isFn(n) && !obj(n).backup && obj(n).key && !obj(n).optionalKey);
+  const tiers = { always: [], "on intent": [], "opt-in": [], "need a key": [] };
+  for (const n of names) tiers[engineTier(n)].push(n);
   const wrap = (arr) => arr.join(", ");
 
   console.log(USAGE);
   console.log(`
 Engines (${names.length} total):
-  always on   ${wrap([...baseline, ...keylessDefault])}
-  on intent   ${wrap(keylessAuto)}
-  opt-in      ${wrap(backup)}   (--engine or EASY_WEB_SEARCH_ENGINES)
-  need a key  ${wrap(keyed)}
+  always on   ${wrap(tiers.always)}
+  on intent   ${wrap(tiers["on intent"])}
+  opt-in      ${wrap(tiers["opt-in"])}   (--engine or EASY_WEB_SEARCH_ENGINES)
+  need a key  ${wrap(tiers["need a key"])}
 
 Options:
   -n, --num <k>           max results (default 10)
@@ -124,6 +166,8 @@ Options:
   --engine <a,b,c>        restrict/enable engines (comma-separated, aliases ok)
   --fast                  quick lookup: ddg, bing, examcp, parallelmcp
   --timeout <sec>         per-attempt timeout (default 8)
+  --max-per-domain <k>    cap hits per site in the head of the list (default 3, 0 = off)
+  --no-dedupe             keep near-duplicate hits (syndicated copies) that would be collapsed
   --no-cooldown           ignore the failure cooldown for this run
   --direct                bypass any proxy for all engines (see README Troubleshooting)
   --json                  machine-readable output (adds ok / all_failed)
@@ -138,7 +182,7 @@ function parseArgs(argv) {
   const args = {
     query: "", n: config.n || 10, days: config.days || 0, site: [], excludeSite: [], lang: config.lang || "",
     engines: config.engines || "", timeout: (config.timeout || 8) * 1000, json: false, noCooldown: false,
-    direct: false, help: false,
+    direct: false, help: false, noDedupe: false, maxPerDomain: config.maxPerDomain ?? 3,
   };
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
@@ -161,6 +205,8 @@ function parseArgs(argv) {
     else if (a === "--timeout") args.timeout = (parseInt(argv[++i], 10) || 8) * 1000;
     else if (a === "--json") args.json = true;
     else if (a === "--no-cooldown") args.noCooldown = true;
+    else if (a === "--no-dedupe") args.noDedupe = true;
+    else if (a === "--max-per-domain") args.maxPerDomain = Math.max(0, parseInt(argv[++i], 10) || 0);
     else if (a === "--fast") args.fast = true;
     else if (a === "--direct") args.direct = true;
     else rest.push(a);
@@ -223,18 +269,10 @@ function proxyConnect(proxyUrl, host, port, timeout = DEFAULT_TIMEOUT) {
 let FORCE_DIRECT = false; // set by main() from --direct / EASY_WEB_SEARCH_DIRECT
 function setForceDirect(v = true) { FORCE_DIRECT = v; }
 
-// CN engines whose anti-bot layers datacenter-rate proxy exits bypass the proxy
-// per-host (mirrors search.py's _DIRECT_HOSTS). so360 succeeds direct where the
-// same query through the proxy gets a captcha (observed 2026-11).
-const DIRECT_HOSTS = new Set([
-  "baidu.com", "weixin.sogou.com", "sogou.com", "so.com", "360.cn",
-  "localhost", "127.0.0.1",
-]);
-
-function shouldBypassProxy(url) {
-  try { const h = new URL(url).hostname.toLowerCase(); return [...DIRECT_HOSTS].some((d) => h === d || h.endsWith("." + d)); }
-  catch { return false; }
-}
+// Proxy bypass lives in netio.mjs so fetch.mjs and search.mjs cannot drift.
+const shouldBypassProxyUrl = (url) => {
+  try { return shouldBypassProxy(new URL(url).hostname); } catch { return false; }
+};
 
 function fetchText(url, { method = "GET", headers = {}, body, timeout = DEFAULT_TIMEOUT } = {}, depth = 0) {
   let u;
@@ -274,7 +312,7 @@ function fetchText(url, { method = "GET", headers = {}, body, timeout = DEFAULT_
         ...outgoing,
       },
     };
-    if (proxy && isHttps && !FORCE_DIRECT && !shouldBypassProxy(url)) {
+    if (proxy && isHttps && !FORCE_DIRECT && !shouldBypassProxyUrl(url)) {
       // Socket is tunneled; request must address the target via the socket.
       proxyConnect(proxy, u.hostname, u.port || 443, timeout).then((socket) => {
         if (settled) { socket.destroy(); return; } // timed out while connecting
@@ -289,7 +327,7 @@ function fetchText(url, { method = "GET", headers = {}, body, timeout = DEFAULT_
         if (body) req.write(body);
         req.end();
       }, (e) => finish(reject, e));
-    } else if (proxy && !FORCE_DIRECT && !shouldBypassProxy(url)) {
+    } else if (proxy && !FORCE_DIRECT && !shouldBypassProxyUrl(url)) {
       // Plain http:// through an HTTP proxy uses absolute-form request-URI, not
       // a tunnel. Without this branch http targets silently bypassed the proxy,
       // so the same install reached the network two different ways.
@@ -334,9 +372,41 @@ function fetchText(url, { method = "GET", headers = {}, body, timeout = DEFAULT_
       }
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
-      res.on("end", () => finish(resolve, { status: res.statusCode, body: Buffer.concat(chunks).toString("utf8"), finalUrl: url }));
+      res.on("end", () => finish(resolve, {
+        status: res.statusCode,
+        // Honour Content-Type/<meta> charset: Buffer#toString("utf8") turns
+        // GBK/GB18030 pages (most of the Chinese web) into mojibake, which then
+        // poisons snippets, dedupe keys and citations.
+        body: decodeBody(Buffer.concat(chunks), res.headers["content-type"]),
+        contentType: res.headers["content-type"] || "",
+        // Retry-After / x-ratelimit-reset-* — carried so a 429 benches the
+        // engine for as long as the server asked, not a guessed 2 minutes.
+        retryAfterMs: parseRetryAfter(res.headers),
+        finalUrl: url,
+      }));
     }
   });
+}
+
+/**
+ * Error for a non-2xx response. Carries the status and any server-provided
+ * reset hint so cooldown arming can use it instead of guessing.
+ */
+function httpStatusError(status, retryAfterMs = null) {
+  const err = new Error(`HTTP ${status}`);
+  err.status = status;
+  if (retryAfterMs != null) err.resetMs = retryAfterMs;
+  return err;
+}
+
+// Kept separate so the import list stays short in engine code.
+function parseRetryAfter(headers) {
+  const raw = headers && (headers["retry-after"] || headers["Retry-After"]);
+  if (raw == null) return null;
+  const secs = parseFloat(String(raw).trim());
+  if (Number.isFinite(secs)) return Math.max(0, secs * 1000);
+  const at = Date.parse(String(raw));
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
 }
 
 // ─────────────────────────────── retry with backoff ──
@@ -383,25 +453,9 @@ function decodeEntities(s) {
 }
 const stripTags = (s) => decodeEntities(s.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim();
 
-// Tracking parameters that never change the document — dropping them is what
-// lets two URLs for the same article fuse into one hit instead of competing
-// with each other. CSDN (ops_request_misc / request_id / biz_id) and
-// Alibaba/WeChat share links produced real duplicates in testing.
-const TRACKING_PARAM =
-  /^(utm_|ref|fbclid|gclid|msclkid|yclid|ops_request_misc|request_id|biz_id|spm|scm|scene|isappinstalled|clicktime|enterid|share_token|share_source|from_source|trk)/i;
-
-function normalizeUrl(u) {
-  try {
-    const x = new URL(u);
-    x.hash = "";
-    for (const k of [...x.searchParams.keys()]) {
-      if (TRACKING_PARAM.test(k)) x.searchParams.delete(k);
-    }
-    let s = x.toString();
-    if (s.endsWith("/")) s = s.slice(0, -1);
-    return s;
-  } catch { return u; }
-}
+// normalizeUrl lives in fuse.mjs (shared with research.mjs, server.mjs and the
+// Python twin) so every consumer dedupes the same way. Re-exported at the
+// bottom of this file for existing importers.
 
 function buildQuery(args) {
   let q = args.query;
@@ -450,6 +504,11 @@ function parseDdgHtml(ctx, body) {
     results[i++].snippet = stripTags(s[1]);
   }
   if (results.length === 0 && /anomaly|challenge|captcha/i.test(body)) throw new Error("blocked (anomaly page)");
+  if (results.length === 0) {
+    // Layout changed: try a generic anchor harvest before declaring
+    // failure — "no results parsed" also earns the engine a cooldown.
+    results.push(...genericSerpHits(body, { ignoreHosts: ["duckduckgo.com", "duck.co"], base: "https://duckduckgo.com" }));
+  }
   if (results.length === 0) throw new Error("no results parsed");
   return results;
 }
@@ -471,6 +530,11 @@ function parseDdgLite(ctx, body) {
     results[i++].snippet = stripTags(s[1]);
   }
   if (results.length === 0 && /anomaly|challenge|captcha/i.test(body)) throw new Error("blocked (anomaly page)");
+  if (results.length === 0) {
+    // Layout changed: try a generic anchor harvest before declaring
+    // failure — "no results parsed" also earns the engine a cooldown.
+    results.push(...genericSerpHits(body, { ignoreHosts: ["duckduckgo.com", "duck.co"], base: "https://duckduckgo.com" }));
+  }
   if (results.length === 0) throw new Error("no results parsed");
   return results;
 }
@@ -488,19 +552,20 @@ async function engineDDG(ctx) {
   for (const ep of DDG_ENDPOINTS) {
     if (lastErr && rotationExpired(deadline)) break;
     try {
-      let status, body;
+      let status, body, retryAfterMs;
       if (ep.parse === parseDdgLite) {
         // lite serves a GET form; the html UIs take a POST form.
-        ({ status, body } = await fetchText(ep.url + params.toString(), { timeout: ctx.timeout }));
+        ({ status, body, retryAfterMs } = await fetchText(ep.url + params.toString(), { timeout: ctx.timeout }));
       } else {
-        ({ status, body } = await fetchText(ep.url, {
+        ({ status, body, retryAfterMs } = await fetchText(ep.url, {
           method: "POST",
           headers: { "content-type": "application/x-www-form-urlencoded" },
           body: params.toString(),
           timeout: ctx.timeout,
         }));
       }
-      if (status !== 200) throw new Error(`HTTP ${status}`);
+      if (status === 202) throw new Error("ddg anti-bot challenge (HTTP 202) — retry later");
+      if (status !== 200) throw httpStatusError(status, retryAfterMs);
       return ep.parse(ctx, body);
     } catch (e) { lastErr = e; }
   }
@@ -588,9 +653,14 @@ function parseBingResults(ctx, body) {
       } catch { /* not base64 — keep the redirect URL */ }
     }
     const title = stripTags(m[2]);
-    const snip = stripTags(m[3]).slice(0, 400);
+    const snip = truncateText(stripTags(m[3]), 400);
     if (!/^https?:\/\//.test(url) || !title) continue;
     results.push({ title, url, snippet: snip });
+  }
+  if (results.length === 0) {
+    // Layout changed: try a generic anchor harvest before declaring
+    // failure — "no results parsed" also earns the engine a cooldown.
+    results.push(...genericSerpHits(body, { ignoreHosts: ["bing.com", "microsoft.com", "msn.com", "live.com"], base: "https://www.bing.com" }));
   }
   if (results.length === 0) throw new Error("no results parsed");
   return results;
@@ -605,11 +675,11 @@ async function engineBing(ctx) {
   for (const host of BING_HOSTS) {
     if (lastErr && rotationExpired(deadline)) break;
     try {
-      const { status, body } = await retryFetch(`${host}/search?${params}`, {
+      const { status, body, retryAfterMs } = await retryFetch(`${host}/search?${params}`, {
         timeout: ctx.timeout,
         headers: { referer: `${host}/`, "upgrade-insecure-requests": "1" },
       });
-      if (status !== 200) throw new Error(`HTTP ${status}`);
+      if (status !== 200) throw httpStatusError(status, retryAfterMs);
       const results = parseBingResults(ctx, body);
       if (looksLikeJunk(results, ctx.query)) {
         throw new Error("bot junk detected (results unrelated to query)");
@@ -619,11 +689,11 @@ async function engineBing(ctx) {
   }
   // All HTML hosts failed — try the RSS pipeline as the last variant.
   try {
-    const { status, body } = await retryFetch(`https://www.bing.com/search?${params}&format=rss`, {
+    const { status, body, retryAfterMs } = await retryFetch(`https://www.bing.com/search?${params}&format=rss`, {
       timeout: ctx.timeout,
       headers: { referer: "https://www.bing.com/", "upgrade-insecure-requests": "1" },
     });
-    if (status !== 200) throw new Error(`HTTP ${status}`);
+    if (status !== 200) throw httpStatusError(status, retryAfterMs);
     return parseBingRss(ctx, body);
   } catch (e) { lastErr = e; }
   throw lastErr;
@@ -641,7 +711,7 @@ function parseBingRss(ctx, body) {
     const link = (item.match(/<link>([\s\S]*?)<\/link>/) || [])[1] || "";
     const desc = (item.match(/<description>([\s\S]*?)<\/description>/) || [])[1] || "";
     if (!/^https?:\/\//.test(link) || !title) continue;
-    results.push({ title, url: decodeEntities(link), snippet: stripTags(desc).slice(0, 400) });
+    results.push({ title, url: decodeEntities(link), snippet: truncateText(stripTags(desc), 400) });
   }
   if (results.length === 0) throw new Error("no results parsed");
   return results;
@@ -650,38 +720,38 @@ function parseBingRss(ctx, body) {
 async function engineBrave(ctx) {
   const p = new URLSearchParams({ q: ctx.query, count: String(Math.min(ctx.n, 20)) });
   if (ctx.lang === "zh") { p.set("country", "cn"); p.set("search_lang", "zh-hans"); }
-  const { status, body } = await fetchText(`https://api.search.brave.com/res/v1/web/search?${p}`, {
+  const { status, body, retryAfterMs } = await fetchText(`https://api.search.brave.com/res/v1/web/search?${p}`, {
     headers: { accept: "application/json", "x-subscription-token": process.env.BRAVE_API_KEY },
     timeout: ctx.timeout,
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.web?.results || [];
   return items.map((r) => ({ title: r.title, url: r.url, snippet: r.description || "" }));
 }
 
 async function engineTavily(ctx) {
   const payload = { api_key: process.env.TAVILY_API_KEY, query: ctx.query, max_results: Math.min(ctx.n, 20) };
-  const { status, body } = await fetchText("https://api.tavily.com/search", {
+  const { status, body, retryAfterMs } = await fetchText("https://api.tavily.com/search", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
     timeout: ctx.timeout,
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.results || [];
-  return items.map((r) => ({ title: r.title || r.url, url: r.url, snippet: (r.content || "").slice(0, 400) }));
+  return items.map((r) => ({ title: r.title || r.url, url: r.url, snippet: truncateText((r.content || ""), 400) }));
 }
 
 async function engineSerper(ctx) {
   const payload = { q: ctx.query, num: Math.min(ctx.n, 20) };
   if (ctx.lang === "zh") { payload.gl = "cn"; payload.hl = "zh-cn"; }
-  const { status, body } = await fetchText("https://google.serper.dev/search", {
+  const { status, body, retryAfterMs } = await fetchText("https://google.serper.dev/search", {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": process.env.SERPER_API_KEY },
     body: JSON.stringify(payload),
     timeout: ctx.timeout,
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.organic || [];
   return items.map((r) => ({ title: r.title, url: r.link, snippet: r.snippet || "" }));
 }
@@ -696,7 +766,7 @@ async function engineParallelMcp(ctx) {
     jsonrpc: "2.0", id: 1, method: "tools/call",
     params: { name: "web_search", arguments: { objective: ctx.query, search_queries: [ctx.query] } },
   };
-  const { status, body } = await fetchText(PARALLEL_MCP_URL, {
+  const { status, body, retryAfterMs } = await fetchText(PARALLEL_MCP_URL, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -708,7 +778,7 @@ async function engineParallelMcp(ctx) {
     timeout: Math.max(ctx.timeout, 20000),
   });
   if (status === 429) throw new Error("Parallel MCP rate limit (free tier) — retry later or set PARALLEL_API_KEY");
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const outer = parseJson(body);
   const text = outer?.result?.content?.[0]?.text;
   if (!text) throw new Error("no results parsed");
@@ -720,7 +790,7 @@ async function engineParallelMcp(ctx) {
     .map((r) => ({
       title: r.title,
       url: r.url,
-      snippet: (Array.isArray(r.excerpts) ? r.excerpts.join(" ") : "").replace(/\s+/g, " ").trim().slice(0, 400),
+      snippet: truncateText((Array.isArray(r.excerpts) ? r.excerpts.join(" ") : "").replace(/\s+/g, " ").trim(), 400),
     }));
   if (out.length === 0) throw new Error("no results parsed");
   return out.slice(0, ctx.n);
@@ -733,7 +803,7 @@ const DEGOOG_BASE = () => (process.env.DEGOOG_URL || "https://degoog.org").repla
 async function engineDegoog(ctx) {
   const headers = { "content-type": "application/json", accept: "application/json" };
   if (process.env.DEGOOG_API_KEY) headers.authorization = `Bearer ${process.env.DEGOOG_API_KEY}`;
-  const { status, body } = await fetchText(`${DEGOOG_BASE()}/api/search`, {
+  const { status, body, retryAfterMs } = await fetchText(`${DEGOOG_BASE()}/api/search`, {
     method: "POST",
     headers,
     body: JSON.stringify({ query: ctx.query, type: "web", page: 1 }),
@@ -741,11 +811,11 @@ async function engineDegoog(ctx) {
   });
   if (status === 401) throw new Error("degoog instance protects /api/search — set DEGOOG_API_KEY or DEGOOG_URL");
   if (status === 429) throw new Error("degoog rate limit (public instance) — retry later or set DEGOOG_API_KEY");
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.results || [];
   const out = items
     .filter((r) => r.url && r.title)
-    .map((r) => ({ title: r.title, url: r.url, snippet: String(r.snippet || "").slice(0, 400) }));
+    .map((r) => ({ title: r.title, url: r.url, snippet: truncateText(String(r.snippet || ""), 400) }));
   if (out.length === 0) throw new Error("no results parsed");
   return out.slice(0, ctx.n);
 }
@@ -758,7 +828,7 @@ const CONTEXT7_MCP = "https://mcp.context7.com/mcp";
 
 async function mcpCall(url, toolName, args, timeout = 25000) {
   const payload = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: toolName, arguments: args } };
-  const { status, body } = await fetchText(url, {
+  const { status, body, retryAfterMs } = await fetchText(url, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -769,7 +839,7 @@ async function mcpCall(url, toolName, args, timeout = 25000) {
     timeout,
   });
   if (status === 429) throw new Error("MCP rate limit (429) — retry later");
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   // Servers answer with plain JSON or with SSE frames — and a streaming server
   // may emit several frames per call, so parse each frame and keep the last one
   // that is actually JSON (joining frames would produce invalid JSON).
@@ -793,7 +863,7 @@ async function engineDeepwiki(ctx) {
   const text = await mcpCall(DEEPWIKI_MCP, "ask_wiki_question", { repoName: repo, question: ctx.query });
   if (!text) throw new Error("no results parsed");
   const link = (text.match(/https:\/\/deepwiki\.com\/\S+/) || [])[0] || `https://deepwiki.com/${repo}`;
-  return [{ title: `DeepWiki · ${repo}`, url: link, snippet: text.replace(/\s+/g, " ").trim().slice(0, 400) }];
+  return [{ title: `DeepWiki · ${repo}`, url: link, snippet: truncateText(text.replace(/\s+/g, " ").trim(), 400) }];
 }
 
 async function engineContext7(ctx) {
@@ -809,11 +879,11 @@ async function engineContext7(ctx) {
     if (!src) continue;
     const heading = (block.match(/^###\s+(.+)$/m) || [])[1] || src;
     const body = block.replace(/Source:\s*\S+/i, "").replace(/^###.*$/m, "").replace(/\s+/g, " ").trim();
-    out.push({ title: `${heading} — ${id}`, url: src, snippet: body.slice(0, 400) });
+    out.push({ title: `${heading} — ${id}`, url: src, snippet: truncateText(body, 400) });
     if (out.length >= ctx.n) break;
   }
   if (out.length === 0) {
-    out.push({ title: `Context7 · ${id}`, url: `https://context7.com${id}`, snippet: docs.replace(/\s+/g, " ").trim().slice(0, 400) });
+    out.push({ title: `Context7 · ${id}`, url: `https://context7.com${id}`, snippet: truncateText(docs.replace(/\s+/g, " ").trim(), 400) });
   }
   return out;
 }
@@ -835,7 +905,7 @@ function parseExaMcpText(ctx, text) {
     out.push({
       title: title.trim(),
       url: url.trim(),
-      snippet: highlights.replace(/\s+/g, " ").trim().slice(0, 400),
+      snippet: truncateText(highlights.replace(/\s+/g, " ").trim(), 400),
     });
     if (out.length >= ctx.n) break;
   }
@@ -848,7 +918,7 @@ async function engineExaMcp(ctx) {
     jsonrpc: "2.0", id: 1, method: "tools/call",
     params: { name: "web_search_exa", arguments: { query: ctx.query, numResults: Math.min(ctx.n, 10) } },
   };
-  const { status, body } = await fetchText(EXA_MCP_URL, {
+  const { status, body, retryAfterMs } = await fetchText(EXA_MCP_URL, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -859,7 +929,7 @@ async function engineExaMcp(ctx) {
     timeout: Math.max(ctx.timeout, 15000),
   });
   if (status === 429) throw new Error("Exa MCP rate limit (free tier) — retry later or set EXA_API_KEY");
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   // Server-sent events: keep the last frame that actually carries a result.
   let text = "";
   for (const line of body.split("\n")) {
@@ -879,15 +949,15 @@ async function engineExa(ctx) {
     const d = new Date(Date.now() - ctx.days * 86400000).toISOString().slice(0, 10);
     payload.startPublishedDate = d;
   }
-  const { status, body } = await fetchText("https://api.exa.ai/search", {
+  const { status, body, retryAfterMs } = await fetchText("https://api.exa.ai/search", {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": process.env.EXA_API_KEY },
     body: JSON.stringify(payload),
     timeout: ctx.timeout,
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.results || [];
-  return items.map((r) => ({ title: r.title || r.url, url: r.url, snippet: (r.text || r.summary || "").slice(0, 400) }));
+  return items.map((r) => ({ title: r.title || r.url, url: r.url, snippet: truncateText((r.text || r.summary || ""), 400) }));
 }
 
 async function engineAnysearch(ctx) {
@@ -895,14 +965,14 @@ async function engineAnysearch(ctx) {
   const headers = { "content-type": "application/json" };
   // Key optional — anonymous access works with lower rate limits.
   if (process.env.ANYSEARCH_API_KEY) headers["authorization"] = `Bearer ${process.env.ANYSEARCH_API_KEY}`;
-  const { status, body } = await fetchText("https://api.anysearch.com/v1/search", {
+  const { status, body, retryAfterMs } = await fetchText("https://api.anysearch.com/v1/search", {
     method: "POST", headers, body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const res = parseJson(body);
   if (res.code !== 0) throw new Error(res.message || `code ${res.code}`);
   const items = res.data?.results || [];
-  return items.map((r) => ({ title: r.title || r.url, url: r.url, snippet: (r.snippet || "").slice(0, 400) }));
+  return items.map((r) => ({ title: r.title || r.url, url: r.url, snippet: truncateText((r.snippet || ""), 400) }));
 }
 
 async function engineKeenable(ctx) {
@@ -916,34 +986,35 @@ async function engineKeenable(ctx) {
   const headers = { "content-type": "application/json" };
   if (keyed) headers["x-api-key"] = process.env.KEENABLE_API_KEY;
   else headers["x-keenable-title"] = "easy-websearch"; // required for keyless
-  const { status, body } = await fetchText(`https://api.keenable.ai${path}`, {
+  const { status, body, retryAfterMs } = await fetchText(`https://api.keenable.ai${path}`, {
     method: "POST", headers, body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.results || [];
   return items
     .filter((r) => r.url && !r.url.startsWith("https://cards.keenable.ai/")) // ephemeral cards
-    .map((r) => ({ title: r.title, url: r.url, snippet: (r.snippet || "").slice(0, 400) }));
+    .map((r) => ({ title: r.title, url: r.url, snippet: truncateText((r.snippet || ""), 400) }));
 }
 
 async function engineFirecrawl(ctx) {
-  const payload = {
-    query: ctx.query,
-    limit: Math.min(ctx.n, 20),
-    scrapeOptions: { formats: ["markdown"] },
-  };
-  const { status, body } = await fetchText("https://api.firecrawl.dev/v1/search", {
+  // v2 is the current search API (v1 is retired). No scrapeOptions: we only
+  // show title/url/description, and scraping every hit multiplies latency and
+  // credit spend for text nobody reads.
+  const payload = { query: ctx.query, limit: Math.min(ctx.n, 20), sources: ["web"] };
+  const key = process.env.FIRECRAWL_API_KEY;
+  const { status, body, retryAfterMs } = await fetchText("https://api.firecrawl.dev/v2/search", {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${process.env.FIRECRAWL_API_KEY}` },
+    // Keyless is allowed at a low rate limit — the key only raises it.
+    headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const res = parseJson(body);
   if (res.success === false) throw new Error(res.error || "firecrawl error");
   const items = Array.isArray(res.data) ? res.data : res.data?.web || [];
   return items
     .filter((r) => r.url)
-    .map((r) => ({ title: r.title || r.url, url: r.url, snippet: (r.description || r.markdown || "").slice(0, 400) }));
+    .map((r) => ({ title: r.title || r.url, url: r.url, snippet: truncateText((r.description || r.markdown || ""), 400) }));
 }
 
 async function engineBocha(ctx) {
@@ -951,16 +1022,16 @@ async function engineBocha(ctx) {
   const d = ctx.days;
   const freshness = d <= 0 ? "noLimit" : d <= 1 ? "oneDay" : d <= 7 ? "oneWeek" : d <= 31 ? "oneMonth" : "oneYear";
   const payload = { query: ctx.query, freshness, summary: false, count: Math.min(Math.max(ctx.n, 1), 50) };
-  const { status, body } = await fetchText("https://api.bochaai.com/v1/web-search", {
+  const { status, body, retryAfterMs } = await fetchText("https://api.bochaai.com/v1/web-search", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${process.env.BOCHA_API_KEY}` },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.data?.webPages?.value || [];
   return items
     .filter((r) => r.url)
-    .map((r) => ({ title: r.name || r.url, url: r.url, snippet: (r.snippet || "").slice(0, 400) }));
+    .map((r) => ({ title: r.name || r.url, url: r.url, snippet: truncateText((r.snippet || ""), 400) }));
 }
 
 async function engineMetaso(ctx) {
@@ -972,12 +1043,12 @@ async function engineMetaso(ctx) {
     includeSummary: false,
     conciseSnippet: true,
   };
-  const { status, body } = await fetchText("https://metaso.cn/api/v1/search", {
+  const { status, body, retryAfterMs } = await fetchText("https://metaso.cn/api/v1/search", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${process.env.METASO_API_KEY}` },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const res = parseJson(body);
   // Metaso wraps errors in HTTP 200 (e.g. {"errCode":2005,"errMsg":"API密钥无效"}).
   if (res.errCode || res.error) throw new Error(res.errMsg || res.error || `errCode ${res.errCode}`);
@@ -992,35 +1063,35 @@ async function engineMetaso(ctx) {
   };
   visit(res);
   return items
-    .map((r) => ({ title: r.title || r.name || r.url, url: r.url, snippet: (r.snippet || r.summary || r.content || "").slice(0, 400) }));
+    .map((r) => ({ title: r.title || r.name || r.url, url: r.url, snippet: truncateText((r.snippet || r.summary || r.content || ""), 400) }));
 }
 
 async function engineLinkup(ctx) {
   const payload = { q: ctx.query, depth: "standard", outputType: "searchResults" };
-  const { status, body } = await fetchText("https://api.linkup.so/v1/search", {
+  const { status, body, retryAfterMs } = await fetchText("https://api.linkup.so/v1/search", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${process.env.LINKUP_API_KEY}` },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.results || [];
   return items
     .filter((r) => r.url)
-    .map((r) => ({ title: r.name || r.url, url: r.url, snippet: (r.content || "").slice(0, 400) }));
+    .map((r) => ({ title: r.name || r.url, url: r.url, snippet: truncateText((r.content || ""), 400) }));
 }
 
 async function engineOllama(ctx) {
   const payload = { query: ctx.query };
-  const { status, body } = await fetchText("https://ollama.com/api/web_search", {
+  const { status, body, retryAfterMs } = await fetchText("https://ollama.com/api/web_search", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${process.env.OLLAMA_API_KEY}` },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.results || [];
   return items.slice(0, ctx.n)
     .filter((r) => r.url)
-    .map((r) => ({ title: r.title || r.url, url: r.url, snippet: (r.content || "").slice(0, 400) }));
+    .map((r) => ({ title: r.title || r.url, url: r.url, snippet: truncateText((r.content || ""), 400) }));
 }
 
 // Follow a redirect chain (baidu /link etc.) and return the final URL.
@@ -1056,6 +1127,11 @@ function parseBaiduResults(ctx, body) {
     if (!title || !/^https?:\/\//.test(m[1])) continue;
     results.push({ title, url: decodeEntities(m[1]), snippet: "" });
   }
+  if (results.length === 0) {
+    // Layout changed: try a generic anchor harvest before declaring
+    // failure — "no results parsed" also earns the engine a cooldown.
+    results.push(...genericSerpHits(body, { ignoreHosts: ["baidu.com", "bdstatic.com"], base: "https://www.baidu.com" }));
+  }
   if (results.length === 0) throw new Error("no results parsed");
   return results;
 }
@@ -1068,11 +1144,11 @@ async function engineBaidu(ctx) {
     if (lastErr && rotationExpired(deadline)) break;
     const { url, referer } = variant(ctx.query, rn);
     try {
-      const { status, body } = await retryFetch(url, {
+      const { status, body, retryAfterMs } = await retryFetch(url, {
         timeout: ctx.timeout,
         headers: { referer },
       });
-      if (status !== 200) throw new Error(`HTTP ${status}`);
+      if (status !== 200) throw httpStatusError(status, retryAfterMs);
       if (body.includes("百度安全验证") || body.includes("wappass")) {
         throw new Error("baidu anti-bot page (security verification)");
       }
@@ -1147,11 +1223,11 @@ function resolveSo360Links(urls, timeout) {
 
 async function engineSogouWeb(ctx) {
   const params = new URLSearchParams({ query: ctx.query });
-  const { status, body } = await retryFetch("https://www.sogou.com/web?" + params.toString(), {
+  const { status, body, retryAfterMs } = await retryFetch("https://www.sogou.com/web?" + params.toString(), {
     timeout: ctx.timeout,
     headers: { referer: "https://www.sogou.com/" },
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   if (/antispider|验证码|seccode/i.test(body)) {
     throw new Error("sogou anti-bot page (captcha) — retry later");
   }
@@ -1162,6 +1238,11 @@ async function engineSogouWeb(ctx) {
     const title = stripTags(m[2]);
     if (!title) continue;
     results.push({ title, url: decodeEntities(m[1]), snippet: snippetAfter(body, m.index + m[0].length) });
+  }
+  if (results.length === 0) {
+    // Layout changed: try a generic anchor harvest before declaring
+    // failure — "no results parsed" also earns the engine a cooldown.
+    results.push(...genericSerpHits(body, { ignoreHosts: ["sogou.com", "sogoucdn.com"], base: "https://www.sogou.com" }));
   }
   if (results.length === 0) throw new Error("no results parsed");
   const tops = results.slice(0, ctx.n);
@@ -1181,7 +1262,12 @@ function parseSo360Desktop(ctx, body) {
     const title = stripTags(m[2]);
     if (!title) continue;
     const desc = body.slice(m.index, m.index + 900).match(/<p class="res-desc[^"]*"[^>]*>([\s\S]*?)<\/p>/);
-    results.push({ title, url: decodeEntities(m[1]), snippet: desc ? stripTags(desc[1]).slice(0, 300) : "" });
+    results.push({ title, url: decodeEntities(m[1]), snippet: desc ? truncateText(stripTags(desc[1]), 300) : "" });
+  }
+  if (results.length === 0) {
+    // Layout changed: try a generic anchor harvest before declaring
+    // failure — "no results parsed" also earns the engine a cooldown.
+    results.push(...genericSerpHits(body, { ignoreHosts: ["so.com", "360.cn", "qhimg.com"], base: "https://www.so.com" }));
   }
   if (results.length === 0) throw new Error("no results parsed");
   return results;
@@ -1203,7 +1289,12 @@ function parseSo360Mobile(ctx, body) {
     if (!/^https?:\/\//.test(url)) continue;
     const after = body.slice(m.index + m[0].length, m.index + m[0].length + 600);
     const sm = after.match(/<p class="g-main summary">([\s\S]*?)<\/p>/);
-    results.push({ title, url, snippet: sm ? stripTags(sm[1]).slice(0, 300) : "" });
+    results.push({ title, url, snippet: sm ? truncateText(stripTags(sm[1]), 300) : "" });
+  }
+  if (results.length === 0) {
+    // Layout changed: try a generic anchor harvest before declaring
+    // failure — "no results parsed" also earns the engine a cooldown.
+    results.push(...genericSerpHits(body, { ignoreHosts: ["so.com", "360.cn", "qhimg.com"], base: "https://www.so.com" }));
   }
   if (results.length === 0) throw new Error("no results parsed");
   return results;
@@ -1221,11 +1312,11 @@ async function engineSo360(ctx) {
     if (lastErr && rotationExpired(deadline)) break;
     const { url: buildUrl, referer, parse } = variant;
     try {
-      const { status, body } = await fetchText(buildUrl(ctx.query), {
+      const { status, body, retryAfterMs } = await fetchText(buildUrl(ctx.query), {
         timeout: ctx.timeout,
         headers: { referer },
       });
-      if (status !== 200) throw new Error(`HTTP ${status}`);
+      if (status !== 200) throw httpStatusError(status, retryAfterMs);
       if (/验证码|wappass/i.test(body)) {
         throw new Error("so360 anti-bot page (captcha) — retry later");
       }
@@ -1241,11 +1332,11 @@ async function engineSo360(ctx) {
 
 async function engineSogouWeixin(ctx) {
   const params = new URLSearchParams({ type: "2", query: ctx.query });
-  const { status, body } = await fetchText("https://weixin.sogou.com/weixin?" + params.toString(), {
+  const { status, body, retryAfterMs } = await fetchText("https://weixin.sogou.com/weixin?" + params.toString(), {
     timeout: ctx.timeout,
     headers: { referer: "https://weixin.sogou.com/" },
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   if (/antispider|验证码|seccode/i.test(body)) {
     throw new Error("sogou anti-bot page (captcha) — retry later");
   }
@@ -1256,6 +1347,11 @@ async function engineSogouWeixin(ctx) {
     const title = stripTags(m[2]);
     if (!title) continue;
     results.push({ title, url: decodeEntities(m[1]), snippet: "" });
+  }
+  if (results.length === 0) {
+    // Layout changed: try a generic anchor harvest before declaring
+    // failure — "no results parsed" also earns the engine a cooldown.
+    results.push(...genericSerpHits(body, { ignoreHosts: ["sogou.com", "sogoucdn.com"], base: "https://weixin.sogou.com" }));
   }
   if (results.length === 0) throw new Error("no results parsed");
   const urls = await resolveSogouLinks(results.slice(0, ctx.n).map((r) => r.url), ctx.timeout);
@@ -1288,10 +1384,10 @@ async function engineWikipedia(ctx) {
   });
   // Wikipedia via slow proxies sits right at the generic timeout — give it 1.5×.
   const wikiTimeout = Math.max(ctx.timeout * 1.5, 12000);
-  const { status, body } = await retryFetch(`https://${lang}.wikipedia.org/w/api.php?${params}`, {
+  const { status, body, retryAfterMs } = await retryFetch(`https://${lang}.wikipedia.org/w/api.php?${params}`, {
     timeout: wikiTimeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.query?.search || [];
   return items.map((r) => ({
     title: r.title,
@@ -1308,17 +1404,17 @@ async function engineStackExchange(ctx) {
     intitle: q, site: "stackoverflow",
     pagesize: String(Math.min(ctx.n, 10)),
   });
-  const { status, body } = await retryFetch(`https://api.stackexchange.com/2.3/search/excerpts?${params}`, {
+  const { status, body, retryAfterMs } = await retryFetch(`https://api.stackexchange.com/2.3/search/excerpts?${params}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.items || [];
   return items
     .filter((r) => r.question_id && r.title)
     .map((r) => ({
       title: stripTags(r.title),
       url: `https://stackoverflow.com/q/${r.question_id}`,
-      snippet: stripTags(r.excerpt || "").slice(0, 300),
+      snippet: truncateText(stripTags(r.excerpt || ""), 300),
     }));
 }
 
@@ -1327,17 +1423,17 @@ async function engineHn(ctx) {
   // routing supplied one, but never rewrite the general-web query.
   const q = ctx.intlQuery || ctx.query;
   const params = new URLSearchParams({ query: q, hitsPerPage: String(Math.min(ctx.n, 10)) });
-  const { status, body } = await retryFetch(`https://hn.algolia.com/api/v1/search?${params}`, {
+  const { status, body, retryAfterMs } = await retryFetch(`https://hn.algolia.com/api/v1/search?${params}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const hits = parseJson(body)?.hits || [];
   return hits
     .filter((r) => r.title)
     .map((r) => ({
       title: r.title,
       url: r.url || `https://news.ycombinator.com/item?id=${r.objectID}`,
-      snippet: stripTags(r.story_text || r.comment_text || "").slice(0, 300),
+      snippet: truncateText(stripTags(r.story_text || r.comment_text || ""), 300),
     }));
 }
 
@@ -1346,17 +1442,17 @@ async function engineGithub(ctx) {
   // routing supplied one, but never rewrite the general-web query.
   const q = ctx.intlQuery || ctx.query;
   const params = new URLSearchParams({ q: q, per_page: String(Math.min(ctx.n, 10)) });
-  const { status, body } = await retryFetch(`https://api.github.com/search/repositories?${params}`, {
+  const { status, body, retryAfterMs } = await retryFetch(`https://api.github.com/search/repositories?${params}`, {
     timeout: ctx.timeout,
     headers: { accept: "application/vnd.github+json" },
   });
   if (status === 403) throw new Error("GitHub rate limit (10 searches/min unauthenticated) — cooldown covers");
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.items || [];
   return items.map((r) => ({
     title: `${r.full_name} ⭐${r.stargazers_count ?? 0}`,
     url: r.html_url,
-    snippet: (r.description || "").slice(0, 300),
+    snippet: truncateText((r.description || ""), 300),
   }));
 }
 
@@ -1365,10 +1461,10 @@ async function engineJuejin(ctx) {
   // routing supplied one, but never rewrite the general-web query.
   const q = ctx.intlQuery || ctx.query;
   const params = new URLSearchParams({ query: q, id_type: "0", cursor: "0", limit: String(Math.min(ctx.n, 10)) });
-  const { status, body } = await fetchText(`https://api.juejin.cn/search_api/v1/search?${params}`, {
+  const { status, body, retryAfterMs } = await fetchText(`https://api.juejin.cn/search_api/v1/search?${params}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const d = parseJson(body);
   if (d.err_no !== 0) throw new Error(d.err_msg || `err_no ${d.err_no}`);
   const out = [];
@@ -1378,7 +1474,7 @@ async function engineJuejin(ctx) {
     out.push({
       title: info.title,
       url: `https://juejin.cn/post/${item.result_model.article_id}`,
-      snippet: (info.brief_content || "").slice(0, 300),
+      snippet: truncateText((info.brief_content || ""), 300),
     });
     if (out.length >= ctx.n) break;
   }
@@ -1393,10 +1489,10 @@ async function engineArxiv(ctx) {
     search_query: `all:${q}`,
     max_results: String(Math.min(ctx.n, 10)),
   });
-  const { status, body } = await fetchText(`http://export.arxiv.org/api/query?${params}`, {
+  const { status, body, retryAfterMs } = await fetchText(`http://export.arxiv.org/api/query?${params}`, {
     timeout: ctx.timeout,
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const out = [];
   for (const m of body.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
     const entry = m[1];
@@ -1404,23 +1500,23 @@ async function engineArxiv(ctx) {
     const id = (entry.match(/<id>([\s\S]*?)<\/id>/) || [])[1] || "";
     const summary = stripTags((entry.match(/<summary>([\s\S]*?)<\/summary>/) || [])[1] || "");
     if (!title || !id.startsWith("http")) continue;
-    out.push({ title, url: id.replace("http://", "https://"), snippet: summary.slice(0, 300) });
+    out.push({ title, url: id.replace("http://", "https://"), snippet: truncateText(summary, 300) });
   }
   return out;
 }
 
 async function engineMwmbl(ctx) {
-  const { status, body } = await retryFetch(`https://api.mwmbl.org/api/v1/search/?s=${encodeURIComponent(ctx.query)}`, {
+  const { status, body, retryAfterMs } = await retryFetch(`https://api.mwmbl.org/api/v1/search/?s=${encodeURIComponent(ctx.query)}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body) || [];
   return items.slice(0, ctx.n)
     .filter((r) => r.url)
     .map((r) => ({
       title: (r.title || []).map((f) => f.value).join("") || r.url,
       url: r.url,
-      snippet: (r.extract || []).map((f) => f.value).join("").slice(0, 300),
+      snippet: truncateText((r.extract || []).map((f) => f.value).join(""), 300),
     }));
 }
 
@@ -1431,18 +1527,18 @@ async function engineCSDN(ctx) {
   // routing supplied one, but never rewrite the general-web query.
   const q = ctx.intlQuery || ctx.query;
   const params = new URLSearchParams({ q: q, t: "blog", p: "1" });
-  const { status, body } = await fetchText(`https://so.csdn.net/api/v3/search?${params}`, {
+  const { status, body, retryAfterMs } = await fetchText(`https://so.csdn.net/api/v3/search?${params}`, {
     timeout: ctx.timeout,
     headers: { accept: "application/json", referer: "https://www.csdn.net/" },
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.result_vos || [];
   return items.slice(0, ctx.n)
     .filter((r) => r.url && r.title)
     .map((r) => ({
       title: stripTags(r.title),
       url: r.url,
-      snippet: stripTags(r.description || "").slice(0, 300),
+      snippet: truncateText(stripTags(r.description || ""), 300),
     }));
 }
 
@@ -1451,10 +1547,10 @@ async function engineOpenAlex(ctx) {
   // routing supplied one, but never rewrite the general-web query.
   const q = ctx.intlQuery || ctx.query;
   const params = new URLSearchParams({ search: q, "per-page": String(Math.min(ctx.n, 10)) });
-  const { status, body } = await retryFetch(`https://api.openalex.org/works?${params}`, {
+  const { status, body, retryAfterMs } = await retryFetch(`https://api.openalex.org/works?${params}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.results || [];
   return items.map((r) => {
     const doiLink = r.doi ? `https://doi.org/${String(r.doi).replace(/^https?:\/\/doi\.org\//, "")}` : String(r.id || "");
@@ -1472,10 +1568,10 @@ async function engineCrossref(ctx) {
   // routing supplied one, but never rewrite the general-web query.
   const q = ctx.intlQuery || ctx.query;
   const params = new URLSearchParams({ query: q, rows: String(Math.min(ctx.n, 10)) });
-  const { status, body } = await retryFetch(`https://api.crossref.org/works?${params}`, {
+  const { status, body, retryAfterMs } = await retryFetch(`https://api.crossref.org/works?${params}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.message?.items || [];
   return items.map((r) => {
     const title = (r.title || [])[0] || "";
@@ -1516,10 +1612,10 @@ async function engineHuggingFace(ctx) {
   // routing supplied one, but never rewrite the general-web query.
   const q = ctx.intlQuery || ctx.query;
   const params = new URLSearchParams({ search: q, limit: String(Math.min(ctx.n, 10)) });
-  const { status, body } = await retryFetch(`https://huggingface.co/api/models?${params}`, {
+  const { status, body, retryAfterMs } = await retryFetch(`https://huggingface.co/api/models?${params}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body) || [];
   return items.slice(0, ctx.n).map((r) => ({
     title: r.id || r.modelId,
@@ -1538,18 +1634,22 @@ async function engineGoogleCse(ctx) {
   const p = new URLSearchParams({ key: process.env.GOOGLE_API_KEY, cx, q: ctx.query, num: String(Math.min(Math.max(ctx.n, 1), 10)) });
   if (ctx.lang === "zh") p.set("hl", "zh-CN");
   else if (ctx.lang === "en") p.set("hl", "en");
-  const { status, body } = await fetchText(`https://www.googleapis.com/customsearch/v1?${p}`, {
+  const { status, body, retryAfterMs } = await fetchText(`https://www.googleapis.com/customsearch/v1?${p}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
   if (status !== 200) {
     let msg = "";
-    try { msg = ": " + String(parseJson(body)?.error?.message || "").slice(0, 100); } catch { /* partial/keepalive SSE frame — the next frame carries the result */ }
-    throw new Error(`HTTP ${status}${msg}`);
+    try { msg = ": " + truncateText(String(parseJson(body)?.error?.message || ""), 100); } catch { /* partial/keepalive SSE frame — the next frame carries the result */ }
+    const err = new Error(`HTTP ${status}${msg}`);
+    // Keep the server's "come back at" hint: a quota 429 should bench for as
+    // long as Google says, not for our default.
+    if (retryAfterMs != null) err.resetMs = retryAfterMs;
+    throw err;
   }
   const items = parseJson(body)?.items || [];
   return items
     .filter((r) => r.link && r.title)
-    .map((r) => ({ title: r.title, url: r.link, snippet: (r.snippet || "").slice(0, 400) }));
+    .map((r) => ({ title: r.title, url: r.link, snippet: truncateText((r.snippet || ""), 400) }));
 }
 
 // Semantic Scholar Graph API — free, keyless (shared per-IP anonymous pool,
@@ -1563,11 +1663,11 @@ async function engineSemanticScholar(ctx) {
     fields: "title,url,year,venue,citationCount",
   });
   const headers = { accept: "application/json", ...(process.env.S2_API_KEY && { "x-api-key": process.env.S2_API_KEY }) };
-  const { status, body } = await fetchText(`https://api.semanticscholar.org/graph/v1/paper/search?${p}`, {
+  const { status, body, retryAfterMs } = await fetchText(`https://api.semanticscholar.org/graph/v1/paper/search?${p}`, {
     timeout: ctx.timeout, headers,
   });
   if (status === 429) throw new Error("Semantic Scholar rate limit (shared anonymous pool) — retry later or set S2_API_KEY (free)");
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.data || [];
   return items
     .filter((r) => r.url && r.title)
@@ -1605,11 +1705,11 @@ async function engineBingNews(ctx) {
   const p = new URLSearchParams({ q: ctx.query, format: "rss" });
   if (ctx.lang === "zh") p.set("setmkt", "zh-CN");
   else if (ctx.lang === "en") p.set("setmkt", "en-US");
-  const { status, body } = await fetchText(`https://www.bing.com/news/search?${p}`, {
+  const { status, body, retryAfterMs } = await fetchText(`https://www.bing.com/news/search?${p}`, {
     timeout: ctx.timeout,
     headers: { referer: "https://www.bing.com/", "upgrade-insecure-requests": "1" },
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   return parseBingNewsRss(ctx, body);
 }
 
@@ -1622,17 +1722,17 @@ async function engineGitee(ctx) {
   const q = ctx.intlQuery || ctx.query;
   const p = new URLSearchParams({ q: q, per_page: String(Math.min(ctx.n, 10)) });
   p.set("access_token", process.env.GITEE_TOKEN);
-  const { status, body } = await fetchText(`https://gitee.com/api/v5/search/repositories?${p}`, {
+  const { status, body, retryAfterMs } = await fetchText(`https://gitee.com/api/v5/search/repositories?${p}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body) || [];
   return items
     .filter((r) => r.html_url && (r.full_name || r.human_name))
     .map((r) => ({
       title: `${r.human_name || r.full_name} ⭐${r.stargazers_count ?? 0}`,
       url: r.html_url,
-      snippet: (r.description || "").slice(0, 300),
+      snippet: truncateText((r.description || ""), 300),
     }));
 }
 
@@ -1645,18 +1745,18 @@ async function engineSearxng(ctx) {
   // HF 无中文界面: lang=zh 时仍用英文搜索(0 结果是 HF 侧现实)
   if (ctx.lang === "en") params.set("language", "en");
   else if (ctx.lang === "en") params.set("language", "en");
-  const { status, body } = await fetchText(`${base}/search?${params.toString()}`, {
+  const { status, body, retryAfterMs } = await fetchText(`${base}/search?${params.toString()}`, {
     timeout: ctx.timeout,
     headers: { accept: "application/json", ...(authorization && { authorization }) },
   });
   if (status === 403) {
     throw new Error("SearXNG rejected JSON — add 'json' to search.formats in settings.yml");
   }
-  if (status !== 200) throw new Error(`HTTP ${status}`);
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
   const items = parseJson(body)?.results || [];
   return items.slice(0, ctx.n)
     .filter((r) => r.url)
-    .map((r) => ({ title: r.title || r.url, url: r.url, snippet: (r.content || "").slice(0, 400) }));
+    .map((r) => ({ title: r.title || r.url, url: r.url, snippet: truncateText((r.content || ""), 400) }));
 }
 
 const ENGINES = {
@@ -1678,7 +1778,7 @@ const ENGINES = {
   context7: { fn: engineContext7, key: null, auto: true },
   // Keyless degoog public instance — Google results.
   degoog: { fn: engineDegoog, key: null },
-  firecrawl: { fn: engineFirecrawl, key: "FIRECRAWL_API_KEY" },
+  firecrawl: { fn: engineFirecrawl, key: "FIRECRAWL_API_KEY", optionalKey: true, keyedDefault: true },
   bocha: { fn: engineBocha, key: "BOCHA_API_KEY" },
   metaso: { fn: engineMetaso, key: "METASO_API_KEY" },
   linkup: { fn: engineLinkup, key: "LINKUP_API_KEY" },
@@ -1742,7 +1842,8 @@ function rotationExpired(deadline) {
 function routeAuto(query) {
   const add = [];
   const q = query.toLowerCase();
-  if (/(github|gitee|开源仓库|源码|repo\b|open[- ]?source)/.test(q)) {
+  const repoQuery = /(github|gitee|开源仓库|源码|repo\b|open[- ]?source)/.test(q);
+  if (repoQuery) {
     add.push("github");
     // Gitee anonymous search is empty (engine-notes v1.9) — only route when tokened.
     if (process.env.GITEE_TOKEN) add.push("gitee");
@@ -1767,28 +1868,47 @@ function routeAuto(query) {
   return { engines: add, intlQuery: extractIntlQuery(query) };
 }
 
+/**
+ * Status row for an engine that was benched instead of queried. It carries the
+ * recorded kind and the remaining minutes, because "skipped" on its own makes a
+ * benched engine look like a live failure to whoever reads the JSON.
+ */
+function cooldownSkipStatus(entry, now) {
+  const kind = entry.kind || FAILURE_KIND.UNKNOWN;
+  const mins = Math.max(0, Math.round((numOr(entry.until) - now) / 60000));
+  return {
+    ok: false, count: 0, ms: 0, kind, skipped: true,
+    error: `skipped (cooldown ${mins}m, ${describeKind(kind)}: ${entry.reason || "recent failure"})`,
+  };
+}
+
+/** Can this engine actually run right now? (key present, or keyless/optional) */
+function isEngineAvailable(name) {
+  const e = ENGINES[name];
+  if (!e) return false;
+  if (typeof e === "function") return true; // baseline
+  // A keyed engine needs its key. Keyed-default engines additionally stay out
+  // of the default pool while only their tiny anonymous tier is available.
+  if (!e.key || process.env[e.key]) return true;
+  return Boolean(e.optionalKey) && !e.keyedDefault;
+}
+
+/** Default pool: every engine that runs without being asked for by name. */
+function isDefaultPoolEngine(name) {
+  if (engineTier(name) === "on intent" || engineTier(name) === "opt-in") return false;
+  return isEngineAvailable(name);
+}
+
 function availableEngines(filter) {
   if (filter) {
     return filter.split(",").map((s) => s.trim()).filter((name) => !!ENGINES[name]);
   }
-  const isAvailable = (name) => {
-    const e = ENGINES[name];
-    if (!e) return false;
-    if (typeof e === "function") return true; // baseline
-    if (e.key && !process.env[e.key] && !e.optionalKey) return false; // keyed, no key
-    return true;
-  };
-  const engines = Object.keys(ENGINES).filter((name) => {
-    const e = ENGINES[name];
-    if (typeof e !== "object") return isAvailable(name);
-    if (e.backup || e.auto) return false; // backups + auto tier excluded from default
-    return isAvailable(name);
-  });
+  const engines = Object.keys(ENGINES).filter(isDefaultPoolEngine);
   // Opt-in backups via env (comma-separated), e.g. EASY_WEB_SEARCH_ENGINES=anysearch,keenable
   const optIn = (process.env[BACKUP_ENGINES_ENV] || "")
     .split(",").map((s) => s.trim()).filter((name) => ENGINES[name] && ENGINES[name].backup);
   for (const name of optIn) if (!engines.includes(name)) engines.push(name);
-  return engines.filter(isAvailable);
+  return engines.filter(isEngineAvailable);
 }
 
 // -------------------------------------------------------------- fusion ----
@@ -1818,31 +1938,18 @@ function isOffTopicScrapedHit(r, query) {
   return false;
 }
 
-function fuse(engineResults) {
-  const byUrl = new Map();
-  for (const { name, results } of engineResults) {
-    results.forEach((r, idx) => {
-      const key = normalizeUrl(r.url);
-      if (!byUrl.has(key)) byUrl.set(key, { ...r, url: r.url, score: 0, engines: [], ranks: [] });
-      const item = byUrl.get(key);
-      // Prefer the already-clean URL for display/citation when one arrives.
-      if (item.url !== key && r.url === key) item.url = r.url;
-      item.score += 1 / (RRF_K + idx + 1);
-      item.engines.push(name);
-      item.ranks.push(idx + 1);
-      if (item.snippet.length < r.snippet.length) item.snippet = r.snippet;
-    });
-  }
-  return [...byUrl.values()].sort((a, b) => b.score - a.score);
-}
+// fuse() is fuseResults() from fuse.mjs — kept under the old name because
+// doctor.mjs, server.mjs and the test suites import it.
+const fuse = (engineResults) => fuseResults(engineResults, { rrfK: RRF_K });
 
 // ------------------------------------------------------- cooldown ----
 // Engines that just failed get a cooldown: default runs skip them (they
 // would likely fail again and burn the request budget). Explicit --engine
 // and --no-cooldown bypass the skip. State persists across invocations in
 // the user's cache dir; IO failures degrade silently to no cooldown.
-const COOLDOWN_MS_FIRST = 2 * 60 * 1000;  // transient network blips recover fast
-const COOLDOWN_MS_MAX = 10 * 60 * 1000;   // repeat offenders stay longer
+// The bench length itself lives in cooldown.mjs (cooldownMsFor), where the
+// failure kind decides it: 401 = dead key (hours), 429 = Retry-After, captcha
+// = minutes, timeout = a short blip.
 
 function cooldownPath() {
   const base = process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
@@ -1854,6 +1961,43 @@ function loadCooldowns() {
     const state = JSON.parse(fs.readFileSync(cooldownPath(), "utf8"));
     return state && typeof state === "object" ? state : {};
   } catch { return {}; }
+}
+
+/**
+ * Is this engine currently benched? Read-only, cached per process.
+ *
+ * `search` honours cooldowns inside its own run; `research` and the MCP server
+ * need the same answer before they pick an engine pool, or a deep run keeps
+ * spending seconds on engines the last failure already proved dead.
+ */
+let _benchCache = null;
+export function engineBenched(name) {
+  if (!_benchCache) _benchCache = loadCooldowns();
+  const cd = _benchCache[name];
+  return Boolean(cd && cd.until && cd.until > Date.now());
+}
+
+// ──────────────────────────────── multi-key pools ----
+// A keyed engine reads its credential straight from process.env, so a pool is
+// installed there: EASY_WEB_SEARCH_<ENGINE>_KEYS="k1,k2,k3" (or the key's own
+// var holding several values) becomes env[k1] plus a rotation list. One
+// exhausted key then no longer disables the engine for everyone.
+const KEY_POOLS = new Map(); // envName -> { keys }
+
+export function installKeyPools() {
+  if (KEY_POOLS.size) return;
+  for (const [name, e] of Object.entries(ENGINES)) {
+    if (typeof e !== "object" || !e.key) continue;
+    const explicit = process.env[`EASY_WEB_SEARCH_${name.toUpperCase()}_KEYS`];
+    const keys = parseKeyList(explicit || process.env[e.key] || "");
+    if (keys.length > 1) {
+      KEY_POOLS.set(e.key, { keys });
+      // Leave a single usable value behind: engines pass process.env[e.key]
+      // verbatim as a header, so "k1,k2" would be sent as one bogus token.
+      // Also covers the case where only the _KEYS var was set.
+      process.env[e.key] = keys[0];
+    }
+  }
 }
 
 function saveCooldowns(state) {
@@ -1929,33 +2073,66 @@ async function main() {
   // --engine always wins). Never skip down to zero engines.
   const state = args.noCooldown ? {} : loadCooldowns();
   const now = Date.now();
-  const inCooldown = engines.filter((n) => (state[n]?.until ?? 0) > now);
+  const inCooldown = engines.filter((n) => numOr(state[n]?.until) > now);
   const cooldownSkipped = [];
   if (!args.engines && inCooldown.length && inCooldown.length < engines.length) {
-    for (const n of inCooldown) {
-      cooldownSkipped.push({ name: n, ok: false, count: 0, ms: 0, error: `skipped (cooldown: ${state[n].reason || "recent failure"})` });
-    }
+    for (const n of inCooldown) cooldownSkipped.push({ name: n, ...cooldownSkipStatus(state[n] || {}, now) });
     engines = engines.filter((n) => !inCooldown.includes(n));
   }
 
-  const statuses = await Promise.all(
-    engines.map(async (name) => {
-      const t0 = Date.now();
+  // One engine, one timeout, one classification. A keyed engine with a pool
+  // retries on the next key when (and only when) the failure is about the key.
+  const keyPool = new KeyPool({
+    state: state.__keys && typeof state.__keys === "object" ? state.__keys : {},
+    persist: (next) => { state.__keys = next; if (!args.noCooldown) saveCooldowns(state); },
+  });
+  const runEngine = async (name) => {
+    // Idempotent and lazy on purpose: the pool must exist wherever an engine is
+    // actually invoked, so this cannot drift out of sync with the run path the
+    // way a one-shot call in main() did.
+    installKeyPools();
+    const e = ENGINES[name];
+    const fn = typeof e === "function" ? e : e.fn;
+    const keyEnv = typeof e === "object" ? e.key : null;
+    const pool = keyEnv ? KEY_POOLS.get(keyEnv) : null;
+    const t0 = Date.now();
+    let attempts = 0;
+    let lastErr = null;
+    const maxAttempts = pool ? Math.min(pool.keys.length, 3) : 1;
+    while (attempts < maxAttempts) {
+      attempts++;
       try {
-        const e = ENGINES[name];
-        const results = await (typeof e === "function" ? e : e.fn)(ctx);
-        return { name, ok: true, count: results.length, ms: Date.now() - t0, results, error: "" };
-      } catch (e) {
-        return { name, ok: false, count: 0, ms: Date.now() - t0, results: [], error: e.message };
+        const results = await fn(ctx);
+        if (keyEnv && pool) keyPool.succeed(process.env[keyEnv]);
+        return { name, ok: true, count: results.length, ms: Date.now() - t0, results, error: "", ...(attempts > 1 ? { attempts } : {}) };
+      } catch (err) {
+        lastErr = err;
+        const kind = classifyFailure(err);
+        if (keyEnv && pool) keyPool.fail(process.env[keyEnv], kind, { resetMs: err.resetMs ?? null, reason: err.message });
+        // Another key helps only for a dead or exhausted credential. A block,
+        // a timeout or a 5xx would fail identically with the next key.
+        if (!pool || (kind !== FAILURE_KIND.AUTH && kind !== FAILURE_KIND.RATE_LIMIT)) break;
+        const next = keyPool.pick(pool.keys.filter((k) => k !== process.env[keyEnv]));
+        if (!next) break;
+        process.env[keyEnv] = next;
       }
-    })
-  );
+    }
+    const kind = classifyFailure(lastErr);
+    return {
+      name, ok: false, count: 0, ms: Date.now() - t0, results: [],
+      // Error strings end up in JSON, logs and bug reports — mask credentials.
+      error: redactSecrets(lastErr?.message || "unknown error"),
+      kind,
+      ...(lastErr && lastErr.resetMs ? { resetMs: lastErr.resetMs } : {}),
+      ...(attempts > 1 ? { attempts } : {}),
+    };
+  };
+  const statuses = await Promise.all(engines.map(runEngine));
 
   // Persist cooldown bookkeeping: successes clear, failures arm a cooldown, and
   // an engine that keeps answering with zero hits is benched too — a dead
   // upstream (searxng whose own backends are rate-limited) should stop taking a
   // slot on every run instead of costing seconds for nothing.
-  const COOLDOWN_MS_EMPTY = 5 * 60 * 1000;
   const EMPTY_STREAK_LIMIT = 2;
   let dirty = false;
   for (const s of statuses) {
@@ -1964,17 +2141,27 @@ async function main() {
     } else if (s.ok) {
       const zeros = (state[s.name]?.zeros || 0) + 1;
       if (zeros >= EMPTY_STREAK_LIMIT) {
-        state[s.name] = { until: Date.now() + COOLDOWN_MS_EMPTY, reason: `no results in ${zeros} consecutive queries`, zeros };
+        state[s.name] = {
+          until: Date.now() + cooldownMsFor(FAILURE_KIND.EMPTY),
+          reason: `no results in ${zeros} consecutive queries`,
+          kind: FAILURE_KIND.EMPTY,
+          zeros,
+        };
         dirty = true;
       } else if (state[s.name]?.zeros !== zeros) {
         state[s.name] = { ...(state[s.name] || {}), zeros };
         dirty = true;
       }
-    } else if ((state[s.name]?.until ?? 0) < Date.now() + COOLDOWN_MS_MAX) {
-      // Escalating cooldown: first failure 2 min (transient blips), repeats 10 min.
+    } else {
+      // The bench length follows the failure kind: a 401 is a dead credential
+      // (6h), a 429 uses the server's Retry-After when present, a captcha is
+      // minutes. Never shorten a cooldown that is already running — a transient
+      // blip must not override a 6h auth bench.
       const failures = (state[s.name]?.failures || 0) + 1;
-      const ms = failures === 1 ? COOLDOWN_MS_FIRST : COOLDOWN_MS_MAX;
-      state[s.name] = { until: Date.now() + ms, reason: s.error.slice(0, 120), failures };
+      const kind = s.kind || classifyFailure(s.error);
+      const ms = cooldownMsFor(kind, failures, s.resetMs ?? null);
+      const until = Math.max(numOr(state[s.name]?.until), Date.now() + ms);
+      state[s.name] = { until, reason: oneLine(s.error, 120), failures, kind };
       dirty = true;
     }
   }
@@ -2014,11 +2201,22 @@ async function main() {
       return true;
     });
   }
+  // Collapse syndicated copies (the same article on a mirror, a partner or a
+  // content farm) and stop one site from owning every slot. Both run before
+  // the -n cut so the visible page is ten *different* hits when ten exist.
+  // --no-dedupe / --max-per-domain were parsed but never applied here, so the
+  // flags did nothing. Keep them wired to the pipeline they document.
+  if (!args.noDedupe) ranked = dedupeNearDuplicates(ranked);
+  ranked = diversifyByDomain(ranked, { maxPerDomain: args.maxPerDomain });
   const fused = ranked.filter((r) => !isOffTopicScrapedHit(r, ctx.query)).slice(0, args.n);
 
   const answered = statuses.filter((st) => st.ok);
   const failedEngines = statuses.filter((st) => !st.ok).map((st) => st.name);
   const allFailed = answered.length === 0;
+  // How far should the caller trust this set? Cheap explainable rules over the
+  // engines that answered and the domains that survived — the tool never hides
+  // results, it just says how thin the evidence is.
+  const confidence = assessConfidence({ statuses: allEngines, results: fused });
 
   if (args.json) {
     console.log(JSON.stringify({
@@ -2029,10 +2227,20 @@ async function main() {
       all_failed: allFailed,
       engines_ok: answered.map((st) => st.name),
       engines_failed: failedEngines,
-      engines: allEngines.map(({ name, ok, count, ms, error, note }) => ({ name, ok, count, ms, error, ...(note ? { note } : {}) })),
+      // kind/reset_ms let a caller tell "quota exhausted, retry in 2m" from
+      // "captcha wall, try another engine" without parsing English.
+      engines: allEngines.map(({ name, ok, count, ms, error, note, kind, resetMs, attempts }) => ({
+        name, ok, count, ms, error,
+        ...(!ok && kind ? { kind } : {}),
+        ...(resetMs ? { reset_ms: resetMs } : {}),
+        ...(attempts > 1 ? { attempts } : {}),
+        ...(note ? { note } : {}),
+      })),
+      confidence,
       results: fused.map((r, i) => ({
         rank: i + 1, title: r.title, url: r.url, snippet: r.snippet,
         score: +r.score.toFixed(4), engines: r.engines,
+        ...(r.duplicates ? { duplicates: r.duplicates } : {}),
       })),
     }, null, 2));
     if (allFailed) process.exitCode = 1;
@@ -2041,6 +2249,9 @@ async function main() {
       .map((s) => `${s.name}: ${s.ok ? s.count + " results" : s.count === 0 && s.ms === 0 && s.error.startsWith("skipped") ? s.error : "FAILED (" + s.error + ")"} in ${s.ms}ms${s.note ? ` [${s.note}]` : ""}`)
       .join("\n  ");
     console.log(`engines:\n  ${engineLine}\n`);
+    // One line, above the hits: "thin evidence" is the thing a reader most
+    // needs to know and the thing a result list cannot show on its own.
+    console.log(`confidence: ${confidence.level}${confidence.notes.length ? ` — ${confidence.notes.join("; ")}` : ""}\n`);
     if (fused.length === 0) {
       console.error("No results from any engine.");
       process.exit(1);
@@ -2048,7 +2259,7 @@ async function main() {
     for (const [i, r] of fused.entries()) {
       console.log(`${i + 1}. ${r.title}`);
       console.log(`   ${r.url}`);
-      if (r.snippet) console.log(`   ${r.snippet.slice(0, 200)}`);
+      if (r.snippet) console.log(`   ${truncateText(r.snippet, 200)}`);
       console.log(`   [${r.engines.join(", ")}]`);
     }
   }
@@ -2059,6 +2270,6 @@ import { pathToFileURL } from "node:url";
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) await main();
 
-export { ENGINES, availableEngines, parseArgs, buildQuery, looksLikeJunk, isOffTopicScrapedHit, cooldownPath, searxngBaseAndAuth, setForceDirect, shouldBypassProxy, routeAuto, extractIntlQuery, fetchText, stripTags, parseJson, normalizeUrl, fuse,
+export { ENGINES, availableEngines, parseArgs, buildQuery, looksLikeJunk, isOffTopicScrapedHit, cooldownPath, searxngBaseAndAuth, setForceDirect, shouldBypassProxyUrl, routeAuto, extractIntlQuery, fetchText, stripTags, parseJson, normalizeUrl, fuse,
   // SERP parsers (tested against tests/snapshots/ in both runtimes)
   parseDdgHtml, parseDdgLite, parseBingResults, parseBingRss, parseBaiduResults, parseSo360Desktop, parseSo360Mobile, parseBingNewsRss };

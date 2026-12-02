@@ -1,0 +1,294 @@
+#!/usr/bin/env node
+/**
+ * page — URL → readable text, with fallbacks. Zero npm dependencies.
+ *
+ * Why this module exists: fetch.mjs had the fallback chain (direct → keyless
+ * MCP readers → firecrawl → r.jina.ai) hard-wired into its CLI, so research.mjs
+ * — which needs the same extraction for every page in an evidence pack — used a
+ * bare direct fetch instead. In practice an evidence pack routinely came back
+ * with "0 pages fetched" because the one site that mattered blocks datacenter
+ * IPs. Extraction lives here now; both entry points share it.
+ */
+import http from "node:http";
+import https from "node:https";
+import { decodeBody, assertPublicUrl, shouldBypassProxy, makeSafeLookup, privateNetworkAllowed } from "./netio.mjs";
+import { truncateText } from "./safe-text.mjs";
+
+const UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+export const DEFAULT_TIMEOUT = 15000;
+
+// ------------------------------------------------------------- fetch ----
+function proxyConnect(proxyUrl, host, port, timeout = DEFAULT_TIMEOUT) {
+  return new Promise((resolve, reject) => {
+    let pu;
+    try { pu = new URL(proxyUrl); } catch { return reject(new Error(`invalid proxy URL: ${proxyUrl}`)); }
+    const req = http.request({
+      host: pu.hostname, port: parseInt(pu.port, 10) || 80, method: "CONNECT",
+      path: `${host}:${port}`, headers: { host: `${host}:${port}` },
+    });
+    req.setTimeout(timeout, () => req.destroy(new Error("proxy connect timeout")));
+    req.on("connect", (res, socket) => {
+      if (res.statusCode === 200) { socket.unref(); resolve(socket); }
+      else { socket.destroy(); reject(new Error(`proxy CONNECT ${res.statusCode}`)); }
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+export function fetchText(url, { method = "GET", headers = {}, body, timeout = DEFAULT_TIMEOUT } = {}, depth = 0) {
+  let u;
+  try { u = new URL(url); } catch { return Promise.reject(new Error(`invalid URL: ${url}`)); }
+  const isHttps = u.protocol === "https:";
+  // A local proxy (clash/v2ray) may be the only route out; a localhost target
+  // must never go through it. --direct forces the same bypass for everything.
+  const proxy = FORCE_DIRECT || shouldBypassProxy(u.hostname) ? "" :
+    process.env.HTTPS_PROXY || process.env.https_proxy ||
+    process.env.HTTP_PROXY || process.env.http_proxy || "";
+  const mod = isHttps ? https : http;
+  return new Promise((resolve, reject) => {
+    let activeSocket = null;
+    let activeReq = null;
+    let settled = false;
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(val);
+    };
+    const timer = setTimeout(() => {
+      try { activeReq?.destroy(); } catch { /* already gone */ }
+      try { activeSocket?.destroy(); } catch { /* already gone */ }
+      finish(reject, new Error("timeout"));
+    }, timeout);
+    const opts = { method, headers: { "user-agent": UA, "accept-language": "zh-CN,zh;q=0.9,en;q=0.8", ...headers } };
+    const handler = (res) => {
+      // Follow up to 5 redirects ourselves (keeps the proxy tunnel intact).
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        if (depth >= 5) {
+          finish(reject, new Error(`too many redirects (>5) at ${url}`));
+          return;
+        }
+        const next = new URL(res.headers.location, url).toString();
+        // A redirect is a new host: re-check it, or `http://evil.test →
+        // http://169.254.169.254/` walks straight past the pre-flight guard.
+        if (!privateNetworkAllowed()) {
+          try { assertPublicUrl(next); } catch (e) {
+            finish(reject, new Error(`redirect blocked: ${e.message}`));
+            return;
+          }
+        }
+        fetchText(next, { method, headers, body, timeout }, depth + 1).then((v) => finish(resolve, v), (e) => finish(reject, e));
+        return;
+      }
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => finish(resolve, {
+        status: res.statusCode,
+        // Decode with the declared charset (header or <meta>): a GBK page read
+        // as UTF-8 comes back as a wall of U+FFFD and extraction then reports
+        // "empty content".
+        body: decodeBody(Buffer.concat(chunks), res.headers["content-type"] || ""),
+        finalUrl: url,
+      }));
+    };
+    if (proxy && isHttps) {
+      proxyConnect(proxy, u.hostname, u.port || 443, timeout).then((socket) => {
+        if (settled) { socket.destroy(); return; }
+        activeSocket = socket;
+        const req = mod.request({ ...opts, socket, servername: u.hostname, host: u.hostname, port: u.port || 443, path: u.pathname + u.search }, handler);
+        activeReq = req;
+        req.setTimeout(timeout, () => req.destroy(new Error("timeout")));
+        req.on("error", (e) => finish(reject, e));
+        if (body) req.write(body);
+        req.end();
+      }, (e) => finish(reject, e));
+    } else if (proxy) {
+      // Plain http:// through an HTTP proxy uses absolute-form request-URI.
+      let pu;
+      try { pu = new URL(proxy); } catch { pu = null; }
+      if (!pu) { finish(reject, new Error(`invalid proxy URL: ${proxy}`)); return; }
+      const req = http.request(
+        { ...opts, host: pu.hostname, port: parseInt(pu.port, 10) || 80, path: url, headers: { ...opts.headers, host: u.host } },
+        handler
+      );
+      activeReq = req;
+      req.setTimeout(timeout, () => req.destroy(new Error("timeout")));
+      req.on("error", (e) => finish(reject, e));
+      if (body) req.write(body);
+      req.end();
+    } else {
+      // DNS answers are checked at connect time too: `evil.test` resolving to
+      // 127.0.0.1 is the case a literal-host check cannot see.
+      const guardOpts = privateNetworkAllowed() ? {} : { lookup: makeSafeLookup() };
+      const req = mod.request(url, { ...opts, ...guardOpts }, handler);
+      activeReq = req;
+      req.setTimeout(timeout, () => req.destroy(new Error("timeout")));
+      req.on("error", (e) => finish(reject, e));
+      if (body) req.write(body);
+      req.end();
+    }
+  });
+}
+
+// --direct / EASY_WEB_SEARCH_DIRECT=1 ignore HTTPS_PROXY for every request.
+let FORCE_DIRECT = process.env.EASY_WEB_SEARCH_DIRECT === "1";
+export function setForceDirect(on = true) { FORCE_DIRECT = !!on; }
+
+// -------------------------------------------------- html → markdown ----
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", mdash: "—", ldquo: "“", rdquo: "”", lsquo: "‘", rsquo: "’", hellip: "…", copy: "©" };
+function decodeEntities(s) {
+  return s.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (m, e) => {
+    if (ENTITIES[e]) return ENTITIES[e];
+    if (e[0] === "#") {
+      const num = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return Number.isFinite(num) ? String.fromCodePoint(num) : m;
+    }
+    return m;
+  });
+}
+const inline = (s) =>
+  decodeEntities(s.replace(/<(script|style|noscript|svg)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<[^>]*>/g, "")).replace(/[ \t]+/g, " ").trim();
+
+export function htmlToMarkdown(html) {
+  let h = html
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, "")
+    .replace(/<(nav|header|footer|aside|form)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    // Footer/boilerplate blocks identified by id/class (ICP 备案, copyright…)
+    .replace(/<div[^>]*(?:id|class)=["'][^"']*(?:footer|copyright|icp|beian)[^"']*["'][^>]*>[\s\S]*?<\/div>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "");
+  const title = (h.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1];
+  const desc = (h.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i) ||
+                h.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']description["']/i) || [])[1];
+  h = h
+    .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lv, t) => `\n\n${"#".repeat(+lv)} ${inline(t)}\n\n`)
+    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_, t) => `\n- ${inline(t)}`)
+    .replace(/<\/(p|div|section|article|tr|blockquote|pre)>/gi, "\n\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<hr\s*\/?>/gi, "\n\n---\n\n")
+    .replace(/<[^>]*>/g, " ");
+  let text = decodeEntities(h).replace(/[ \t]+/g, " ").replace(/\n\s*\n\s*\n+/g, "\n\n").trim();
+  const meta = [];
+  if (title && title.trim()) meta.push(`# ${inline(title)}`);
+  if (desc) meta.push(`> ${inline(desc)}`);
+  if (meta.length) text = meta.join("\n\n") + "\n\n" + text;
+  return text;
+}
+
+// ---------------------------------------------------------------- main ----
+// ---------------------------------------------------- keyless MCP readers ----
+// exa and parallel both expose a free fetch tool over the same JSON-RPC shape
+// their search uses. They extract cleaner text than r.jina.ai and need no key.
+async function mcpFetchText(url, toolName, args, flags) {
+  const payload = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: toolName, arguments: args } };
+  const { status, body } = await fetchText(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "user-agent": "easy-websearch",
+    },
+    body: JSON.stringify(payload),
+    timeout: Math.max(flags.timeout, 20000),
+  });
+  if (status !== 200) return null;
+  let parsed = null;
+  if (body.includes("data:")) {
+    for (const line of body.split("\n")) {
+      if (!line.startsWith("data:")) continue;
+      try { const f = JSON.parse(line.slice(5).trim()); if (f?.result) parsed = f; } catch { /* partial */ }
+    }
+  }
+  if (!parsed) { try { parsed = JSON.parse(body); } catch { return null; } }
+  return parsed?.result?.content?.[0]?.text || null;
+}
+
+async function exaFetch(url, flags) {
+  const text = await mcpFetchText("https://mcp.exa.ai/mcp?tools=web_fetch_exa", "web_fetch_exa",
+    { urls: [url], maxCharacters: flags.maxChars }, flags);
+  if (!text || text.length < 100) return null;
+  // The reader prefixes "# Title\nURL: <url>" — keep it, it is useful context.
+  return { via: "exa-mcp", content: text };
+}
+
+async function parallelFetch(url, flags) {
+  const text = await mcpFetchText("https://search.parallel.ai/mcp", "web_fetch",
+    { urls: [url], objective: "extract the readable content of this page" }, flags);
+  if (!text) return null;
+  let inner;
+  try { inner = JSON.parse(text); } catch { return null; }
+  const hit = (inner.results || [])[0];
+  const content = (hit?.excerpts || []).join("\n\n").trim();
+  if (content.length < 100) return null;
+  return { via: "parallel-mcp", content: `${hit.title ? `# ${hit.title}\n\n` : ""}${content}` };
+}
+
+export async function fetchReadable(url, opts = {}) {
+  const flags = { timeout: DEFAULT_TIMEOUT, maxChars: 20000, ...opts };
+  // --direct also has to reach the transport, not just the option object.
+  if (flags.direct) setForceDirect(true);
+  // Refuse to be a proxy into the caller's own network. `fetch http://127.0.0.1:
+  // 6379/` used to be a working Redis probe; `--allow-private` (or
+  // EASY_WEB_SEARCH_ALLOW_PRIVATE=1) restores localhost access deliberately.
+  try {
+    assertPublicUrl(url);
+  } catch (e) {
+    return { ok: false, url, error: e.message };
+  }
+
+  // 1) Direct fetch + local extraction.
+  try {
+    const { status, body } = await fetchText(url, { timeout: flags.timeout });
+    if (status === 200 && /<\w+[\s\S]*>/.test(body)) {
+      const md = htmlToMarkdown(body);
+      if (md.length > 200) {
+        return { ok: true, via: "direct", url, chars: md.length, content: truncateText(md, flags.maxChars) };
+      }
+    }
+  } catch { /* direct fetch failed (blocked/timeout/empty) → reader fallback */ }
+
+  // 1b) Keyless MCP readers — cleaner than the jina reader, no key required.
+  for (const reader of [exaFetch, parallelFetch]) {
+    try {
+      const got = await reader(url, flags);
+      if (got) return { ok: true, via: got.via, url, chars: got.content.length, content: truncateText(got.content, flags.maxChars) };
+    } catch { /* try the next reader */ }
+  }
+
+  // 2) Firecrawl scrape (when FIRECRAWL_API_KEY is set) — higher quality
+  //    extraction than the reader fallback, uses the key's quota.
+  if (process.env.FIRECRAWL_API_KEY) {
+    try {
+      const { status, body } = await fetchText("https://api.firecrawl.dev/v1/scrape", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${process.env.FIRECRAWL_API_KEY}` },
+        body: JSON.stringify({ url, formats: ["markdown"] }),
+        timeout: flags.timeout,
+      });
+      const res = JSON.parse(body);
+      if (status === 200 && res.success !== false && res.data?.markdown && res.data.markdown.length > 100) {
+        return { ok: true, via: "firecrawl", url, chars: res.data.markdown.length, content: truncateText(res.data.markdown, flags.maxChars) };
+      }
+    } catch { /* firecrawl unavailable — fall through to reader */ }
+  }
+
+  // 3) r.jina.ai reader fallback (free, no key; rate-limited).
+  try {
+    const { status, body } = await fetchText(`https://r.jina.ai/${url}`, {
+      headers: { accept: "text/plain" }, timeout: flags.timeout,
+    });
+    if (status === 200 && body && body.trim().length > 100) {
+      return { ok: true, via: "r.jina.ai", url, chars: body.length, content: truncateText(body, flags.maxChars) };
+    }
+    return { ok: false, url, error: `direct + firecrawl extraction failed; reader fallback HTTP ${status} — the target site may have rejected the reader too (note: fetch targets HTML pages — read JSON/text endpoints directly)` };
+  } catch (e) {
+    // Both paths failed — report structured failure instead of crashing.
+    return { ok: false, url, error: `direct extraction failed; reader fallback: ${e.message} (note: fetch targets HTML pages — read JSON/text endpoints directly)` };
+  }
+}
+

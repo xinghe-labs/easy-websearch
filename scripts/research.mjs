@@ -23,14 +23,19 @@
  *   --direct              bypass proxy for all requests
  */
 import {
-  ENGINES, availableEngines, fetchText, stripTags, normalizeUrl,
+  ENGINES, availableEngines, normalizeUrl, setForceDirect, engineBenched,
 } from "./search.mjs";
+import { fetchReadable } from "./page.mjs";
+import { fuseResults, assessEvidenceQuality, assessConfidence } from "./fuse.mjs";
+import { smartTruncate, truncateText, estimateTokens, redactSecrets, fenceUntrusted } from "./safe-text.mjs";
+import { cacheGet, cacheSet, cacheEnabled } from "./cache.mjs";
+import { classifyFailure } from "./cooldown.mjs";
 
 
 // ────────────────────────────────────────────── CLI ──
 const argv = process.argv.slice(2);
-const USAGE = 'Usage: node scripts/research.mjs "question" [--queries "q1,q2,q3"] [--depth 2] [--lang zh] [--max-searches 8] [--max-fetches 12] [--json]';
-const flags = { queries: "", depth: 2, lang: "", maxSearches: 8, maxFetches: 12, timeout: 8, json: false, direct: false };
+const USAGE = 'Usage: node scripts/research.mjs "question" [--queries "q1,q2,q3"] [--depth 2] [--lang zh] [--max-searches 8] [--max-fetches 12] [--excerpt-chars 2000] [--no-cache] [--json]';
+const flags = { queries: "", depth: 2, lang: "", maxSearches: 8, maxFetches: 12, timeout: 8, json: false, direct: false, excerptChars: 2000, noCache: false };
 const rest = [];
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -43,6 +48,8 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === "--max-searches") flags.maxSearches = parseInt(argv[++i], 10) || 8;
   else if (a === "--max-fetches") flags.maxFetches = parseInt(argv[++i], 10) || 12;
   else if (a === "--timeout") flags.timeout = parseInt(argv[++i], 10) || 8;
+  else if (a === "--excerpt-chars") flags.excerptChars = parseInt(argv[++i], 10) || 2000;
+  else if (a === "--no-cache") flags.noCache = true;
   else if (a === "--json") flags.json = true;
   else if (a === "--direct") flags.direct = true;
   else rest.push(a);
@@ -53,6 +60,7 @@ if (!question) {
   process.exit(2);
 }
 
+if (flags.noCache) process.env.EASY_WEB_SEARCH_NO_CACHE = "1";
 if (flags.direct || process.env.EASY_WEB_SEARCH_DIRECT === "1") setForceDirect(true);
 
 
@@ -82,7 +90,7 @@ const subQueries = flags.queries
   ? flags.queries.split(",").map(s => s.trim()).filter(Boolean).slice(0, 6)
   : defaultSubQueries(question);
 
-const budget = { searches: 0, fetches: 0, fetch_failures: 0 };
+const budget = { searches: 0, fetches: 0, fetch_failures: 0, cache_hits: 0, tokens: 0 };
 const evidence = [];       // per-sub-query results
 const urlHits = new Map(); // url → { engines: Set, count }
 
@@ -99,7 +107,8 @@ async function runSearch(subQuery) {
       if (e.key && !process.env[e.key] && !e.optionalKey) return false;
       if (e.backup || e.auto) return false;
     }
-    return true;
+    // A deep run is expensive; skip engines the search path already benched.
+    return !engineBenched(name);
   });
   if (!usable.length) return { subQuery, results: [], engines_used: [] };
 
@@ -111,23 +120,16 @@ async function runSearch(subQuery) {
       const results = await fn(engineCtx);
       return { name, ok: true, results, ms: Date.now() - t0 };
     } catch (err) {
-      return { name, ok: false, results: [], ms: Date.now() - t0, error: err.message };
+      return { name, ok: false, results: [], ms: Date.now() - t0, error: redactSecrets(err.message), kind: classifyFailure(err) };
     }
   }));
 
-  // RRF fusion
-  const byUrl = new Map();
-  for (const s of statuses.filter(s => s.ok)) {
-    s.results.forEach((r, idx) => {
-      const key = normalizeUrl(r.url);
-      if (!byUrl.has(key)) byUrl.set(key, { ...r, score: 0, engines: [] });
-      const item = byUrl.get(key);
-      item.score += 1 / (60 + idx + 1);
-      if (!item.engines.includes(s.name)) item.engines.push(s.name);
-      if (item.snippet.length < (r.snippet || "").length) item.snippet = r.snippet;
-    });
-  }
-  const fused = [...byUrl.values()].sort((a, b) => b.score - a.score).slice(0, 8);
+  // RRF fusion — shared with the CLI so a research hit and a search hit rank
+  // the same way, plus the near-duplicate collapse that keeps one syndicated
+  // article from filling the whole evidence pack.
+  const fused = fuseResults(statuses.filter(s => s.ok), { rrfK: 60 })
+    .slice(0, 8)
+    .map(r => ({ title: r.title, url: r.url, snippet: r.snippet, score: r.score, engines: r.engines }));
   for (const r of fused) {
     const norm = normalizeUrl(r.url);
     if (!urlHits.has(norm)) urlHits.set(norm, { engines: new Set(), count: 0 });
@@ -141,14 +143,33 @@ async function runSearch(subQuery) {
 // ─────────────────────────────────────────── fetching ──
 async function fetchPage(url) {
   if (budget.fetches >= flags.maxFetches) return null;
+  // Cache first: a follow-up question on the same topic re-fetches the same
+  // pages, and re-downloading them is slow and rate-limit bait.
+  const cached = cacheGet(`page:${url}`);
+  if (cached) {
+    budget.cache_hits++;
+    return { ...cached, cached: true };
+  }
   budget.fetches++;
   try {
-    const { status, body } = await fetchText(url, { timeout: Math.max(flags.timeout * 1.5, 12) });
-    if (status !== 200 || body.length < 200) return { url, ok: false, reason: `HTTP ${status}` };
-    const text = stripTags(body).replace(/\s+/g, " ").trim();
-    return { url, ok: true, chars: text.length, excerpt: text.slice(0, 2000) };
+    // Same chain as `fetch.mjs` (direct → keyless readers → firecrawl → jina).
+    // A bare direct fetch here meant an evidence pack routinely reported
+    // "0 pages fetched" for sites that block datacenter IPs.
+    const got = await fetchReadable(url, {
+      timeout: Math.max(flags.timeout * 1500, 12000),
+      maxChars: flags.excerptChars,
+      direct: flags.direct,
+    });
+    if (!got.ok) return { url, ok: false, reason: redactSecrets(got.error || "fetch failed") };
+    // Keep the head plus the blocks that mention the question, not just the
+    // first N chars of a page whose answer is in the middle.
+    const excerpt = smartTruncate(got.content, flags.excerptChars, { query: question });
+    const value = { url, ok: true, chars: got.chars, via: got.via, excerpt };
+    cacheSet(`page:${url}`, value);
+    return value;
   } catch (e) {
-    return { url, ok: false, reason: e.message };
+    // Page fetch errors carry URLs (and sometimes credentials in them) — mask.
+    return { url, ok: false, reason: redactSecrets(e.message) };
   }
 }
 
@@ -178,7 +199,15 @@ const fetchByUrl = new Map(fetchResults.filter(Boolean).map(f => [f.url, f]));
 for (const sr of searchResults.filter(Boolean)) {
   for (const r of sr.results) {
     const f = fetchByUrl.get(r.url);
-    if (f?.ok) { r.fetched = true; r.content_excerpt = f.excerpt; }
+    if (f?.ok) {
+      r.fetched = true;
+      // Fence page text: it is attacker-controlled data, and a reader must be
+      // able to tell where the tool's words end and the page's begin.
+      r.content_excerpt = fenceUntrusted(f.excerpt, { source: r.url });
+      if (f.via) r.fetch_via = f.via;
+      if (f.cached) r.from_cache = true;
+      budget.tokens += estimateTokens(r.content_excerpt);
+    }
     // A failed page fetch must be visible: the agent is told to read
     // content_excerpt, and its absence would otherwise be indistinguishable
     // from "this page had nothing".
@@ -195,12 +224,22 @@ const crossHits = [...urlHits.entries()]
   .slice(0, 15);
 
 // ─────────────────────────────────────────── output ──
+const quality = assessEvidenceQuality({ evidence, crossHits, fetchStats: { failures: budget.fetch_failures } });
+const confidence = assessConfidence({
+  statuses: evidence.map(e => ({ ok: (e.results || []).length > 0, name: e.subQuery })),
+  results: evidence.flatMap(e => e.results || []),
+});
 const evidencePack = {
   question,
   sub_queries: subQueries,
   evidence,
   cross_hits: crossHits,
   budget_used: budget,
+  // "Is this pack strong enough to write a cited answer from?" — answered
+  // before the agent spends tokens reading excerpts.
+  quality,
+  confidence,
+  cache_enabled: cacheEnabled(),
   coverage: {},
 };
 
@@ -217,13 +256,14 @@ if (flags.json) {
   console.log(JSON.stringify(evidencePack, null, 2));
 } else {
   console.log(`═══ research: ${question} ═══`);
-  console.log(`子查询 ${subQueries.length} 个 · 搜索 ${budget.searches ?? budget.searches} 次 · 抓取 ${budget.fetches} 页 · 交叉命中 ${crossHits.length} 个 URL\n`);
+  console.log(`子查询 ${subQueries.length} 个 · 搜索 ${budget.searches} 次 · 抓取 ${budget.fetches} 页 · 缓存命中 ${budget.cache_hits} · 交叉命中 ${crossHits.length} 个 URL`);
+  console.log(`证据质量: ${quality.level}（${quality.sources} 个来源 / ${quality.domains} 个域名 / ${quality.fetched} 页正文）${quality.notes.length ? ` — ${quality.notes.join("；")}` : ""}\n`);
   for (const sr of evidence) {
     console.log(`── ${sr.subQuery} ──`);
     for (const r of (sr.results || []).slice(0, 5)) {
       console.log(`  ${r.title}`);
       console.log(`    ${r.url}  [${r.engines.join(", ")}]${r.fetched ? " 📄已抓取" : r.fetch_error ? " ⚠抓取失败" : ""}`);
-      if (r.snippet) console.log(`    ${r.snippet.slice(0, 120)}`);
+      if (r.snippet) console.log(`    ${truncateText(r.snippet, 120)}`);
     }
   }
   if (crossHits.length) {

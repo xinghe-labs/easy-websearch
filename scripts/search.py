@@ -36,11 +36,43 @@ import urllib.parse
 from http.cookiejar import CookieJar
 from urllib.request import BaseHandler, HTTPCookieProcessor, ProxyHandler, build_opener
 
+# Shared with the Node twin (scripts/fuse.mjs, cooldown.mjs, safe-text.mjs):
+# ranking, failure classification and text safety live in one place so the CLI,
+# research and the MCP server cannot drift apart again.
+import cooldown as cd
+import fuse as fusion
+import safe_text
+import serp_fallback
 from extra_engines import build_extra_engines
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 RRF_K = 60
+
+# Env aliases: the same key is often exported under a different name than the
+# one we read (KIMI_API_KEY vs MOONSHOT_API_KEY, GOOGLE_CSE_API_KEY vs
+# GOOGLE_API_KEY). Copying the alias onto the canonical name when the canonical
+# one is unset keeps availability checks, doctor and the engine itself in
+# agreement — otherwise doctor says "no key" while the user's key sits in the
+# shell under the other name.
+KEY_ALIASES = {
+    "MOONSHOT_API_KEY": ("KIMI_API_KEY",),
+    "GOOGLE_API_KEY": ("GOOGLE_CSE_API_KEY",),
+    "S2_API_KEY": ("SEMANTIC_SCHOLAR_API_KEY",),
+}
+
+
+def apply_key_aliases(env=None):
+    env = os.environ if env is None else env
+    for canonical, aliases in KEY_ALIASES.items():
+        if env.get(canonical):
+            continue
+        found = next((alias for alias in aliases if env.get(alias)), None)
+        if found:
+            env[canonical] = env[found]
+
+
+apply_key_aliases()
 
 # Academic indexes only pay off for academic questions. For everything else they
 # answer a multi-word query with one keyword and inject unrelated papers
@@ -190,28 +222,33 @@ def strip_tags(s):
     return re.sub(r"\s+", " ", html.unescape(s)).strip()
 
 
-# Tracking parameters that never change the document — dropping them is what
-# lets two URLs for the same article fuse into one hit. CSDN
-# (ops_request_misc / request_id / biz_id) and Alibaba/WeChat share links
-# produced real duplicates in testing.
-TRACKING_PARAM = re.compile(
-    r"^(utm_|ref|fbclid|gclid|msclkid|yclid|ops_request_misc|request_id|biz_id"
-    r"|spm|scm|scene|isappinstalled|clicktime|enterid|share_token|share_source"
-    r"|from_source|trk)",
-    re.I,
-)
-
-
 def normalize_url(u):
-    try:
-        x = urllib.parse.urlsplit(u)
-        query = [(k, v) for k, v in urllib.parse.parse_qsl(x.query)
-                 if not TRACKING_PARAM.match(k)]
-        s = urllib.parse.urlunsplit((x.scheme, x.netloc.lower(), x.path,
-                                     urllib.parse.urlencode(query), ""))
-        return s.rstrip("/")
-    except ValueError:
-        return u
+    """Canonical dedupe key — see fuse.normalize_url (tracking params, fragment).
+
+    The old prefix regex swallowed real parameters ("reference" matched "ref",
+    "scenario" matched "scene"), so two genuinely different pages could collide.
+    """
+    return fusion.normalize_url(u)
+
+
+def _sanitize_results(results):
+    """One place where every engine's output is made safe to print.
+
+    Engines truncate with `text[:400]`, which can split a surrogate pair (or
+    leave a lone surrogate from a JSON escape) and hand the caller a string it
+    cannot encode. Sanitising centrally covers all ~70 engines at once.
+    """
+    out = []
+    for r in results or []:
+        url = (r or {}).get("url") or ""
+        if not url:
+            continue
+        out.append({
+            "title": safe_text.truncate_text((r.get("title") or url), 300),
+            "url": url,
+            "snippet": safe_text.truncate_text(r.get("snippet") or "", 400),
+        })
+    return out
 
 
 def build_query(args):
@@ -259,6 +296,11 @@ def _parse_ddg_html(ctx, body):
     if not results:
         if re.search(r"anomaly|challenge|captcha", body, re.I):
             raise RuntimeError("blocked (anomaly page)")
+        if not results:
+            # Layout changed: try a generic anchor harvest before
+            # declaring failure — it also earns the engine a cooldown.
+            results = serp_fallback.generic_serp_hits(
+                body, ignore_hosts=("duckduckgo.com", "duck.co",), base="https://duckduckgo.com")
         raise RuntimeError("no results parsed")
     return results
 
@@ -280,6 +322,11 @@ def _parse_ddg_lite(ctx, body):
     if not results:
         if re.search(r"anomaly|challenge|captcha", body, re.I):
             raise RuntimeError("blocked (anomaly page)")
+        if not results:
+            # Layout changed: try a generic anchor harvest before
+            # declaring failure — it also earns the engine a cooldown.
+            results = serp_fallback.generic_serp_hits(
+                body, ignore_hosts=("duckduckgo.com", "duck.co",), base="https://duckduckgo.com")
         raise RuntimeError("no results parsed")
     return results
 
@@ -308,6 +355,8 @@ def engine_ddg(ctx):
             else:
                 # lite serves a GET form; the html UIs take a POST form.
                 status, body = http_text(url + qs, timeout=ctx["timeout"])
+            if status == 202:
+                raise RuntimeError("ddg anti-bot challenge (HTTP 202) — retry later")
             if status != 200:
                 raise RuntimeError(f"HTTP {status}")
             return parse(ctx, body)
@@ -454,6 +503,11 @@ def _parse_bing_results(ctx, body):
             continue
         results.append({"title": title, "url": url, "snippet": snip})
     if not results:
+        if not results:
+            # Layout changed: try a generic anchor harvest before
+            # declaring failure — it also earns the engine a cooldown.
+            results = serp_fallback.generic_serp_hits(
+                body, ignore_hosts=("bing.com", "microsoft.com", "msn.com", "live.com",), base="https://www.bing.com")
         raise RuntimeError("no results parsed")
     return results
 
@@ -829,13 +883,18 @@ def engine_keenable(ctx):
 
 
 def engine_firecrawl(ctx):
-    payload = {"query": ctx["query"], "limit": min(ctx["n"], 20),
-               "scrapeOptions": {"formats": ["markdown"]}}
-    status, body = http_text("https://api.firecrawl.dev/v1/search", method="POST",
+    # v2 is the current search API (v1 is retired). No scrapeOptions: we only
+    # show title/url/description, and scraping every hit multiplies latency and
+    # credit spend for text nobody reads.
+    payload = {"query": ctx["query"], "limit": min(ctx["n"], 20), "sources": ["web"]}
+    headers = {"content-type": "application/json"}
+    key = ctx["env"].get("FIRECRAWL_API_KEY")
+    # Keyless is allowed at a low rate limit — the key only raises it.
+    if key:
+        headers["authorization"] = f"Bearer {key}"
+    status, body = http_text("https://api.firecrawl.dev/v2/search", method="POST",
                              data=json.dumps(payload).encode(),
-                             headers={"content-type": "application/json",
-                                      "authorization": f"Bearer {ctx['env']['FIRECRAWL_API_KEY']}"},
-                             timeout=ctx["timeout"])
+                             headers=headers, timeout=ctx["timeout"])
     if status != 200:
         raise RuntimeError(f"HTTP {status}")
     res = parse_json(body)
@@ -843,7 +902,7 @@ def engine_firecrawl(ctx):
         raise RuntimeError(res.get("error") or "firecrawl error")
     items = res.get("data") if isinstance(res.get("data"), list) else (res.get("data") or {}).get("web", [])
     return [{"title": r.get("title") or r["url"], "url": r["url"],
-             "snippet": (r.get("description") or r.get("markdown") or "")[:400]}
+             "snippet": safe_text.truncate_text(r.get("description") or r.get("markdown") or "", 400)}
             for r in items if r.get("url")]
 
 
@@ -971,6 +1030,11 @@ def _parse_baidu_results(ctx, body):
             continue
         results.append({"title": title, "url": html.unescape(m.group(1)), "snippet": ""})
     if not results:
+        if not results:
+            # Layout changed: try a generic anchor harvest before
+            # declaring failure — it also earns the engine a cooldown.
+            results = serp_fallback.generic_serp_hits(
+                body, ignore_hosts=("baidu.com", "bdstatic.com",), base="https://www.baidu.com")
         raise RuntimeError("no results parsed")
     return results
 
@@ -1090,6 +1154,11 @@ def engine_sogou_web(ctx):
         results.append({"title": title, "url": html.unescape(m.group(1)),
                         "snippet": _snippet_after(body, m.end())})
     if not results:
+        if not results:
+            # Layout changed: try a generic anchor harvest before
+            # declaring failure — it also earns the engine a cooldown.
+            results = serp_fallback.generic_serp_hits(
+                body, ignore_hosts=("sogou.com", "sogoucdn.com",), base="https://www.sogou.com")
         raise RuntimeError("no results parsed")
     tops = results[: ctx["n"]]
     urls = _resolve_sogou_links([r["url"] for r in tops], ctx["timeout"],
@@ -1113,6 +1182,11 @@ def _parse_so360_desktop(ctx, body):
         results.append({"title": title, "url": html.unescape(m.group(1)),
                         "snippet": strip_tags(desc.group(1))[:300] if desc else ""})
     if not results:
+        if not results:
+            # Layout changed: try a generic anchor harvest before
+            # declaring failure — it also earns the engine a cooldown.
+            results = serp_fallback.generic_serp_hits(
+                body, ignore_hosts=("so.com", "360.cn", "qhimg.com",), base="https://www.so.com")
         raise RuntimeError("no results parsed")
     return results
 
@@ -1139,6 +1213,11 @@ def _parse_so360_mobile(ctx, body):
         results.append({"title": title, "url": url,
                         "snippet": strip_tags(sm.group(1))[:300] if sm else ""})
     if not results:
+        if not results:
+            # Layout changed: try a generic anchor harvest before
+            # declaring failure — it also earns the engine a cooldown.
+            results = serp_fallback.generic_serp_hits(
+                body, ignore_hosts=("so.com", "360.cn", "qhimg.com",), base="https://www.so.com")
         raise RuntimeError("no results parsed")
     return results
 
@@ -1192,6 +1271,11 @@ def engine_sogou_weixin(ctx):
             continue
         results.append({"title": title, "url": html.unescape(m.group(1)), "snippet": ""})
     if not results:
+        if not results:
+            # Layout changed: try a generic anchor harvest before
+            # declaring failure — it also earns the engine a cooldown.
+            results = serp_fallback.generic_serp_hits(
+                body, ignore_hosts=("sogou.com", "sogoucdn.com",), base="https://weixin.sogou.com")
         raise RuntimeError("no results parsed")
     urls = _resolve_sogou_links([r["url"] for r in results[: ctx["n"]]], ctx["timeout"],
                                 base="https://weixin.sogou.com")
@@ -1607,7 +1691,7 @@ ENGINES = {
     "context7": (engine_context7, None, frozenset({"auto"})),
     # Keyless degoog public instance — Google results.
     "degoog": (engine_degoog, None, frozenset()),
-    "firecrawl": (engine_firecrawl, "FIRECRAWL_API_KEY", frozenset()),
+    "firecrawl": (engine_firecrawl, "FIRECRAWL_API_KEY", frozenset({"optional_key", "keyed_default"})),
     "bocha": (engine_bocha, "BOCHA_API_KEY", frozenset()),
     "metaso": (engine_metaso, "METASO_API_KEY", frozenset()),
     "linkup": (engine_linkup, "LINKUP_API_KEY", frozenset()),
@@ -1655,7 +1739,11 @@ def route_auto(query: str, env: dict | None = None) -> dict:
     """Query-intent routing: auto tier engines join on strong signals only."""
     add = []
     q = query.lower()
-    if re.search(r"github|gitee|开源仓库|源码|repo\b|open[- ]?source", q):
+    # A query naming a code host wants repos, not blog posts. "github 教程" used
+    # to route juejin/csdn too and the first page was 掘金 articles about GitHub
+    # instead of the repos themselves.
+    repo_query = bool(re.search(r"github|gitee|开源仓库|源码|repo\b|open[- ]?source", q))
+    if repo_query:
         add.append("github")
         # Gitee anonymous search is empty (engine-notes v1.9) — only route when tokened.
         if env and env.get("GITEE_TOKEN"):
@@ -1674,7 +1762,7 @@ def route_auto(query: str, env: dict | None = None) -> dict:
     # harmful elsewhere (a medical query returned "React 面试题" from juejin).
     if re.search(r"编程|代码|程序员|开发者|教程|报错|调试|\bbug\b|算法|面试|框架|源码|数据库|\bsql\b|docker|k8s|kubernetes|linux|\bgit\b|\bapi\b|\bsdk\b|javascript|typescript|python|\bjava\b|golang|\brust\b|\breact\b|\bvue\b|node\.?js|webpack|vite|\bcss\b|\bhtml\b|掘金|juejin|csdn|机器学习|深度学习|大模型|\bllm\b|模型部署|神经网络", q):
         add.extend(["juejin", "csdn"])
-    if re.search(r"huggingface|数据集|dataset|模型权重|model weights|safetensors|embedding 模型", q):
+    if re.search(r"huggingface|数据集|dataset|模型权重|safetensors", q):
         add.append("huggingface")
     # Repo Q&A: only when the query actually names an owner/repo.
     if re.search(r"github|仓库|源码|实现|架构|internals|architecture|codebase", q) \
@@ -1740,19 +1828,38 @@ def _rotation_expired(deadline: float) -> bool:
     return time.time() >= deadline
 
 
+def engine_tier(name: str) -> str:
+    """Which tier an engine belongs to, from its registry entry alone.
+
+    Drives both --help grouping and the default pool, so the help text cannot
+    drift from what actually runs.
+    """
+    _, key, flags = ENGINES[name]
+    if "backup" in flags:
+        return "opt-in"
+    if key and ("optional_key" not in flags or "keyed_default" in flags):
+        return "need a key"
+    if "auto" in flags:
+        return "on intent"
+    return "always on"
+
+
 def engine_groups() -> dict:
     """Grouped engine names for --help, derived from the registry."""
     groups = {"always on": [], "on intent": [], "opt-in": [], "need a key": []}
-    for name, (_fn, key, flags) in ENGINES.items():
-        if "backup" in flags:
-            groups["opt-in"].append(name)
-        elif "auto" in flags:
-            groups["on intent"].append(name)
-        elif key and "optional_key" not in flags:
-            groups["need a key"].append(name)
-        else:
-            groups["always on"].append(name)
+    for name in ENGINES:
+        groups[engine_tier(name)].append(name)
     return groups
+
+
+def _engine_usable(name, env) -> bool:
+    """Can this engine actually run right now? (key present, or keyless/optional)"""
+    _, key, flags = ENGINES[name]
+    if key is None or env.get(key):
+        return True
+    # A keyed engine needs its key. Keyed-default engines additionally stay out
+    # of the default pool while only their tiny anonymous tier is available.
+    return "optional_key" in flags and "keyed_default" not in flags
 
 
 def available_engines(filter_str, env):
@@ -1760,39 +1867,42 @@ def available_engines(filter_str, env):
         names = [s.strip() for s in filter_str.split(",") if s.strip()]
         return [(n, ENGINES[n][0]) for n in names if n in ENGINES]
 
-    def usable(name):
-        _, key, flags = ENGINES[name]
-        return key is None or env.get(key) or "optional_key" in flags
-
     engines = [name for name in ENGINES
-               if "backup" not in ENGINES[name][2]
-               and "auto" not in ENGINES[name][2]
-               and usable(name)]
+               if engine_tier(name) not in ("on intent", "opt-in") and _engine_usable(name, env)]
     # Opt-in backups via env (comma-separated), e.g. EASY_WEB_SEARCH_ENGINES=anysearch,keenable
     opt_in = [s.strip() for s in os.environ.get(BACKUP_ENGINES_ENV, "").split(",")
               if s.strip() in ENGINES and "backup" in ENGINES[s.strip()][2]]
     for name in opt_in:
         if name not in engines:
             engines.append(name)
-    return [(name, ENGINES[name][0]) for name in engines if usable(name)]
+    return [(name, ENGINES[name][0]) for name in engines if _engine_usable(name, env)]
 
 
 # ---------------------------------------------------------------- fusion ----
 def fuse(engine_results):
-    by_url = {}
-    for name, results in engine_results:
-        for idx, r in enumerate(results):
-            key = normalize_url(r["url"])
-            item = by_url.setdefault(key, {**r, "score": 0.0, "engines": [], "ranks": []})
-            # Prefer the already-clean URL for display/citation when one arrives.
-            if item.get("url") != key and r["url"] == key:
-                item["url"] = r["url"]
-            item["score"] += 1 / (RRF_K + idx + 1)
-            item["engines"].append(name)
-            item["ranks"].append(idx + 1)
-            if len(item["snippet"]) < len(r["snippet"]):
-                item["snippet"] = r["snippet"]
-    return sorted(by_url.values(), key=lambda x: -x["score"])
+    """Reciprocal Rank Fusion — see fuse.fuse_results (shared with research)."""
+    return fusion.fuse_results(engine_results, rrf_k=RRF_K)
+
+
+# ---------------------------------------------------- multi-key pools ----
+# A keyed engine reads its credential from ctx["env"], so a pool is installed
+# there: EASY_WEB_SEARCH_<ENGINE>_KEYS="k1,k2,k3" (or the key's own variable
+# holding several values) becomes a rotation list. One exhausted key then no
+# longer disables the engine for everyone.
+KEY_POOLS = {}  # env var name -> [key, ...]
+
+
+def build_key_pools(env):
+    """Resolve multi-key pools once per run (see cooldown.parse_key_list)."""
+    pools = {}
+    for name, (_fn, key_env, _flags) in ENGINES.items():
+        if not key_env:
+            continue
+        raw = env.get(cd.pool_env_name(name)) or env.get(key_env) or ""
+        keys = cd.parse_key_list(raw)
+        if len(keys) > 1:
+            pools[key_env] = keys
+    return pools
 
 
 # ------------------------------------------------------- cooldown ----
@@ -1818,6 +1928,23 @@ def _load_cooldowns() -> dict:
             return state if isinstance(state, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+_BENCH_CACHE = None
+
+
+def engine_benched(name: str) -> bool:
+    """Is this engine currently benched? Read-only, cached per process.
+
+    `search` honours cooldowns inside its own run; `research` needs the same
+    answer before it picks an engine pool, or a deep run keeps spending seconds
+    on engines the last failure already proved dead.
+    """
+    global _BENCH_CACHE
+    if _BENCH_CACHE is None:
+        _BENCH_CACHE = _load_cooldowns()
+    entry = _BENCH_CACHE.get(name) or {}
+    return cd.as_int(entry.get("until")) > time.time() * 1000
 
 
 def _save_cooldowns(state: dict) -> None:
@@ -1846,6 +1973,10 @@ def main():
                    help="quick lookup: ddg, bing, examcp, parallelmcp")
     p.add_argument("--direct", action="store_true",
                    help="bypass any proxy for all engines")
+    p.add_argument("--no-dedupe", dest="no_dedupe", action="store_true",
+                   help="keep near-duplicate hits (syndicated copies)")
+    p.add_argument("--max-per-domain", dest="max_per_domain", type=int, default=None,
+                   help="cap hits per site in the head of the list (default 3, 0 = off)")
     p.add_argument("--json", action="store_true")
     groups = engine_groups()
     epilog = "\n".join(f"  {label:<11} {', '.join(names)}"
@@ -1876,6 +2007,11 @@ def main():
         set_force_direct(True)
     if not args.engine and _cfg.get("engines"):
         args.engine = _cfg["engines"]
+    # Default 3, config-overridable, flag wins — same precedence as the node twin.
+    if args.max_per_domain is None:
+        args.max_per_domain = _cfg.get("maxPerDomain", 3)
+    if not args.no_dedupe and _cfg.get("noDedupe"):
+        args.no_dedupe = True
 
     env = {k: os.environ[k] for k in
            ("BRAVE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "EXA_API_KEY",
@@ -1925,7 +2061,7 @@ def main():
     state = {} if args.no_cooldown else _load_cooldowns()
     now_ms = int(time.time() * 1000)
     names = [n for n, _ in engines]
-    in_cooldown = [n for n in names if state.get(n, {}).get("until", 0) > now_ms]
+    in_cooldown = [n for n in names if cd.as_int((state.get(n) or {}).get("until")) > now_ms]
     cooldown_skipped = []
     if not args.engine:
         routed = route_auto(ctx["query"], env)
@@ -1941,9 +2077,50 @@ def main():
         pass  # --no-cooldown implies skip routing too (clean state)
     if not args.engine and in_cooldown and len(in_cooldown) < len(engines):
         for n in in_cooldown:
-            cooldown_skipped.append({"name": n, "ok": False, "count": 0, "ms": 0,
-                                     "error": f"skipped (cooldown: {state[n].get('reason', 'recent failure')})"})
+            entry = state.get(n) or {}
+            kind = entry.get("kind") or cd.UNKNOWN
+            mins = max(0, (cd.as_int(entry.get("until")) - now_ms) // 60000)
+            cooldown_skipped.append({
+                "name": n, "ok": False, "count": 0, "ms": 0, "kind": kind,
+                "error": (f"skipped (cooldown {mins}m, {cd.describe_kind(kind)}: "
+                          f"{entry.get('reason', 'recent failure')})"),
+            })
         engines = [(n, fn) for n, fn in engines if n not in in_cooldown]
+
+    key_pools = build_key_pools(env)
+
+    def _persist_key_state(next_state):
+        state["__keys"] = next_state
+        if not args.no_cooldown:
+            _save_cooldowns(state)
+
+    def run_engine(name, fn):
+        """One engine, one timeout, one classification. A keyed engine with a
+        pool retries on the next key when (and only when) the failure is about
+        the key."""
+        key_env = (ENGINES.get(name) or (None, None, None))[1]
+        keys = key_pools.get(key_env) if key_env else None
+        if not keys:
+            return fn(ctx), 1
+        # Threads share ctx; each attempt needs its own env view.
+        engine_ctx = {**ctx, "env": {**ctx["env"]}}
+        pool = cd.KeyPool(state=state.get("__keys") or {}, persist=_persist_key_state)
+
+        def attempt(key, _idx):
+            engine_ctx["env"][key_env] = key
+            return fn(engine_ctx)
+
+        res = cd.with_key_retry(keys, attempt, pool=pool)
+        # How many keys were actually tried — surfaced in JSON so a caller can
+        # tell "one attempt" from "we already burned the backup key".
+        attempts = sum(1 for t in res["tried"] if "skipped" not in t) + (1 if res["ok"] else 0)
+        if res["ok"]:
+            return res["value"], attempts
+        err = res["error"] if res["error"] is not None else RuntimeError(
+            "all configured keys are in cooldown")
+        # Metadata rides on a wrapper type: the original error stays reachable as
+        # .cause, so classification still sees its status and message.
+        raise cd.EngineFailure(str(err), cause=err, attempts=attempts) from err
 
     statuses = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(engines)) as ex:
@@ -1951,16 +2128,26 @@ def main():
         for name, fn in engines:
             # Record t0 at submit time — fut.result() only returns after the
             # work is done, so timing around it always reports ~0ms.
-            futures[ex.submit(fn, ctx)] = (name, time.time())
+            futures[ex.submit(run_engine, name, fn)] = (name, time.time())
         for fut in concurrent.futures.as_completed(futures):
             name, t0 = futures[fut]
             try:
-                results = fut.result()
+                raw, attempts = fut.result()
+                results = _sanitize_results(raw)
                 statuses.append({"name": name, "ok": True, "count": len(results),
-                                 "ms": int((time.time() - t0) * 1000), "results": results, "error": ""})
-            except Exception as e:
+                                 "ms": int((time.time() - t0) * 1000), "results": results, "error": "",
+                                 **({"attempts": attempts} if attempts > 1 else {})})
+            except Exception as e:  # noqa: BLE001 - one engine must not kill the run
                 statuses.append({"name": name, "ok": False, "count": 0,
-                                 "ms": int((time.time() - t0) * 1000), "results": [], "error": str(e)})
+                                 "ms": int((time.time() - t0) * 1000), "results": [],
+                                 # Error strings end up in JSON, logs and bug
+                                 # reports — mask credentials.
+                                 "error": safe_text.redact_secrets(str(e)),
+                                 "kind": cd.classify_failure(e),
+                                 **(({"reset_ms": e.reset_ms} if e.reset_ms else {})
+                                    if isinstance(e, cd.EngineFailure) else {}),
+                                 **(({"attempts": e.attempts} if e.attempts > 1 else {})
+                                    if isinstance(e, cd.EngineFailure) else {})})
 
     ok_results = [(s["name"], s["results"]) for s in statuses if s["ok"]]
 
@@ -1968,30 +2155,38 @@ def main():
     # an engine that keeps answering with zero hits is benched too — a dead
     # upstream (searxng whose own backends are rate-limited) should stop taking a
     # slot on every run instead of costing seconds for nothing.
-    COOLDOWN_MS_EMPTY = 5 * 60 * 1000
     EMPTY_STREAK_LIMIT = 2
     dirty = False
     for s in statuses:
+        raw_prev = state.get(s["name"])
+        prev = raw_prev if isinstance(raw_prev, dict) else {}
         if s["ok"] and s["count"] > 0:
             if s["name"] in state:
                 del state[s["name"]]
                 dirty = True
         elif s["ok"]:
-            zeros = int(state.get(s["name"], {}).get("zeros") or 0) + 1
+            zeros = cd.as_int(prev.get("zeros")) + 1
             if zeros >= EMPTY_STREAK_LIMIT:
-                state[s["name"]] = {"until": now_ms + COOLDOWN_MS_EMPTY,
+                state[s["name"]] = {"until": now_ms + cd.cooldown_ms_for(cd.EMPTY),
                                     "reason": f"no results in {zeros} consecutive queries",
-                                    "zeros": zeros}
+                                    "zeros": zeros, "kind": cd.EMPTY}
                 dirty = True
-            elif state.get(s["name"], {}).get("zeros") != zeros:
-                state[s["name"]] = {**state.get(s["name"], {}), "zeros": zeros}
+            elif prev.get("zeros") != zeros:
+                state[s["name"]] = {**prev, "zeros": zeros}
                 dirty = True
-        elif state.get(s["name"], {}).get("until", 0) < now_ms + COOLDOWN_MS_MAX:
-            # Escalating cooldown: first failure 2 min (transient blips), repeats 10 min.
-            failures = int(state.get(s["name"], {}).get("failures") or 0) + 1
-            ms = COOLDOWN_MS_FIRST if failures == 1 else COOLDOWN_MS_MAX
-            state[s["name"]] = {"until": now_ms + ms,
-                                "reason": s["error"][:120], "failures": failures}
+        else:
+            # Bench by failure kind: a dead key is hours, a 429 follows
+            # Retry-After, a captcha is minutes. Never shorten a longer bench
+            # already in place (a fresh timeout must not revive a 6h auth ban).
+            kind = s.get("kind") or cd.classify_failure(s.get("error") or "")
+            failures = cd.as_int(prev.get("failures")) + 1
+            ms = cd.cooldown_ms_for(kind, failures, s.get("reset_ms"))
+            state[s["name"]] = {
+                "until": max(cd.as_int(prev.get("until")), now_ms + ms),
+                "reason": safe_text.one_line(s.get("error") or "", 120),
+                "failures": failures,
+                "kind": kind,
+            }
             dirty = True
     if dirty and not args.no_cooldown:
         _save_cooldowns(state)
@@ -2034,7 +2229,19 @@ def main():
         ranked = [r for r in ranked
                   if (not sites or any(_in(_host(r["url"]), d) for d in sites))
                   and not any(_in(_host(r["url"]), d) for d in excluded)]
-    fused = [r for r in ranked if not _is_off_topic_scraped_hit(r, ctx["query"])][: args.num]
+    # RRF only merges identical URLs. The same article on a mirror, a
+    # syndication partner and a content farm is still three hits eating three
+    # slots, so collapse near-duplicates before the final slice.
+    if not args.no_dedupe:
+        ranked = fusion.dedupe_near_duplicates(ranked)
+    filtered = [r for r in ranked if not _is_off_topic_scraped_hit(r, ctx["query"])]
+    # One site winning on volume is not the same as one site being right; the
+    # overflow moves to the end instead of being dropped.
+    fused = fusion.diversify_by_domain(filtered, max_per_domain=args.max_per_domain)[: args.num]
+    confidence = fusion.assess_confidence(
+        statuses=[{"ok": st["ok"], "kind": st.get("kind")} for st in statuses],
+        results=fused,
+    )
 
     answered = [st for st in statuses if st["ok"]]
     failed_engines = [st["name"] for st in statuses if not st["ok"]]
@@ -2047,12 +2254,21 @@ def main():
             # "everything broke" without walking the engines array.
             "ok": bool(fused),
             "all_failed": all_failed,
+            # How much corroboration this hit list has. The tool never hides
+            # results; the caller decides what a "low" is worth.
             "engines_ok": [st["name"] for st in answered],
             "engines_failed": failed_engines,
-            "engines": [{k: s[k] for k in ("name", "ok", "count", "ms", "error", "note") if k in s} for s in all_engines],
+            "engines": [{k: s[k] for k in ("name", "ok", "count", "ms", "error", "note", "kind") if k in s}
+                        | ({"reset_ms": s["reset_ms"]} if s.get("reset_ms") else {})
+                        | ({"attempts": s["attempts"]} if s.get("attempts", 0) > 1 else {})
+                        for s in all_engines],
+            # Same field order as the node twin so a diff of the two outputs
+            # reads clean.
+            "confidence": confidence,
             "results": [{"rank": i + 1, "title": r["title"], "url": r["url"],
                          "snippet": r["snippet"], "score": round(r["score"], 4),
-                         "engines": r["engines"]}
+                         "engines": r["engines"],
+                         **({"duplicates": r["duplicates"]} if r.get("duplicates") else {})}
                         for i, r in enumerate(fused)],
         }, ensure_ascii=False, indent=2))
         if all_failed:
@@ -2061,7 +2277,9 @@ def main():
         lines = "\n  ".join(
             f"{s['name']}: {s['count']} results in {s['ms']}ms" + (f" [{s['note']}]" if s.get('note') else "") if s["ok"]
             else f"{s['name']}: {s['error']}" if s["error"].startswith("skipped")
-            else f"{s['name']}: FAILED ({s['error']}) in {s['ms']}ms" for s in all_engines)
+            else (f"{s['name']}: FAILED ({s['error']}) in {s['ms']}ms"
+                  + (f" [{cd.describe_kind(s['kind'])}]" if s.get("kind") else ""))
+            for s in all_engines)
         print(f"engines:\n  {lines}\n")
         if not fused:
             print("No results from any engine.", file=sys.stderr)
@@ -2070,7 +2288,7 @@ def main():
             print(f"{i}. {r['title']}")
             print(f"   {r['url']}")
             if r["snippet"]:
-                print(f"   {r['snippet'][:200]}")
+                print(f"   {safe_text.truncate_text(r['snippet'], 200)}")
             print(f"   [{', '.join(r['engines'])}]")
 
 
