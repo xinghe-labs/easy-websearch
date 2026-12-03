@@ -3,7 +3,7 @@
  * runtimes. These checks fail if the JSON and the code disagree — which is the
  * only way an engine can end up "keyless" in Python and "needs a key" in Node.
  */
-import{  CATALOG, ENGINES, engineTier } from "/mnt/d/WSL/work/easy-websearch/scripts/engines/registry.mjs";
+import{  CATALOG, ENGINES, engineTier } from "../scripts/engines/registry.mjs";
 
 let pass = 0;
 const fails = [];

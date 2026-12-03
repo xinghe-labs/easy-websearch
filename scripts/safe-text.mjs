@@ -257,7 +257,7 @@ export function oneLine(s, max = 300) {
  */
 export function stripForgedMarkers(s) {
   return stripLoneSurrogates(s ?? "")
-    .replace(/<<<\s*(?:END\s+)?UNTRUSTED PAGE CONTENT[^\n]*?(?:>>>|$)/gim, "[stripped fence]")
+    .replace(/<<<\s*(?:END\s+)?UNTRUSTED\s+PAGE\s+CONTENT[^\n]*?(?:>>>|$)/gim, "[stripped fence]")
     .replace(/…\s*\[\s*\d+\s*chars omitted\s*\]\s*…/gi, "[… omitted]")
     .replace(/^[ \t]*---[ \t]*\[via [^\]]*\][ \t]*---[ \t]*$/gim, "")
     .replace(/^[ \t]*(?:engines|confidence):[ \t]*.*$/gim, "");

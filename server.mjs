@@ -43,7 +43,7 @@ const TOOLS = [
     description:
       "Multi-engine web search with Reciprocal Rank Fusion. Searches the " +
       "74-engine catalogue in parallel — 9 keyless engines out of the box " +
-      "(DuckDuckGo, Bing, Baidu, Sogou, 360, Mwmbl, Deego, Exa MCP, Parallel " +
+      "(DuckDuckGo, Bing, Baidu, Sogou, 360, Mwmbl, Degoog, Exa MCP, Parallel " +
       "MCP), plus searxng when SEARXNG_BASE_URL is set and keyed providers " +
       "when their key is configured. Returns ranked results with per-engine " +
       "attribution. Works with zero API keys.",
