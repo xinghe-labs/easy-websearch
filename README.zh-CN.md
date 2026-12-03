@@ -129,7 +129,7 @@ easy-websearch mcp-serve          # 走 npm 全局安装
 
 ```bash
 echo '{"jsonrpc":"2.0","id":1,"method":"tools/call",
-       "params":{"name":"web_search","arguments":{"query":"webgpu","numResults":3}}}' \
+       "params":{"name":"web_search","arguments":{"query":"webgpu","n":3}}}' \
   | node server.mjs
 ```
 

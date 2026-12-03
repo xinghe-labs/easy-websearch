@@ -259,7 +259,7 @@ def one_line(s, max_chars=300):
     return truncate_text(re.sub(r"\s+", " ", text).strip(), max_chars)
 
 
-_FORGED_FENCE = re.compile(r"<<<\s*(?:END\s+)?UNTRUSTED PAGE CONTENT[^\n]*?(?:>>>|$)", re.I | re.M)
+_FORGED_FENCE = re.compile(r"<<<\s*(?:END\s+)?UNTRUSTED\s+PAGE\s+CONTENT[^\n]*?(?:>>>|$)", re.I | re.M)
 _FORGED_OMITTED = re.compile(r"…\s*\[\s*\d+\s*chars omitted\s*\]\s*…", re.I)
 _FORGED_FOOTER = re.compile(r"^[ \t]*---[ \t]*\[via [^\]]*\][ \t]*---[ \t]*$", re.I | re.M)
 _FORGED_FIELD = re.compile(r"^[ \t]*(?:engines|confidence):[ \t]*.*$", re.I | re.M)
