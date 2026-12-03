@@ -4,6 +4,9 @@
  * Protocol: JSON-RPC 2.0 over stdio (NDJSON)
  * Zero npm dependencies. Node >= 18.
  *
+ * Engines: 74 catalogued, 9 keyless out of the box (searxng joins when
+ *   SEARXNG_BASE_URL is set; keyed providers activate with their key).
+ *
  * Tools:
  *   web_search      — multi-engine search with RRF fusion
  *   read_page       — URL → Markdown page reader
@@ -38,11 +41,12 @@ const TOOLS = [
   {
     name: "web_search",
     description:
-      "Multi-engine web search with Reciprocal Rank Fusion. Searches 15+ engines " +
-      "in parallel (DuckDuckGo, Bing, Baidu, Sogou, 360, Wikipedia, StackExchange, " +
-      "HN, GitHub, Juejin, arXiv, Mwmbl, CSDN, OpenAlex, Crossref, PubMed, " +
-      "HuggingFace — plus 9 more with API keys). Returns ranked results with " +
-      "per-engine attribution. Works with zero API keys.",
+      "Multi-engine web search with Reciprocal Rank Fusion. Searches the " +
+      "74-engine catalogue in parallel — 9 keyless engines out of the box " +
+      "(DuckDuckGo, Bing, Baidu, Sogou, 360, Mwmbl, Deego, Exa MCP, Parallel " +
+      "MCP), plus searxng when SEARXNG_BASE_URL is set and keyed providers " +
+      "when their key is configured. Returns ranked results with per-engine " +
+      "attribution. Works with zero API keys.",
     inputSchema: {
       type: "object",
       properties: {
@@ -63,13 +67,15 @@ const TOOLS = [
   {
     name: "read_page",
     description:
-      "Read a URL as Markdown. Fallback chain: direct fetch → Firecrawl (if key) → " +
-      "r.jina.ai reader. Returns the page content as clean Markdown.",
+      "Read a URL as Markdown. Five-step fallback chain: direct fetch → " +
+      "exa MCP reader (keyless) → parallel MCP reader (keyless) → Firecrawl " +
+      "(if FIRECRAWL_API_KEY) → r.jina.ai reader. Returns clean Markdown.",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string", description: "The URL to read" },
         max_chars: { type: "number", description: "Max content length (default 8000)", default: 8000 },
+        direct: { type: "boolean", description: "Bypass proxy for page fetch" },
       },
       required: ["url"],
     },
@@ -87,6 +93,9 @@ const TOOLS = [
         queries: { type: "string", description: "Comma-separated sub-queries (agent-provided, best quality)" },
         depth: { type: "number", description: "Pages to fetch per sub-query (default 2)", default: 2 },
         lang: { type: "string", enum: ["zh", "en"], description: "Language boost" },
+        since: { type: "string", description: "Time window: day|week|month|year, 12h|3d|2mo|1y, or 2026-01-01" },
+        max_searches: { type: "number", description: "Search budget (default 8)", default: 8 },
+        max_fetches: { type: "number", description: "Page-fetch budget (default 12)", default: 12 },
       },
       required: ["question"],
     },
@@ -170,10 +179,12 @@ async function toolWebSearch(args) {
 }
 
 async function toolReadPage(args) {
-  const { url, max_chars = 8000 } = args;
+  const { url, max_chars = 8000, direct = false } = args;
   if (!url || typeof url !== "string") return textResult("Error: `url` is required");
   const cap = Math.min(Math.max(Number(max_chars) || 8000, 500), 60_000);
-  const { stdout, timedOut } = await runCli("fetch.mjs", [url, "--json", "--max-chars", String(cap)]);
+  const cliArgs = [url, "--json", "--max-chars", String(cap)];
+  if (direct) cliArgs.push("--direct");
+  const { stdout, timedOut } = await runCli("fetch.mjs", cliArgs);
   if (timedOut) return textResult("Error: page fetch timed out after 90s");
   let payload;
   try { payload = JSON.parse(stdout); } catch { return textResult("Error: page fetch produced no output"); }

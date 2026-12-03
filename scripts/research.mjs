@@ -27,8 +27,9 @@ import {
   ENGINES, availableEngines, normalizeUrl, setForceDirect, engineBenched,
 } from "./search.mjs";
 import { fetchReadable } from "./page.mjs";
-import { fuseResults, assessEvidenceQuality, assessConfidence } from "./fuse.mjs";
-import { smartTruncate, truncateText, estimateTokens, redactSecrets, fenceUntrusted } from "./safe-text.mjs";
+import { fuseResults, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQuality, assessConfidence } from "./fuse.mjs";
+import { isOffTopicScrapedHit } from "./rank.mjs";
+import { smartTruncate, stripForgedMarkers, truncateText, estimateTokens, redactSecrets, fenceUntrusted } from "./safe-text.mjs";
 import { cacheGet, cacheSet, cacheEnabled } from "./cache.mjs";
 import { classifyFailure } from "./cooldown.mjs";
 import { parseTimeRange, daysOf } from "./time-range.mjs";
@@ -84,11 +85,11 @@ function defaultSubQueries(q) {
   // CJK → EN or EN → CJK variant
   if (cjk) {
     // Add a "什么/如何" variant for Chinese queries
-    if (!/什么|如何|怎么|为什么/.test(q)) subs.push(q + " 是什么");
-    if (!/教程|入门|使用/.test(q)) subs.push(q + " 教程");
+    if (!/什么|如何|怎么|为什么/.test(q)) subs.push(`${q} 是什么`);
+    if (!/教程|入门|使用/.test(q)) subs.push(`${q} 教程`);
   } else {
-    if (!/tutorial|how to|guide/.test(q.toLowerCase())) subs.push(q + " tutorial");
-    if (!/best|comparison|review/.test(q.toLowerCase())) subs.push(q + " best practices");
+    if (!/tutorial|how to|guide/.test(q.toLowerCase())) subs.push(`${q} tutorial`);
+    if (!/best|comparison|review/.test(q.toLowerCase())) subs.push(`${q} best practices`);
   }
   return subs.slice(0, 6);
 }
@@ -132,9 +133,14 @@ async function runSearch(subQuery) {
   }));
 
   // RRF fusion — shared with the CLI so a research hit and a search hit rank
-  // the same way, plus the near-duplicate collapse that keeps one syndicated
-  // article from filling the whole evidence pack.
-  const fused = fuseResults(statuses.filter(s => s.ok), { rrfK: 60 })
+  // the same way. Then collapse near-duplicates, stop one site from owning
+  // every slot, and drop off-topic scraped junk before the 8-hit cut, exactly
+  // like the search main path.
+  const fused = diversifyByDomain(
+    dedupeNearDuplicates(fuseResults(statuses.filter(s => s.ok), { rrfK: 60 })),
+    { maxPerDomain: 3 },
+  )
+    .filter(r => !isOffTopicScrapedHit(r, subQuery))
     .slice(0, 8)
     .map(r => ({ title: r.title, url: r.url, snippet: r.snippet, score: r.score, engines: r.engines }));
   for (const r of fused) {
@@ -151,8 +157,10 @@ async function runSearch(subQuery) {
 async function fetchPage(url) {
   if (budget.fetches >= flags.maxFetches) return null;
   // Cache first: a follow-up question on the same topic re-fetches the same
-  // pages, and re-downloading them is slow and rate-limit bait.
-  const cached = cacheGet(`page:${url}`);
+  // pages, and re-downloading them is slow and rate-limit bait. The key is the
+  // normalised URL so a tracking-parameter variant hits the same cache entry.
+  const cacheKey = `page:${normalizeUrl(url)}`;
+  const cached = cacheGet(cacheKey);
   if (cached) {
     budget.cache_hits++;
     return { ...cached, cached: true };
@@ -170,14 +178,16 @@ async function fetchPage(url) {
     if (!got.ok) return { url, ok: false, reason: redactSecrets(got.error || "fetch failed") };
     // Keep the head plus the blocks that mention the question, not just the
     // first N chars of a page whose answer is in the middle.
-    const excerpt = smartTruncate(got.content, flags.excerptChars, { query: question });
+    // Clean the page's own forged framing before truncation: smartTruncate's
+    // real "… [N chars omitted] …" marker is ours and must survive the fence.
+    const excerpt = smartTruncate(stripForgedMarkers(got.content), flags.excerptChars, { query: question });
     const value = { url, ok: true, chars: got.chars, via: got.via, excerpt };
     // The page's own date is the only freshness evidence in the pack.
     if (got.date) {
       value.date = got.date;
       value.date_kind = got.date_kind;
     }
-    cacheSet(`page:${url}`, value);
+    cacheSet(cacheKey, value);
     return value;
   } catch (e) {
     // Page fetch errors carry URLs (and sometimes credentials in them) — mask.
@@ -206,16 +216,19 @@ const fetchResults = await Promise.all(fetchTargets.slice(0, flags.maxFetches).m
 // under several sub-queries).
 for (const f of fetchResults) if (f && !f.ok) budget.fetch_failures++;
 
-// Phase 3: attach fetch results to evidence
-const fetchByUrl = new Map(fetchResults.filter(Boolean).map(f => [f.url, f]));
+// Phase 3: attach fetch results to evidence. Key by the normalised URL so a
+// clean URL and its tracking-parameter variant resolve to the same fetched page.
+const fetchByUrl = new Map(fetchResults.filter(Boolean).map(f => [normalizeUrl(f.url), f]));
 for (const sr of searchResults.filter(Boolean)) {
   for (const r of sr.results) {
-    const f = fetchByUrl.get(r.url);
+    const f = fetchByUrl.get(normalizeUrl(r.url));
     if (f?.ok) {
       r.fetched = true;
       // Fence page text: it is attacker-controlled data, and a reader must be
       // able to tell where the tool's words end and the page's begin.
-      r.content_excerpt = fenceUntrusted(f.excerpt, { source: r.url });
+      // The body was pre-cleaned before truncation, so skip the second pass:
+      // it would erase smartTruncate's real omitted-character count.
+      r.content_excerpt = fenceUntrusted(f.excerpt, { source: r.url, sanitize: false });
       if (f.via) r.fetch_via = f.via;
       if (f.cached) r.from_cache = true;
       // The page's own date — the only freshness evidence in the pack.
@@ -233,12 +246,20 @@ for (const sr of searchResults.filter(Boolean)) {
   evidence.push(sr);
 }
 
-// Phase 4: cross-hit analysis
+// Phase 4: cross-hit analysis — agreement is counted per *engine*, not per
+// sub-query: one engine returning a URL in three sub-queries is still one
+// confirmation. Ties break on sub-query appearances, then URL, for determinism.
 const crossHits = [...urlHits.entries()]
-  .map(([url, h]) => ({ url, engines: [...h.engines], count: h.count }))
-  .filter(h => h.count >= 2)
-  .sort((a, b) => b.count - a.count)
-  .slice(0, 15);
+  .filter(([, h]) => h.engines.size >= 2)
+  .map(([url, h]) => ({ url, engines: [...h.engines].sort(), count: h.engines.size, seen: h.count }))
+  .sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    if (b.seen !== a.seen) return b.seen - a.seen;
+    if (a.url === b.url) return 0;
+    return a.url < b.url ? -1 : 1;
+  })
+  .slice(0, 15)
+  .map(({ seen, ...hit }) => hit);
 
 // ─────────────────────────────────────────── output ──
 const quality = assessEvidenceQuality({ evidence, crossHits, fetchStats: { failures: budget.fetch_failures } });
@@ -263,12 +284,12 @@ const evidencePack = {
 // callers that never use --since.
 if (flags.time) evidencePack.time_window = flags.time;
 
-// noop removed
-
-// (coverage: per-engine hit counts across all searches)
+// (coverage: per-engine hit contributions across the collected evidence)
 const engineCounts = {};
 for (const sr of evidence) {
-  for (const e of sr.engines_used || []) engineCounts[e] = (engineCounts[e] || 0) + 1;
+  for (const r of sr.results || []) {
+    for (const e of r.engines || []) engineCounts[e] = (engineCounts[e] || 0) + 1;
+  }
 }
 evidencePack.coverage = engineCounts;
 
@@ -282,7 +303,10 @@ if (flags.json) {
     console.log(`── ${sr.subQuery} ──`);
     for (const r of (sr.results || []).slice(0, 5)) {
       console.log(`  ${r.title}`);
-      console.log(`    ${r.url}  [${r.engines.join(", ")}]${r.fetched ? " 📄已抓取" : r.fetch_error ? " ⚠抓取失败" : ""}`);
+      let fetched = "";
+      if (r.fetched) fetched = " 📄已抓取";
+      else if (r.fetch_error) fetched = " ⚠抓取失败";
+      console.log(`    ${r.url}  [${r.engines.join(", ")}]${fetched}`);
       if (r.snippet) console.log(`    ${truncateText(r.snippet, 120)}`);
     }
   }

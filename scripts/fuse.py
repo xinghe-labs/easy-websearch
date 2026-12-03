@@ -348,7 +348,7 @@ def assess_evidence_quality(evidence=None, cross_hits=None, fetch_stats=None):
     cross_hits = cross_hits or []
     fetch_stats = fetch_stats or {}
     urls, domains = set(), set()
-    fetched = hits = 0
+    fetched = dated = hits = 0
     for group in evidence:
         for r in group.get("results") or []:
             if not r or not r.get("url"):
@@ -360,6 +360,8 @@ def assess_evidence_quality(evidence=None, cross_hits=None, fetch_stats=None):
                 domains.add(d)
             if r.get("fetched"):
                 fetched += 1
+            if r.get("date"):
+                dated += 1
     sources, domain_count = len(urls), len(domains)
     fetch_failures = fetch_stats.get("failures") or 0
     notes = []
@@ -385,6 +387,12 @@ def assess_evidence_quality(evidence=None, cross_hits=None, fetch_stats=None):
         notes.append(f"{len(cross_hits)} URLs confirmed by 2+ engines")
     else:
         notes.append("no cross-engine agreement on any URL")
+    # Freshness is a separate axis from coverage: a pack can be strong on sources
+    # and still say nothing about how old they are.
+    if fetched > 0 and dated == 0:
+        notes.append("no fetched page carries a publish date — freshness unverified")
+    elif dated > 0:
+        notes.append(f"{dated} of {fetched or dated} fetched pages carry a date")
 
     score = min(1.0, (min(sources, 8) / 8) * 0.4 + (min(domain_count, 4) / 4) * 0.3
                 + (min(fetched, 4) / 4) * 0.3)
@@ -395,6 +403,7 @@ def assess_evidence_quality(evidence=None, cross_hits=None, fetch_stats=None):
         "domains": domain_count,
         "hits": hits,
         "fetched": fetched,
+        "dated": dated,
         "fetch_failures": fetch_failures,
         "notes": notes,
     }

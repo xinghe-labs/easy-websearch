@@ -35,7 +35,7 @@ client-side problem:
 
 ```bash
 echo '{"jsonrpc":"2.0","id":1,"method":"tools/call",
-       "params":{"name":"web_search","arguments":{"query":"webgpu","numResults":3}}}' | node server.mjs
+       "params":{"name":"web_search","arguments":{"query":"webgpu","n":3}}}' | node server.mjs
 ```
 
 ## 3) CLI
