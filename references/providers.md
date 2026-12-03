@@ -7,7 +7,7 @@ behave lives here.
 ## Resolving the script directory
 
 ```bash
-SKILL_DIR=$(for d in ./easy-websearch ../easy-websearch \
+SKILL_DIR=$(for d in . ./easy-websearch ../easy-websearch \
     "$HOME/.agents/skills/easy-websearch" \
     "$HOME/.claude/skills/easy-websearch"; do
   [ -f "$d/scripts/search.mjs" ] && { echo "$d"; break; }

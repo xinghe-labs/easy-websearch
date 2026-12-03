@@ -28,7 +28,8 @@ import page
 import safe_text
 import time_range as tr
 from cooldown import classify_failure
-from search import available_engines, engine_benched, set_force_direct
+from search import (_is_off_topic_scraped_hit, available_engines, engine_benched,
+                    set_force_direct)
 
 # ────────────────────────────────────────────── CLI ──
 p = argparse.ArgumentParser(description="easy-websearch research: multi-round evidence collector")
@@ -125,9 +126,12 @@ def run_search(sub_query):
                                  "kind": classify_failure(e)})
 
     # RRF fusion — shared with the CLI so a research hit and a search hit rank
-    # the same way, plus the near-duplicate collapse that keeps one syndicated
-    # article from filling the whole evidence pack.
-    fused = fuse.fuse_results([(s["name"], s["results"]) for s in statuses if s["ok"]])[:8]
+    # the same way. Then collapse near-duplicates, stop one site from owning
+    # every slot, and drop off-topic scraped junk before the 8-hit cut, exactly
+    # like the search main path.
+    fused = fuse.fuse_results([(s["name"], s["results"]) for s in statuses if s["ok"]])
+    fused = fuse.diversify_by_domain(fuse.dedupe_near_duplicates(fused), max_per_domain=3)
+    fused = [r for r in fused if not _is_off_topic_scraped_hit(r, sub_query)][:8]
     fused = [{k: r[k] for k in ("title", "url", "snippet", "score", "engines")} for r in fused]
     for r in fused:
         key = fuse.normalize_url(r["url"])
@@ -143,8 +147,10 @@ def fetch_page(url):
     if budget["fetches"] >= args.max_fetches:
         return None
     # Cache first: a follow-up question on the same topic re-fetches the same
-    # pages, and re-downloading them is slow and rate-limit bait.
-    cached = page_cache.cache_get(f"page:{url}")
+    # pages, and re-downloading them is slow and rate-limit bait. The key is the
+    # normalised URL so a tracking-parameter variant hits the same cache entry.
+    cache_key = f"page:{fuse.normalize_url(url)}"
+    cached = page_cache.cache_get(cache_key)
     if cached:
         budget["cache_hits"] += 1
         return {**cached, "cached": True}
@@ -159,10 +165,17 @@ def fetch_page(url):
             return {"url": url, "ok": False, "reason": safe_text.redact_secrets(got.get("error") or "fetch failed")}
         # Keep the head plus the blocks that mention the question, not just the
         # first N chars of a page whose answer is in the middle.
-        excerpt = safe_text.smart_truncate(got["content"], args.excerpt_chars, query=question)
+        # Clean the page's own forged framing before truncation: smart_truncate's
+        # real "… [N chars omitted] …" marker is ours and must survive the fence.
+        excerpt = safe_text.smart_truncate(
+            safe_text.strip_forged_markers(got["content"]), args.excerpt_chars, query=question)
         value = {"url": url, "ok": True, "chars": got.get("chars", 0),
                  "via": got.get("via", ""), "excerpt": excerpt}
-        page_cache.cache_set(f"page:{url}", value)
+        # The page's own date is the only freshness evidence in the pack.
+        if got.get("date"):
+            value["date"] = got["date"]
+            value["date_kind"] = got.get("date_kind")
+        page_cache.cache_set(cache_key, value)
         return value
     except (RuntimeError, OSError, ValueError) as e:
         # Page fetch errors carry URLs (and sometimes credentials in them).
@@ -187,7 +200,7 @@ if fetch_targets:
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(fetch_targets), 6)) as ex:
         fetch_results = list(ex.map(fetch_page, fetch_targets[: args.max_fetches]))
 
-fetch_by_url = {f["url"]: f for f in fetch_results if f}
+fetch_by_url = {fuse.normalize_url(f["url"]): f for f in fetch_results if f}
 # Count failures per fetch attempt (not per attachment: one URL can appear
 # under several sub-queries).
 for f in fetch_results:
@@ -195,16 +208,20 @@ for f in fetch_results:
         budget["fetch_failures"] += 1
 for sr in search_results:
     for r in sr.get("results", []):
-        f = fetch_by_url.get(r["url"])
+        f = fetch_by_url.get(fuse.normalize_url(r["url"]))
         if f and f.get("ok"):
             r["fetched"] = True
             # Fence page text: it is attacker-controlled data, and a reader must
             # be able to tell where the tool's words end and the page's begin.
-            r["content_excerpt"] = safe_text.fence_untrusted(f["excerpt"], source=r["url"])
+            r["content_excerpt"] = safe_text.fence_untrusted(
+                f["excerpt"], source=r["url"], sanitize=False)
             if f.get("via"):
                 r["fetch_via"] = f["via"]
             if f.get("cached"):
                 r["from_cache"] = True
+            if f.get("date"):
+                r["date"] = f["date"]
+                r["date_kind"] = f.get("date_kind")
             budget["tokens"] += safe_text.estimate_tokens(r["content_excerpt"])
         # A failed page fetch must be visible: the agent is told to read
         # content_excerpt, and its absence would otherwise look like "this
@@ -213,11 +230,16 @@ for sr in search_results:
             r["fetch_error"] = f.get("reason") or "fetch failed"
     evidence.append(sr)
 
+# Agreement is counted per *engine*, not per sub-query: one engine returning a
+# URL in three sub-queries is still one confirmation. Ties break on sub-query
+# appearances, then URL, for determinism (UTF-16 byte order matches JS).
 cross_hits = sorted(
-    [{"url": u, "engines": sorted(h["engines"]), "count": h["count"]}
-     for u, h in url_hits.items() if h["count"] >= 2],
-    key=lambda x: -x["count"],
+    [{"url": u, "engines": sorted(h["engines"]), "count": len(h["engines"]),
+      "seen": h["count"]}
+     for u, h in url_hits.items() if len(h["engines"]) >= 2],
+    key=lambda x: (-x["count"], -x["seen"], x["url"].encode("utf-16-be")),
 )[:15]
+cross_hits = [{k: v for k, v in h.items() if k != "seen"} for h in cross_hits]
 
 quality = fuse.assess_evidence_quality(evidence=evidence, cross_hits=cross_hits,
                                        fetch_stats={"failures": budget["fetch_failures"]})
@@ -225,6 +247,13 @@ confidence = fuse.assess_confidence(
     statuses=[{"ok": bool(e.get("results")), "name": e.get("subQuery")} for e in evidence],
     results=[r for e in evidence for r in e.get("results", [])],
 )
+
+# Per-engine hit contributions across the collected evidence (not call counts).
+coverage = {}
+for sr in evidence:
+    for r in sr.get("results", []):
+        for e in r.get("engines", []):
+            coverage[e] = coverage.get(e, 0) + 1
 
 evidence_pack = {
     "question": question,
@@ -237,7 +266,7 @@ evidence_pack = {
     "quality": quality,
     "confidence": confidence,
     "cache_enabled": page_cache.cache_enabled(),
-    "coverage": {},
+    "coverage": coverage,
 }
 # Only present when a window was asked for, so the shape stays stable for
 # callers that never use --since.
