@@ -7,6 +7,7 @@
 import { routeAuto, looksLikeJunk, normalizeUrl, extractIntlQuery, searxngBaseAndAuth, arxivQueryParams, httpBodyError, shouldBypassProxyUrl, ENGINES } from "../scripts/search.mjs";
 import { domainOf, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQuality } from "../scripts/fuse.mjs";
 import { truncateText, estimateTokens, redactSecrets, fenceUntrusted, smartTruncate, stripForgedMarkers } from "../scripts/safe-text.mjs";
+import { filterBySite, attachFetchResults, computeCrossHits, computeCoverage } from "../scripts/research.mjs";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { arxivIdentifier, doiIdentifier, identifyQuery } from "../scripts/identifiers.mjs";
@@ -567,6 +568,64 @@ for (const key of ["since", "max_searches", "max_fetches"]) {
   ok(`mcp: deep_research schema has ${key}`, key in drProps);
 }
 ok("mcp: read_page schema has direct", "direct" in toolByName.read_page.inputSchema.properties);
+
+// ── research: import-safe evidence helpers (Python twin below) ──
+const researchHit = (path, engines = ["ddg", "bing"]) => ({ url: `https://example.com/${path}`, engines });
+eq("research: one sub-query, three engines", computeCrossHits([{ results: [researchHit("three", ["ddg", "bing", "brave", "ddg"])] }]),
+  [{ url: "https://example.com/three", engines: ["bing", "brave", "ddg"], count: 3 }]);
+eq("research: repeated single engine is not confirmation", computeCrossHits([
+  { results: [researchHit("one", ["ddg"])] }, { results: [researchHit("one", ["ddg"])] },
+]), []);
+const researchEvidence = [
+  { results: [researchHit("z"), researchHit("a"), researchHit("popular"), researchHit("three", ["ddg", "bing", "brave"])] },
+  { results: [researchHit("popular"), researchHit("popular?utm_source=x"), researchHit("z")] },
+];
+eq("research: engine count, sub-query count, then stable URL order",
+  computeCrossHits(researchEvidence).map(r => r.url), ["three", "popular", "z", "a"].map(p => `https://example.com/${p}`));
+eq("research: same engine count → sub-query appearances → URL", computeCrossHits([
+  { results: [researchHit("a"), researchHit("b")] },
+  { results: [researchHit("b"), researchHit("b?utm_source=x")] },
+]).map(r => r.url), ["https://example.com/b", "https://example.com/a"]);
+eq("research: full tie falls back to UTF-16 URL order", computeCrossHits([
+  { results: [researchHit("b"), researchHit("a")] },
+]).map(r => r.url), ["https://example.com/a", "https://example.com/b"]);
+eq("research: URL order is byte-stable (case-sensitive)", computeCrossHits([
+  { results: [researchHit("b"), researchHit("a"), researchHit("B"), researchHit("A")] },
+]).map(r => r.url),
+  ["A", "B", "a", "b"].map(p => `https://example.com/${p}`));
+eq("research: cross-hit limit", computeCrossHits([{ results: Array.from({ length: 20 }, (_, i) => researchHit(String(i).padStart(2, "0"))) }]).length, 15);
+eq("research: empty cross-hits", computeCrossHits([]), []);
+eq("research: coverage counts contributions, not calls", computeCoverage([
+  { results: [researchHit("a"), researchHit("b", ["ddg"])] }, { results: [researchHit("a", ["bing", "brave"])] },
+]), { ddg: 2, bing: 2, brave: 1 });
+eq("research: empty coverage", computeCoverage([]), {});
+const researchAttachments = [{ results: [researchHit("page"), researchHit("page?utm_source=x"), researchHit("failed"), researchHit("missing")] }];
+const researchExcerpt = "trusted truncation … [123 chars omitted] …";
+const researchTokens = attachFetchResults(researchAttachments, [
+  { url: "https://example.com/page?utm_source=fetch", ok: true, excerpt: researchExcerpt, via: "direct", cached: true, date: "2026-01-01", date_kind: "published" },
+  { url: "https://example.com/failed", ok: false, reason: "blocked" },
+]);
+for (const [i, r] of researchAttachments[0].results.slice(0, 2).entries()) {
+  eq(`research: normalized attachment ${i}`, r, {
+    ...researchHit(i ? "page?utm_source=x" : "page"), fetched: true,
+    content_excerpt: fenceUntrusted(researchExcerpt, { source: r.url, sanitize: false }),
+    fetch_via: "direct", from_cache: true, date: "2026-01-01", date_kind: "published",
+  });
+}
+eq("research: token budget is sum of fenced excerpts", researchTokens,
+  researchAttachments[0].results.slice(0, 2).reduce((n, r) => n + estimateTokens(r.content_excerpt), 0));
+eq("research: fetch failure is visible", researchAttachments[0].results[2].fetch_error, "blocked");
+eq("research: unmatched URL unchanged", researchAttachments[0].results[3], researchHit("missing"));
+const researchDefaultFailure = [{ results: [researchHit("failed")] }];
+eq("research: failed fetch costs no tokens", attachFetchResults(researchDefaultFailure, [{ url: "https://example.com/failed", ok: false }]), 0);
+eq("research: default fetch error", researchDefaultFailure[0].results[0].fetch_error, "fetch failed");
+const researchSites = ["https://www.example.com/a", "https://docs.example.com/b", "https://blocked.example.com/c", "https://notexample.com/d", "https://example.com.evil.test/e"]
+  .map(url => ({ url }));
+eq("research: whitelist includes subdomains, ignores protocol and www", filterBySite(researchSites, ["HTTPS://WWW.EXAMPLE.COM/path"], []), researchSites.slice(0, 3));
+eq("research: blacklist removes only matching subdomain", filterBySite(researchSites, ["example.com"], ["https://www.blocked.example.com"]), researchSites.slice(0, 2));
+eq("research: blacklist includes subdomains", filterBySite(researchSites, [], ["example.com"]), researchSites.slice(3));
+eq("research: no site filter", filterBySite(researchSites, [], []), researchSites);
+eq("research: multiple whitelist domains", filterBySite(researchSites, ["docs.example.com", "notexample.com"], []), [researchSites[1], researchSites[3]]);
 
 // ── summary ──
 console.log(`\n${pass} passed, ${fail} failed`);

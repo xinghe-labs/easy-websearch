@@ -213,7 +213,11 @@ Do NOT summarize in the script — the agent reads the evidence pack and writes
 the answer with inline citations.
 
 Options: `--queries "q1,q2,q3"` (agent-provided sub-queries, best quality),
-`--depth 2` (pages per sub-query), `--max-searches 8`, `--max-fetches 12`,
+`--depth 2` (pages per sub-query), `--engine ddg,bing` (comma-separated list that
+overrides the default pool; without it each sub-query is intent-routed like
+`search`), `--site example.com` / `--exclude-site foo.com` (repeatable; the
+domain restriction is appended to every sub-query as `site:`/`-site:` and then
+enforced on the fused results), `--max-searches 8`, `--max-fetches 12`,
 `--excerpt-chars 2000` (per-page excerpt budget: the head plus the blocks that
 mention the question, not a blind first-N-chars slice), `--no-cache`,
 `--direct`.
@@ -225,6 +229,7 @@ mention the question, not a blind first-N-chars slice), `--no-cache`,
 | Question is broad but mechanical ("compare A vs B", "state of X") and you can name 3-6 angles yourself | `research` with `--queries` (you control the angles, it handles fan-out and fetching) |
 | You need to see intermediate results to decide the next query (iterative narrowing) | plain `search` loop |
 | One specific claim to verify against a specific page | `search --engine ddg,bing` + `fetch` |
+| Sources must stay inside one domain (docs site, one outlet) | `research --site docs.example.com` (or `--exclude-site` to drop a farm) |
 | Chinese-only sources | `search --lang zh`, not `research` (its sub-queries drift to English) |
 
 The evidence pack is large — never read it whole into a first-pass answer.

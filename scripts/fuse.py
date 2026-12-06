@@ -265,6 +265,10 @@ def diversify_by_domain(items, max_per_domain=3):
     groups = {}
     for it in items:
         groups.setdefault(domain_of(it.get("url")), []).append(it)
+    # An empty candidate set (every engine failed, or a filter removed all hits)
+    # is a normal outcome, not an error — max() over zero groups would raise.
+    if not groups:
+        return []
     head, overflow = [], []
     deepest = max(len(g) for g in groups.values())
     for round_no in range(deepest):

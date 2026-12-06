@@ -42,6 +42,12 @@ from page import (  # noqa: E402
     fetch_text,
     html_to_markdown,
 )
+from research import (  # noqa: E402
+    attach_fetch_results,
+    compute_coverage,
+    compute_cross_hits,
+    filter_by_site,
+)
 from safe_text import (  # noqa: E402
     estimate_tokens,
     fence_untrusted,
@@ -443,16 +449,16 @@ try:
     ok("page: 无 Content-Length 仍按流计数中止", isinstance(_chunked, BodyTooLargeError))
     _err_png = _catch("/errpng")
     ok("page: 404 的二进制体同样早退",
-       isinstance(_err_png, BinaryBodyError) and _err_png.binary_kind == "hard")
+       isinstance(_err_png, BinaryBodyError) and getattr(_err_png, "binary_kind", None) == "hard")
     _png_err = _catch("/png")
     ok("page: image/png 读体前早退",
-       isinstance(_png_err, BinaryBodyError) and _png_err.binary_kind == "hard")
+       isinstance(_png_err, BinaryBodyError) and getattr(_png_err, "binary_kind", None) == "hard")
     _octet_err = _catch("/octet")
     ok("page: application/octet-stream 早退",
-       isinstance(_octet_err, BinaryBodyError) and _octet_err.binary_kind == "hard")
+       isinstance(_octet_err, BinaryBodyError) and getattr(_octet_err, "binary_kind", None) == "hard")
     _pdf_err = _catch("/pdf")
     ok("page: application/pdf 只跳过直抓",
-       isinstance(_pdf_err, BinaryBodyError) and _pdf_err.binary_kind == "pdf")
+       isinstance(_pdf_err, BinaryBodyError) and getattr(_pdf_err, "binary_kind", None) == "pdf")
     _st_json, _body_json, _ = fetch_text(_base + "/json")
     ok("page: application/json 不误伤", _st_json == 200 and "true" in _body_json)
     _st_sse, _body_sse, _ = fetch_text(_base + "/sse")
@@ -655,7 +661,7 @@ if _node:
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
     ])
     _proc = subprocess.run([_node, _server], input=_reqs, capture_output=True,
-                           text=True, timeout=60)
+                           encoding="utf-8", errors="replace", timeout=60)
     _msgs = [json.loads(_line) for _line in _proc.stdout.splitlines() if _line.strip()]
     _tools = {}
     for _t in next(m["result"]["tools"] for m in _msgs if m.get("id") == 2):
@@ -665,6 +671,93 @@ if _node:
         ok("mcp: deep_research schema has " + _key, _key in _dr)
     ok("mcp: read_page schema has direct",
        "direct" in _tools["read_page"]["inputSchema"]["properties"])
+
+# ── research: import-safe evidence helpers (node twin above) ──
+def _research_hit(path, engines=("ddg", "bing")):
+    return {"url": f"https://example.com/{path}", "engines": list(engines)}
+
+
+eq("research: one sub-query, three engines",
+   compute_cross_hits([{"results": [_research_hit("three", ("ddg", "bing", "brave", "ddg"))]}]),
+   [{"url": "https://example.com/three", "engines": ["bing", "brave", "ddg"], "count": 3}])
+eq("research: repeated single engine is not confirmation", compute_cross_hits([
+    {"results": [_research_hit("one", ("ddg",))]},
+    {"results": [_research_hit("one", ("ddg",))]},
+]), [])
+_research_evidence = [
+    {"results": [_research_hit("z"), _research_hit("a"), _research_hit("popular"),
+                 _research_hit("three", ("ddg", "bing", "brave"))]},
+    {"results": [_research_hit("popular"), _research_hit("popular?utm_source=x"), _research_hit("z")]},
+]
+eq("research: engine count, sub-query count, then stable URL order",
+   [r["url"] for r in compute_cross_hits(_research_evidence)],
+   [f"https://example.com/{p}" for p in ("three", "popular", "z", "a")])
+eq("research: same engine count → sub-query appearances → URL",
+   [r["url"] for r in compute_cross_hits([
+       {"results": [_research_hit("a"), _research_hit("b")]},
+       {"results": [_research_hit("b"), _research_hit("b?utm_source=x")]},
+   ])], ["https://example.com/b", "https://example.com/a"])
+eq("research: full tie falls back to UTF-16 URL order",
+   [r["url"] for r in compute_cross_hits([
+       {"results": [_research_hit("b"), _research_hit("a")]},
+   ])], ["https://example.com/a", "https://example.com/b"])
+eq("research: URL order is byte-stable (case-sensitive)",
+   [r["url"] for r in compute_cross_hits([
+       {"results": [_research_hit("b"), _research_hit("a"),
+                    _research_hit("B"), _research_hit("A")]},
+   ])], [f"https://example.com/{p}" for p in ("A", "B", "a", "b")])
+eq("research: cross-hit limit",
+   len(compute_cross_hits([{"results": [_research_hit(f"{i:02d}") for i in range(20)]}])), 15)
+eq("research: empty cross-hits", compute_cross_hits([]), [])
+eq("research: coverage counts contributions, not calls", compute_coverage([
+    {"results": [_research_hit("a"), _research_hit("b", ("ddg",))]},
+    {"results": [_research_hit("a", ("bing", "brave"))]},
+]), {"ddg": 2, "bing": 2, "brave": 1})
+eq("research: empty coverage", compute_coverage([]), {})
+_research_attachments = [{"results": [_research_hit("page"), _research_hit("page?utm_source=x"),
+                                     _research_hit("failed"), _research_hit("missing")]}]
+_research_excerpt = "trusted truncation … [123 chars omitted] …"
+_research_tokens = attach_fetch_results(_research_attachments, [
+    {"url": "https://example.com/page?utm_source=fetch", "ok": True,
+     "excerpt": _research_excerpt, "via": "direct", "cached": True,
+     "date": "2026-01-01", "date_kind": "published"},
+    {"url": "https://example.com/failed", "ok": False, "reason": "blocked"},
+])
+for _i, _r in enumerate(_research_attachments[0]["results"][:2]):
+    eq(f"research: normalized attachment {_i}", _r, {
+        **_research_hit("page?utm_source=x" if _i else "page"), "fetched": True,
+        "content_excerpt": fence_untrusted(_research_excerpt, source=_r["url"], sanitize=False),
+        "fetch_via": "direct", "from_cache": True,
+        "date": "2026-01-01", "date_kind": "published",
+    })
+eq("research: token budget is sum of fenced excerpts", _research_tokens,
+   sum(estimate_tokens(_r["content_excerpt"])
+       for _r in _research_attachments[0]["results"][:2]))
+eq("research: fetch failure is visible", _research_attachments[0]["results"][2]["fetch_error"],
+   "blocked")
+eq("research: unmatched URL unchanged", _research_attachments[0]["results"][3],
+   _research_hit("missing"))
+_research_default_failure = [{"results": [_research_hit("failed")]}]
+eq("research: failed fetch costs no tokens",
+   attach_fetch_results(_research_default_failure,
+                        [{"url": "https://example.com/failed", "ok": False}]), 0)
+eq("research: default fetch error",
+   _research_default_failure[0]["results"][0]["fetch_error"], "fetch failed")
+_research_sites = [{"url": u} for u in (
+    "https://www.example.com/a", "https://docs.example.com/b",
+    "https://blocked.example.com/c", "https://notexample.com/d",
+    "https://example.com.evil.test/e")]
+eq("research: whitelist includes subdomains, ignores protocol and www",
+   filter_by_site(_research_sites, ["HTTPS://WWW.EXAMPLE.COM/path"], []), _research_sites[:3])
+eq("research: blacklist removes only matching subdomain",
+   filter_by_site(_research_sites, ["example.com"], ["https://www.blocked.example.com"]),
+   _research_sites[:2])
+eq("research: blacklist includes subdomains",
+   filter_by_site(_research_sites, [], ["example.com"]), _research_sites[3:])
+eq("research: no site filter", filter_by_site(_research_sites, [], []), _research_sites)
+eq("research: multiple whitelist domains",
+   filter_by_site(_research_sites, ["docs.example.com", "notexample.com"], []),
+   [_research_sites[1], _research_sites[3]])
 
 # ── summary ──
 print(f"\n{passed} passed, {failed} failed")
