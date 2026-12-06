@@ -363,8 +363,11 @@ def main(argv=None):
             # Same chain as `fetch` (direct → keyless readers → firecrawl → jina).
             # A bare direct fetch here meant an evidence pack routinely reported
             # "0 pages fetched" for sites that block datacenter IPs.
+            # Fetch a wider slice than excerpt_chars so smart_truncate actually
+            # sees the full article and can pick query-relevant middle blocks.
+            fetch_cap = max(args.excerpt_chars * 5, 20000)
             got = page.fetch_readable(url, timeout=max(args.timeout * 1.5, 12),
-                                      max_chars=args.excerpt_chars, direct=args.direct)
+                                      max_chars=fetch_cap, direct=args.direct)
             if not got.get("ok"):
                 return {"url": url, "ok": False,
                         "reason": safe_text.redact_secrets(got.get("error") or "fetch failed")}

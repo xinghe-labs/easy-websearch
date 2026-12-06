@@ -60,13 +60,22 @@ const SCRAPED_SERP = new Set(["ddg", "bing", "baidu", "sogouweb", "so360"]);
 function isOffTopicScrapedHit(r, query) {
   if (!r.engines.every((e) => SCRAPED_SERP.has(e))) return false;
   const title = r.title || "";
+  const snippet = r.snippet || "";
+  const url = String(r.url || "").toLowerCase();
+  const text = `${title} ${snippet}`;
+  // Script mismatch applies to BOTH English and Chinese queries: e.g. Bing
+  // answering "Tokio async runtime" with Japanese boyband ja.wikipedia.org/wiki/TOKIO
+  // even though "tokio" appears verbatim in the title.
+  if (!/[\u3040-\u30ff]/.test(query) && (/[\u3040-\u30ff]/.test(text) || /^https?:\/\/ja\.wikipedia\.org\//.test(url))) {
+    return true;
+  }
+  if (!/[\uac00-\ud7af]/.test(query) && (/[\uac00-\ud7af]/.test(text) || /^https?:\/\/ko\.wikipedia\.org\//.test(url))) {
+    return true;
+  }
   const lower = title.toLowerCase();
   const latin = query.toLowerCase().match(/[a-z][a-z0-9+#.-]{2,}/g) || [];
   if (latin.length && latin.some((w) => lower.includes(w))) return false;
   if (!/[\u4e00-\u9fa5]/.test(query)) return false;
-  // Script mismatch: Korean/Japanese page for a Chinese query.
-  if (/[\uac00-\ud7af]/.test(title) && !/[\uac00-\ud7af]/.test(query)) return true;
-  if (/[\u3040-\u30ff]/.test(title) && !/[\u3040-\u30ff]/.test(query)) return true;
   // Latin-only title with no query term ("Web of Science").
   if (!/[\u4e00-\u9fa5]/.test(title)) return true;
   // Chinese title that shares no 2-char run with the query.

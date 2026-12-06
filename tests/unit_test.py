@@ -791,6 +791,77 @@ try:
 finally:
     shutil.rmtree(_setup_tmp, ignore_errors=True)
 
+# ── dogfooding regressions (Node/Python parity) ──
+from rank import _is_off_topic_scraped_hit  # noqa: E402
+from time_range import bing_filters  # noqa: E402
+
+# 1) assess_evidence_quality deduplicates fetched/dated across sub-queries.
+_dup_pack = assess_evidence_quality(
+    evidence=[
+        {"results": [
+            {"url": "https://a.test/1", "fetched": True, "date": "2026-01-01"},
+            {"url": "https://b.test/1", "fetched": True, "date": "2026-01-02"},
+            {"url": "https://c.test/1"},
+        ]},
+        {"results": [
+            {"url": "https://a.test/1?utm_source=x", "fetched": True, "date": "2026-01-01"},
+            {"url": "https://a.test/2"},
+            {"url": "https://b.test/2"},
+            {"url": "https://c.test/2"},
+        ]},
+    ],
+    cross_hits=[],
+    fetch_stats={},
+)
+eq("fuse: 跨子查询同 URL 只计一次 fetched", _dup_pack["fetched"], 2)
+eq("fuse: 跨子查询同 URL 只计一次 dated", _dup_pack["dated"], 2)
+eq("fuse: 仅 2 唯一正文页不得虚升 strong", _dup_pack["level"], "fair")
+
+# 2) English queries drop Japanese/Korean scraped homonyms (TOKIO boyband).
+eq("rank: 英文查询拦截日文维基同名乐队",
+   _is_off_topic_scraped_hit(
+       {"title": "TOKIO - Wikipedia", "url": "https://ja.wikipedia.org/wiki/TOKIO",
+        "snippet": "ジャニーズ事務所", "engines": ["bing"]},
+       "Tokio async runtime pros cons"),
+   True)
+eq("rank: 英文查询放行正常 Tokio 英文页",
+   _is_off_topic_scraped_hit(
+       {"title": "Tutorial | Tokio - An asynchronous Rust runtime",
+        "url": "https://tokio.rs/tokio/tutorial",
+        "snippet": "Tokio is an asynchronous runtime", "engines": ["bing"]},
+       "Tokio async runtime pros cons"),
+   False)
+eq("rank: 日文查询不误伤日文页",
+   _is_off_topic_scraped_hit(
+       {"title": "TOKIO - Wikipedia", "url": "https://ja.wikipedia.org/wiki/TOKIO",
+        "snippet": "ジャニーズ事務所", "engines": ["bing"]},
+       "TOKIO メンバー"),
+   False)
+
+# 3) --site / --exclude-site skips incompatible vertical engines at route time.
+_r_site = route_auto("React Server Components site:react.dev")["engines"]
+ok("route: site:react.dev 不唤醒 juejin/csdn", "juejin" not in _r_site and "csdn" not in _r_site)
+_r_excl = route_auto("python 虚拟环境 -site:csdn.net")["engines"]
+ok("route: -site:csdn.net 跳过 csdn 但保留 juejin", "csdn" not in _r_excl and "juejin" in _r_excl)
+
+# 4) Bing time-range dialect + TIME_AWARE_ENGINES.
+ok("time: bing 已加入 TIME_AWARE_ENGINES", "bing" in TIME_AWARE_ENGINES)
+eq("time: bing 1d→ez1", bing_filters({"days": 1}), 'ex1:"ez1"')
+eq("time: bing 7d→ez2", bing_filters({"days": 7}), 'ex1:"ez2"')
+eq("time: bing 30d→ez3", bing_filters({"days": 30}), 'ex1:"ez3"')
+ok("time: bing 绝对日期→ez5", bool(re.match(r'^ex1:"ez5_\d+_\d+"$', bing_filters({"after": "2026-01-01"}))))
+
+# 5) Quoted '>' inside attributes (Wikipedia data-mw) and ARIA chrome stripping.
+_wiki_md = html_to_markdown("""<html><body>
+  <div role="navigation"><a href="/">Skip to content</a></div>
+  <span class="sr-only">Navigation Menu</span>
+  <span data-mw='{"parts":[{"template":{"target":{"wt":"a>b"},"params":{"名前":"TOKIO"}}}]}'>Real article body</span>
+</body></html>""")
+ok("page: 属性含 > 不泄漏模板 JSON",
+   "params" not in _wiki_md and "TOKIO" not in _wiki_md and "Real article body" in _wiki_md)
+ok("page: role=navigation 与 sr-only 外壳被剥离",
+   "Skip to content" not in _wiki_md and "Navigation Menu" not in _wiki_md)
+
 # ── summary ──
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

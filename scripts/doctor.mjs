@@ -192,7 +192,10 @@ const rows = await Promise.all(ALL.map(async (name) => {
     // Error strings end up in terminals, JSON output and bug reports.
     const msg = redactSecrets(err.message || "unknown error");
     const kind = classifyFailure(err);
-    return { engine: name, status: "FAIL", ms: Date.now() - t0, kind, note: msg + cooldownNote(name) };
+    return {
+      engine: name, status: "FAIL", ms: Date.now() - t0, kind, backup,
+      note: msg + (backup ? " [backup]" : "") + cooldownNote(name),
+    };
   }
 }));
 
@@ -218,7 +221,8 @@ if (!strict) {
     const transientKind = r.kind === FAILURE_KIND.BLOCKED || r.kind === FAILURE_KIND.RATE_LIMIT ||
       r.kind === FAILURE_KIND.TIMEOUT || r.kind === FAILURE_KIND.SERVER ||
       r.kind === FAILURE_KIND.NETWORK || r.kind === FAILURE_KIND.EMPTY;
-    if (transientKind || TRANSIENT.test(r.note)) r.status = "WARN";
+    const unenabledBackup = Boolean(r.backup) && !optIn.includes(r.engine);
+    if (transientKind || TRANSIENT.test(r.note) || unenabledBackup) r.status = "WARN";
   }
 }
 const failed = rows.filter((r) => r.status === "FAIL");

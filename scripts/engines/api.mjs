@@ -84,15 +84,15 @@ async function engineParallelMcp(ctx) {
   if (!text) throw new Error("no results parsed");
   let inner;
   try { inner = JSON.parse(text); } catch { throw new Error("no results parsed"); }
-  const items = Array.isArray(inner?.results) ? inner.results : [];
-  const out = items
+  if (!inner || !Array.isArray(inner.results)) throw new Error("no results parsed");
+  const out = inner.results
     .filter((r) => r.url && r.title)
     .map((r) => ({
       title: r.title,
       url: r.url,
       snippet: truncateText((Array.isArray(r.excerpts) ? r.excerpts.join(" ") : "").replace(/\s+/g, " ").trim(), 400),
     }));
-  if (out.length === 0) throw new Error("no results parsed");
+  // Valid empty MCP result list is "no hits", not a failure — do not arm a cooldown.
   return out.slice(0, ctx.n);
 }
 const DEGOOG_BASE = () => (process.env.DEGOOG_URL || "https://degoog.org").replace(/\/+$/, "");

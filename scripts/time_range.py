@@ -281,10 +281,36 @@ def sogou_time_params(window):
     return {"s_from": f"inttime_{approximate_time_range(d)}", "tsn": "1"}
 
 
+def bing_filters(window):
+    """Bing: ``ex1:"ez1"`` (24h), ``ex1:"ez2"`` (7d), ``ex1:"ez3"`` (30d), or
+    ``ex1:"ez5_<fromEpochDay>_<toEpochDay>"`` for wider/absolute ranges."""
+    if not window:
+        return ""
+    d = days_of(window)
+    if not d > 0:
+        return ""
+    if not window.get("after"):
+        if d <= 1:
+            return 'ex1:"ez1"'
+        if d <= 7:
+            return 'ex1:"ez2"'
+        if d <= 31:
+            return 'ex1:"ez3"'
+    import calendar
+    today_day = int(_time.time()) // 86400
+    start_iso = start_date_of(window)
+    m = _DATE_PARTS.match(start_iso)
+    if not m:
+        return 'ex1:"ez3"'
+    start_sec = calendar.timegm((int(m.group(1)), int(m.group(2)), int(m.group(3)), 0, 0, 0, 0, 0, 0))
+    from_day = min(today_day, start_sec // 86400)
+    return f'ex1:"ez5_{from_day}_{today_day}"'
+
+
 # Engines that turn the ctx window into a provider parameter. Used for honest
 # notes about the ones that cannot.
 TIME_AWARE_ENGINES = frozenset({
-    "baidu", "bocha", "brave", "ddg", "exa", "googlecse", "keenable",
+    "baidu", "bing", "bocha", "brave", "ddg", "exa", "googlecse", "keenable",
     "searxng", "serper", "serpapi", "so360", "sogouweb", "tavily", "you",
     # zhihu takes a native `publish_time>=<unix>` filter; zhihusite does not, so
     # only the global variant is listed. yandex takes PERIOD_* buckets.

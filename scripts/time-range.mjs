@@ -205,9 +205,30 @@ export function sogouTimeParams(time) {
   return { s_from: `inttime_${approximateTimeRange(d)}`, tsn: "1" };
 }
 
+/**
+ * Bing: `filters=ex1:"ez1"` (24h), `ex1:"ez2"` (7d), `ex1:"ez3"` (30d), or
+ * `ex1:"ez5_<fromEpochDay>_<toEpochDay>"` for wider/absolute ranges.
+ */
+export function bingFilters(time) {
+  if (!time) return "";
+  const d = daysOf(time);
+  if (!(d > 0)) return "";
+  if (!time.after) {
+    if (d <= 1) return 'ex1:"ez1"';
+    if (d <= 7) return 'ex1:"ez2"';
+    if (d <= 31) return 'ex1:"ez3"';
+  }
+  const todayDay = Math.floor(Date.parse(new Date().toISOString().slice(0, 10) + "T00:00:00Z") / 86400000);
+  const startIso = startDateOf(time);
+  const startMs = Date.parse(`${startIso}T00:00:00Z`);
+  if (!Number.isFinite(startMs)) return 'ex1:"ez3"';
+  const fromDay = Math.min(todayDay, Math.floor(startMs / 86400000));
+  return `ex1:"ez5_${fromDay}_${todayDay}"`;
+}
+
 /** Engines that turn `ctx.time` into a provider parameter. Used for honest notes. */
 export const TIME_AWARE_ENGINES = new Set([
-  "baidu", "bocha", "brave", "ddg", "exa", "googlecse", "keenable",
+  "baidu", "bing", "bocha", "brave", "ddg", "exa", "googlecse", "keenable",
   "searxng", "serper", "serpapi", "so360", "sogouweb", "tavily", "you",
   // zhihu takes a native `publish_time>=<unix>` filter; zhihusite does not, so
   // only the global variant is listed. yandex takes PERIOD_* buckets.

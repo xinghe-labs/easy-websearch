@@ -355,22 +355,25 @@ export function assessConfidence({ statuses = [], results = [] } = {}) {
 export function assessEvidenceQuality({ evidence = [], crossHits = [], fetchStats = {} } = {}) {
   const urls = new Set();
   const domains = new Set();
-  let fetched = 0;
-  let dated = 0;
+  const fetchedUrls = new Set();
+  const datedUrls = new Set();
   let hits = 0;
   for (const group of evidence) {
     for (const r of group.results || []) {
       if (!r || !r.url) continue;
       hits++;
-      urls.add(normalizeUrl(r.url));
+      const norm = normalizeUrl(r.url);
+      urls.add(norm);
       const d = domainOf(r.url);
       if (d) domains.add(d);
-      if (r.fetched) fetched++;
-      if (r.date) dated++;
+      if (r.fetched) fetchedUrls.add(norm);
+      if (r.date) datedUrls.add(norm);
     }
   }
   const sources = urls.size;
   const domainCount = domains.size;
+  const fetched = fetchedUrls.size;
+  const dated = datedUrls.size;
   const fetchFailures = fetchStats.failures || 0;
   const notes = [];
 

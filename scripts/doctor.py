@@ -223,7 +223,9 @@ def main() -> None:
             # Error text carries keys and query strings; never print them raw.
             msg = safe_text.redact_secrets(str(e))
             return {"engine": name, "status": "FAIL", "ms": int((time.time() - t0) * 1000),
-                    "kind": kind, "note": f"{msg} [{cd.describe_kind(kind)}]" + cooldown_note(name)}
+                    "kind": kind, "backup": backup,
+                    "note": f"{msg} [{cd.describe_kind(kind)}]"
+                    + (" [backup]" if backup else "") + cooldown_note(name)}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(ENGINES)) as ex:
         futures = [ex.submit(probe, name) for name in ENGINES]
@@ -248,8 +250,9 @@ def main() -> None:
             # Classification first (it knows 429-with-reset from a hard 401),
             # regex as the fallback for engines that report an odd message.
             kind = r.get("kind", "")
-            if kind in (cd.TIMEOUT, cd.SERVER, cd.NETWORK, cd.EMPTY) \
-                    or TRANSIENT.search(r["note"]):
+            unenabled_backup = bool(r.get("backup")) and r["engine"] not in opt_in
+            if kind in (cd.BLOCKED, cd.RATE_LIMIT, cd.TIMEOUT, cd.SERVER, cd.NETWORK, cd.EMPTY) \
+                    or TRANSIENT.search(r["note"]) or unenabled_backup:
                 r["status"] = "WARN"
     failed = [r for r in rows if r["status"] == "FAIL"]
     warned = [r for r in rows if r["status"] == "WARN"]

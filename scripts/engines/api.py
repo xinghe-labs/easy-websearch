@@ -128,8 +128,11 @@ def engine_parallel_mcp(ctx):
         inner = json.loads(text)
     except (ValueError, KeyError, IndexError, TypeError):
         raise RuntimeError("no results parsed") from None
+    raw_results = inner.get("results") if isinstance(inner, dict) else None
+    if not isinstance(raw_results, list):
+        raise RuntimeError("no results parsed")
     out = []
-    for r in inner.get("results", []) or []:
+    for r in raw_results:
         if not r.get("url") or not r.get("title"):
             continue
         excerpt = " ".join(r.get("excerpts") or [])
@@ -137,8 +140,7 @@ def engine_parallel_mcp(ctx):
                     "snippet": re.sub(r"\s+", " ", excerpt).strip()[:400]})
         if len(out) >= ctx["n"]:
             break
-    if not out:
-        raise RuntimeError("no results parsed")
+    # Valid empty MCP result list is "no hits", not a failure — do not arm a cooldown.
     return out
 
 

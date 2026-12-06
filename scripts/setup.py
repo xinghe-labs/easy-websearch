@@ -102,6 +102,9 @@ def main() -> None:
     candidates = [
         (os.path.join(home, ".claude", "skills"), "Claude Code (user)"),
         (os.path.join(home, ".agents", "skills"), "Agent Skills standard (user)"),
+        (os.path.join(home, ".codex", "skills"), "Codex CLI (user)"),
+        (os.path.join(home, ".pi", "agent", "skills"), "Pi Coding Agent (user)"),
+        (os.path.join(home, ".config", "opencode", "skills"), "OpenCode (user)"),
         (os.path.join(os.getcwd(), ".claude", "skills"), "Claude Code (project)"),
         (os.path.join(os.getcwd(), ".agents", "skills"), "Agent Skills standard (project)"),
     ]

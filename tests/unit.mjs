@@ -656,6 +656,67 @@ try {
   fs.rmSync(setupTmp, { recursive: true, force: true });
 }
 
+// ── dogfooding regressions (Node/Python parity) ──
+{
+  // 1) assessEvidenceQuality deduplicates fetched/dated across sub-queries.
+  const dupPack = assessEvidenceQuality({
+    evidence: [
+      { results: [
+        { url: "https://a.test/1", fetched: true, date: "2026-01-01" },
+        { url: "https://b.test/1", fetched: true, date: "2026-01-02" },
+        { url: "https://c.test/1" },
+      ] },
+      { results: [
+        { url: "https://a.test/1?utm_source=x", fetched: true, date: "2026-01-01" },
+        { url: "https://a.test/2" },
+        { url: "https://b.test/2" },
+        { url: "https://c.test/2" },
+      ] },
+    ],
+    crossHits: [],
+    fetchStats: {},
+  });
+  eq("fuse: 跨子查询同 URL 只计一次 fetched", dupPack.fetched, 2);
+  eq("fuse: 跨子查询同 URL 只计一次 dated", dupPack.dated, 2);
+  eq("fuse: 仅 2 唯一正文页不得虚升 strong", dupPack.level, "fair");
+
+  // 2) English queries drop Japanese/Korean scraped homonyms (TOKIO boyband).
+  const { isOffTopicScrapedHit } = await import("../scripts/rank.mjs");
+  eq("rank: 英文查询拦截日文维基同名乐队",
+    isOffTopicScrapedHit({ title: "TOKIO - Wikipedia", url: "https://ja.wikipedia.org/wiki/TOKIO", snippet: "ジャニーズ事務所", engines: ["bing"] }, "Tokio async runtime pros cons"),
+    true);
+  eq("rank: 英文查询放行正常 Tokio 英文页",
+    isOffTopicScrapedHit({ title: "Tutorial | Tokio - An asynchronous Rust runtime", url: "https://tokio.rs/tokio/tutorial", snippet: "Tokio is an asynchronous runtime", engines: ["bing"] }, "Tokio async runtime pros cons"),
+    false);
+  eq("rank: 日文查询不误伤日文页",
+    isOffTopicScrapedHit({ title: "TOKIO - Wikipedia", url: "https://ja.wikipedia.org/wiki/TOKIO", snippet: "ジャニーズ事務所", engines: ["bing"] }, "TOKIO メンバー"),
+    false);
+
+  // 3) --site / --exclude-site skips incompatible vertical engines at route time.
+  const rSite = routeAuto("React Server Components site:react.dev").engines;
+  ok("route: site:react.dev 不唤醒 juejin/csdn", !rSite.includes("juejin") && !rSite.includes("csdn"));
+  const rExcl = routeAuto("python 虚拟环境 -site:csdn.net").engines;
+  ok("route: -site:csdn.net 跳过 csdn 但保留 juejin", !rExcl.includes("csdn") && rExcl.includes("juejin"));
+
+  // 4) Bing time-range dialect + TIME_AWARE_ENGINES.
+  const tr = await import("../scripts/time-range.mjs");
+  ok("time: bing 已加入 TIME_AWARE_ENGINES", tr.TIME_AWARE_ENGINES.has("bing"));
+  eq("time: bing 1d→ez1", tr.bingFilters({ days: 1 }), 'ex1:"ez1"');
+  eq("time: bing 7d→ez2", tr.bingFilters({ days: 7 }), 'ex1:"ez2"');
+  eq("time: bing 30d→ez3", tr.bingFilters({ days: 30 }), 'ex1:"ez3"');
+  ok("time: bing 绝对日期→ez5", /^ex1:"ez5_\d+_\d+"$/.test(tr.bingFilters({ after: "2026-01-01" })));
+
+  // 5) Quoted '>' inside attributes (Wikipedia data-mw) and ARIA chrome stripping.
+  const pg = await import("../scripts/page.mjs");
+  const wikiMd = pg.htmlToMarkdown(`<html><body>
+    <div role="navigation"><a href="/">Skip to content</a></div>
+    <span class="sr-only">Navigation Menu</span>
+    <span data-mw='{"parts":[{"template":{"target":{"wt":"a>b"},"params":{"名前":"TOKIO"}}}]}'>Real article body</span>
+  </body></html>`);
+  ok("page: 属性含 > 不泄漏模板 JSON", !wikiMd.includes("params") && !wikiMd.includes("TOKIO") && wikiMd.includes("Real article body"));
+  ok("page: role=navigation 与 sr-only 外壳被剥离", !wikiMd.includes("Skip to content") && !wikiMd.includes("Navigation Menu"));
+}
+
 // ── summary ──
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

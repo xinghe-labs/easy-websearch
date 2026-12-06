@@ -230,9 +230,12 @@ def _decode_entities(s):
     return re.sub(r"&(#x?[0-9a-fA-F]+|[a-zA-Z]+);", repl, s)
 
 
+_TAG_STRIP_RE = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
+
+
 def _inline(s):
     stripped = re.sub(r"<(script|style|noscript|svg)[^>]*>[\s\S]*?</\1>", "", s, flags=re.I)
-    stripped = re.sub(r"<[^>]*>", "", stripped)
+    stripped = _TAG_STRIP_RE.sub("", stripped)
     return re.sub(r"[ \t]+", " ", _decode_entities(stripped)).strip()
 
 
@@ -265,7 +268,8 @@ _BOILERPLATE_EXACT = frozenset({
     "overlay", "footer", "site-footer", "page-footer", "nav", "navigation", "navbar", "menu",
     "topnav", "top-bar", "site-nav", "main-nav", "post-nav", "post-navigation",
     "pagination", "pager", "paging", "prev-next", "next-prev", "tags", "tag-list",
-    "skip-link", "masthead", "icp", "beian",
+    "skip-link", "skip-to-content", "sr-only", "visually-hidden", "screen-reader-text",
+    "masthead", "icp", "beian",
 })
 # First segment of a compound token (`related-articles` -> `related`).
 _BOILERPLATE_HEADS = frozenset({
@@ -295,7 +299,13 @@ _QUOTED_ATTR_VALUE_RE = re.compile(r"=\s*(?:\"[^\"]*\"|'[^']*')")
 _HIDDEN_ATTR_RE = re.compile(r"\shidden(?=[\s/>=]|$)", re.I)
 
 
+_BOILERPLATE_ROLE_RE = re.compile(
+    r"\brole\s*=\s*[\"']\s*(?:navigation|banner|complementary|contentinfo|search)\s*[\"']", re.I)
+
+
 def _is_boilerplate_attr(tag_text):
+    if _BOILERPLATE_ROLE_RE.search(tag_text):
+        return True
     m = _ATTR_RE.search(tag_text)
     if not m:
         return False
@@ -407,7 +417,7 @@ def html_to_markdown(html):
     h = re.sub(r"</(p|div|section|article|tr|blockquote|pre)>", "\n\n", h, flags=re.I)
     h = re.sub(r"<br\s*/?>", "\n", h, flags=re.I)
     h = re.sub(r"<hr\s*/?>", "\n\n---\n\n", h, flags=re.I)
-    h = re.sub(r"<[^>]*>", " ", h)
+    h = _TAG_STRIP_RE.sub(" ", h)
     text = _decode_entities(h)
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r" *\n *", "\n", text)
@@ -640,7 +650,8 @@ def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
             if len(md) > 200:
                 page_date = extract_page_date(body)
                 return {"ok": True, "via": "direct", "url": url,
-                        "chars": len(md), "content": truncate_text(md, max_chars),
+                        "chars": len(md), "truncated": len(md) > max_chars,
+                        "content": truncate_text(md, max_chars),
                         "date": page_date["date"], "date_kind": page_date["date_kind"]}
     except BinaryBodyError as e:
         # A definitively binary body will not become readable by trying another
@@ -659,7 +670,8 @@ def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
             continue
         if got:
             return {"ok": True, "via": got["via"], "url": url,
-                    "chars": len(got["content"]), "content": truncate_text(got["content"], max_chars)}
+                    "chars": len(got["content"]), "truncated": len(got["content"]) > max_chars,
+                    "content": truncate_text(got["content"], max_chars)}
 
     # 2) Firecrawl scrape (when keyed) — higher quality extraction than the
     #    reader fallback, uses the key's quota.
@@ -675,7 +687,8 @@ def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
             md = (res.get("data") or {}).get("markdown") or ""
             if status == 200 and res.get("success") is not False and len(md) > 100:
                 return {"ok": True, "via": "firecrawl", "url": url,
-                        "chars": len(md), "content": truncate_text(md, max_chars)}
+                        "chars": len(md), "truncated": len(md) > max_chars,
+                        "content": truncate_text(md, max_chars)}
         except (RuntimeError, OSError, urllib.error.URLError, ValueError) as e:
             firecrawl_error = f"{type(e).__name__}: {e}"  # unavailable → reader fallback
 
@@ -685,7 +698,8 @@ def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
                                      headers={"accept": "text/plain"}, timeout=timeout)
         if status == 200 and body and len(body.strip()) > 100:
             return {"ok": True, "via": "r.jina.ai", "url": url,
-                    "chars": len(body), "content": truncate_text(body, max_chars)}
+                    "chars": len(body), "truncated": len(body) > max_chars,
+                    "content": truncate_text(body, max_chars)}
         return {"ok": False, "url": url,
                 "error": (f"direct + firecrawl extraction failed "
                           f"({direct_error or 'empty/short content'}; "

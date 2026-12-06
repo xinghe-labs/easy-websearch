@@ -62,18 +62,33 @@ Resolve the script directory first — do not guess a path:
 ```bash
 SKILL_DIR=$(for d in . ./easy-websearch ../easy-websearch \
     "$HOME/.agents/skills/easy-websearch" \
-    "$HOME/.claude/skills/easy-websearch"; do
-  [ -f "$d/scripts/search.mjs" ] && { echo "$d"; break; }
+    "$HOME/.claude/skills/easy-websearch" \
+    "$HOME/.codex/skills/easy-websearch" \
+    "$HOME/.pi/agent/skills/easy-websearch" \
+    "$HOME/.config/opencode/skills/easy-websearch"; do
+  if [ -f "$d/scripts/search.mjs" ] || [ -f "$d/scripts/search.py" ]; then
+    (cd "$d" && pwd); break
+  fi
 done)
 [ -n "$SKILL_DIR" ] || echo SKILL_NOT_FOUND
 ```
 
 Then pick a runtime (both scripts are zero-dependency twins — prefer `node`,
-fall back to `python3`):
+fall back to an executable `python3` or `python`; do not rely on `command -v python3`
+alone on Windows because the Microsoft Store stub exits 49):
 
 ```bash
-command -v node && echo NODE_OK || command -v python3 && echo PY_OK
+(node -v >/dev/null 2>&1 && echo NODE_OK) \
+  || (python3 -c "import sys" >/dev/null 2>&1 && echo PY3_OK) \
+  || (python -c "import sys" >/dev/null 2>&1 && echo PY_OK)
 ```
+
+On Windows PowerShell: probe with `Test-Path "$d/scripts/search.mjs"` and run
+`node` directly. Scripts emit UTF-8; if a Chinese GBK console (`chcp 936`)
+garbles stdout, write `--json` to a temp file or set UTF-8 output encoding
+before parsing. Cooldown and page-cache files default to
+`$XDG_CACHE_HOME/easy-websearch` (or `~/.cache/easy-websearch`); override
+`XDG_CACHE_HOME` if your sandbox restricts writes to the home drive.
 
 `SKILL_NOT_FOUND`, or no runtime at all → **stop and tell the user**. Never
 invent search results.
@@ -102,7 +117,7 @@ Options:
 |---|---|
 | `-n 10` | max results (default 10) |
 | `--days 7` | time window in days |
-| `--since 7d` | time window, richer: `day`/`week`/`month`/`year`, `12h`/`3d`/`2mo`/`1y`, or `2026-01-01`. Honoured by baidu, bocha, brave, ddg, exa, googlecse, keenable, searxng, serper, serpapi, so360, sogouweb, tavily, yandex, you, zhihu — the rest still run and report `time window not applied by this engine` |
+| `--since 7d` | time window, richer: `day`/`week`/`month`/`year`, `12h`/`3d`/`2mo`/`1y`, or `2026-01-01`. Honoured by baidu, bing, bocha, brave, ddg, exa, googlecse, keenable, searxng, serper, serpapi, so360, sogouweb, tavily, yandex, you, zhihu — the rest still run and report `time window not applied by this engine` |
 | `--site example.com` | restrict to domain (repeatable) |
 | `--exclude-site foo.com` | exclude domain (repeatable) |
 | `--lang zh` | language/region boost: `zh` or `en` — and on `yandex` it selects the market (`ru`/`tr`/`kk`/`be`/`uz`) |

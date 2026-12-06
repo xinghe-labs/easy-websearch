@@ -352,21 +352,24 @@ def assess_evidence_quality(evidence=None, cross_hits=None, fetch_stats=None):
     cross_hits = cross_hits or []
     fetch_stats = fetch_stats or {}
     urls, domains = set(), set()
-    fetched = dated = hits = 0
+    fetched_urls, dated_urls = set(), set()
+    hits = 0
     for group in evidence:
         for r in group.get("results") or []:
             if not r or not r.get("url"):
                 continue
             hits += 1
-            urls.add(normalize_url(r["url"]))
+            norm = normalize_url(r["url"])
+            urls.add(norm)
             d = domain_of(r["url"])
             if d:
                 domains.add(d)
             if r.get("fetched"):
-                fetched += 1
+                fetched_urls.add(norm)
             if r.get("date"):
-                dated += 1
+                dated_urls.add(norm)
     sources, domain_count = len(urls), len(domains)
+    fetched, dated = len(fetched_urls), len(dated_urls)
     fetch_failures = fetch_stats.get("failures") or 0
     notes = []
 

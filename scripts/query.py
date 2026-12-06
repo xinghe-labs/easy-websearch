@@ -31,6 +31,56 @@ def route_identifier(ident: dict) -> list[str]:
     return ["crossref", "openalex", "semanticscholar"]
 
 
+_VERTICAL_DOMAINS = {
+    "github": ("github.com",),
+    "gitee": ("gitee.com",),
+    "stackexchange": ("stackoverflow.com", "stackexchange.com", "superuser.com", "serverfault.com"),
+    "arxiv": ("arxiv.org",),
+    "pubmed": ("pubmed.ncbi.nlm.nih.gov", "ncbi.nlm.nih.gov"),
+    "wikipedia": ("wikipedia.org",),
+    "hn": ("news.ycombinator.com",),
+    "juejin": ("juejin.cn",),
+    "csdn": ("csdn.net",),
+    "huggingface": ("huggingface.co",),
+    "deepwiki": ("deepwiki.com",),
+    "context7": ("context7.com",),
+}
+
+
+def _norm_domain(d: str) -> str:
+    s = str(d or "").lower()
+    s = re.sub(r"^https?://", "", s)
+    s = re.sub(r"^www\.", "", s)
+    return s.split("/", 1)[0]
+
+
+def _domain_overlaps(a: str, b: str) -> bool:
+    return a == b or a.endswith("." + b) or b.endswith("." + a)
+
+
+def _filter_routed_by_site(engines: list[str], query: str) -> list[str]:
+    sites, excluded = [], []
+    for m in re.finditer(r"(?:^|\s)(-?)site:([^\s]+)", str(query or ""), re.I):
+        d = _norm_domain(m.group(2))
+        if not d:
+            continue
+        (excluded if m.group(1) else sites).append(d)
+    if not sites and not excluded:
+        return engines
+    out = []
+    for name in engines:
+        domains = _VERTICAL_DOMAINS.get(name)
+        if not domains:
+            out.append(name)
+            continue
+        if sites and not any(_domain_overlaps(vd, s) for vd in domains for s in sites):
+            continue
+        if excluded and all(any(vd == ex or vd.endswith("." + ex) for ex in excluded) for vd in domains):
+            continue
+        out.append(name)
+    return out
+
+
 def route_auto(query: str, env: dict | None = None) -> dict:
     """Query-intent routing: auto tier engines join on strong signals only."""
     # A query that IS an identifier is a resolver lookup: route to the engines
@@ -38,8 +88,11 @@ def route_auto(query: str, env: dict | None = None) -> dict:
     # fire on words inside the id or on the topic of the paper.
     ident = identify_query(query)
     if ident:
-        return {"engines": route_identifier(ident), "intl_query": _extract_intl_query(query)}
-    return _route_keywords(query, env)
+        return {"engines": _filter_routed_by_site(route_identifier(ident), query),
+                "intl_query": _extract_intl_query(query)}
+    routed = _route_keywords(query, env)
+    routed["engines"] = _filter_routed_by_site(routed["engines"], query)
+    return routed
 
 
 def _route_keywords(query: str, env: dict | None = None) -> dict:

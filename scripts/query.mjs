@@ -29,13 +29,54 @@ function routeIdentifier(ident) {
     ? ["arxiv", "semanticscholar", "openalex"]
     : ["crossref", "openalex", "semanticscholar"];
 }
+const VERTICAL_DOMAINS = {
+  github: ["github.com"],
+  gitee: ["gitee.com"],
+  stackexchange: ["stackoverflow.com", "stackexchange.com", "superuser.com", "serverfault.com"],
+  arxiv: ["arxiv.org"],
+  pubmed: ["pubmed.ncbi.nlm.nih.gov", "ncbi.nlm.nih.gov"],
+  wikipedia: ["wikipedia.org"],
+  hn: ["news.ycombinator.com"],
+  juejin: ["juejin.cn"],
+  csdn: ["csdn.net"],
+  huggingface: ["huggingface.co"],
+  deepwiki: ["deepwiki.com"],
+  context7: ["context7.com"],
+};
+
+function normDomain(d) {
+  return String(d || "").toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+}
+
+function domainOverlaps(a, b) {
+  return a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
+}
+
+function filterRoutedBySite(engines, query) {
+  const sites = [];
+  const excluded = [];
+  for (const m of String(query || "").matchAll(/(?:^|\s)(-?)site:([^\s]+)/gi)) {
+    const d = normDomain(m[2]);
+    if (!d) continue;
+    (m[1] ? excluded : sites).push(d);
+  }
+  if (!sites.length && !excluded.length) return engines;
+  return engines.filter((name) => {
+    const domains = VERTICAL_DOMAINS[name];
+    if (!domains) return true;
+    if (sites.length && !domains.some((vd) => sites.some((s) => domainOverlaps(vd, s)))) return false;
+    if (excluded.length && domains.every((vd) => excluded.some((ex) => vd === ex || vd.endsWith(`.${ex}`)))) return false;
+    return true;
+  });
+}
+
 function routeAuto(query) {
   const add = [];
   // A query that IS an identifier is a resolver lookup: route to the engines
   // that can answer it exactly and skip keyword routing, which would otherwise
   // fire on words inside the id or on the topic of the paper.
   const ident = identifyQuery(query);
-  if (ident) return { engines: routeIdentifier(ident), intlQuery: extractIntlQuery(query) };
+  if (ident) return { engines: filterRoutedBySite(routeIdentifier(ident), query), intlQuery: extractIntlQuery(query) };
   const q = query.toLowerCase();
   const repoQuery = /(github|gitee|开源仓库|源码|repo\b|open[- ]?source)/.test(q);
   if (repoQuery) {
@@ -60,7 +101,7 @@ function routeAuto(query) {
   // Library docs: a docs-ish ask about a library/API.
   if (/(文档|用法|怎么用|\bapi\b|\bdocs?\b|usage|教程)/.test(q)
       && /(python|javascript|typescript|rust|\bgo\b|\bjava\b|react|vue|node|tokio|npm|pip|docker|sql|redis|kafka|fastapi|django|flask|express|next\.?js)/.test(q)) add.push("context7");
-  return { engines: add, intlQuery: extractIntlQuery(query) };
+  return { engines: filterRoutedBySite(add, query), intlQuery: extractIntlQuery(query) };
 }
 export {
   buildQuery, extractIntlQuery, rotationDeadline, rotationExpired,

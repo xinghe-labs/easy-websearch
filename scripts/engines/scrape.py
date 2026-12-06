@@ -158,6 +158,7 @@ def _parse_bing_results(ctx, body):
         # declaring failure — it also earns the engine a cooldown.
         results = serp_fallback.generic_serp_hits(
             body, ignore_hosts=("bing.com", "microsoft.com", "msn.com", "live.com",), base="https://www.bing.com")
+    if not results:
         raise RuntimeError("no results parsed")
     return results
 
@@ -191,6 +192,9 @@ def engine_bing(ctx):
         params.update({"mkt": "zh-CN", "setlang": "zh"})
     elif ctx["lang"] == "en":
         params.update({"mkt": "en-US", "setlang": "en"})
+    filters = tr.bing_filters(ctx.get("time"))
+    if filters:
+        params["filters"] = filters
     qs = urllib.parse.urlencode(params)
     last_err = None
     deadline = time.time() + ctx["timeout"] * ROTATION_BUDGET

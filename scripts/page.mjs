@@ -221,9 +221,10 @@ function decodeEntities(s) {
     return m;
   });
 }
+const TAG_STRIP_RE = /<(?:[^>"']|"[^"]*"|'[^']*')*>/g;
 const inline = (s) =>
   decodeEntities(s.replace(/<(script|style|noscript|svg)[^>]*>[\s\S]*?<\/\1>/gi, "")
-    .replace(/<[^>]*>/g, "")).replace(/[ \t]+/g, " ").trim();
+    .replace(TAG_STRIP_RE, "")).replace(/[ \t]+/g, " ").trim();
 
 // ------------------------------------------------- boilerplate removal ----
 // Chrome is removed *before* conversion, by block, with a depth counter. A
@@ -250,7 +251,8 @@ const BOILERPLATE_EXACT = new Set([
   "overlay", "footer", "site-footer", "page-footer", "nav", "navigation", "navbar", "menu",
   "topnav", "top-bar", "site-nav", "main-nav", "post-nav", "post-navigation",
   "pagination", "pager", "paging", "prev-next", "next-prev", "tags", "tag-list",
-  "skip-link", "masthead", "icp", "beian",
+  "skip-link", "skip-to-content", "sr-only", "visually-hidden", "screen-reader-text",
+  "masthead", "icp", "beian",
 ]);
 // First segment of a compound token (`related-articles` → `related`).
 const BOILERPLATE_HEADS = new Set([
@@ -265,7 +267,10 @@ const BOILERPLATE_HEADS = new Set([
 const BOILERPLATE_TAILS = new Set(["nav", "menu", "footer", "sidebar", "widget", "comments",
   "share", "promo", "ad", "ads", "banner", "popup", "toc"]);
 
+const BOILERPLATE_ROLE_RE = /\brole\s*=\s*["']\s*(?:navigation|banner|complementary|contentinfo|search)\s*["']/i;
+
 function isBoilerplateAttr(tagText) {
+  if (BOILERPLATE_ROLE_RE.test(tagText)) return true;
   const m = /(?:class|id)\s*=\s*["']([^"']*)["']/i.exec(tagText);
   if (!m) return false;
   for (const raw of m[1].toLowerCase().split(/\s+/)) {
@@ -360,7 +365,7 @@ export function htmlToMarkdown(html) {
     .replace(/<\/(p|div|section|article|tr|blockquote|pre)>/gi, "\n\n")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<hr\s*\/?>/gi, "\n\n---\n\n")
-    .replace(/<[^>]*>/g, " ");
+    .replace(TAG_STRIP_RE, " ");
   let text = decodeEntities(h)
     .replace(/[ \t]+/g, " ")
     .replace(/ *\n */g, "\n")
@@ -555,7 +560,7 @@ export async function fetchReadable(url, opts = {}) {
       const md = htmlToMarkdown(body);
       if (md.length > 200) {
         const { date, date_kind } = extractPageDate(body);
-        return { ok: true, via: "direct", url, chars: md.length, content: truncateText(md, flags.maxChars), date, date_kind };
+        return { ok: true, via: "direct", url, chars: md.length, truncated: md.length > flags.maxChars, content: truncateText(md, flags.maxChars), date, date_kind };
       }
     }
   } catch (e) {
@@ -571,7 +576,7 @@ export async function fetchReadable(url, opts = {}) {
   for (const reader of [exaFetch, parallelFetch]) {
     try {
       const got = await reader(url, flags);
-      if (got) return { ok: true, via: got.via, url, chars: got.content.length, content: truncateText(got.content, flags.maxChars) };
+      if (got) return { ok: true, via: got.via, url, chars: got.content.length, truncated: got.content.length > flags.maxChars, content: truncateText(got.content, flags.maxChars) };
     } catch { /* try the next reader */ }
   }
 
@@ -587,7 +592,7 @@ export async function fetchReadable(url, opts = {}) {
       });
       const res = JSON.parse(body);
       if (status === 200 && res.success !== false && res.data?.markdown && res.data.markdown.length > 100) {
-        return { ok: true, via: "firecrawl", url, chars: res.data.markdown.length, content: truncateText(res.data.markdown, flags.maxChars) };
+        return { ok: true, via: "firecrawl", url, chars: res.data.markdown.length, truncated: res.data.markdown.length > flags.maxChars, content: truncateText(res.data.markdown, flags.maxChars) };
       }
     } catch { /* firecrawl unavailable — fall through to reader */ }
   }
@@ -598,7 +603,7 @@ export async function fetchReadable(url, opts = {}) {
       headers: { accept: "text/plain" }, timeout: flags.timeout,
     });
     if (status === 200 && body && body.trim().length > 100) {
-      return { ok: true, via: "r.jina.ai", url, chars: body.length, content: truncateText(body, flags.maxChars) };
+      return { ok: true, via: "r.jina.ai", url, chars: body.length, truncated: body.length > flags.maxChars, content: truncateText(body, flags.maxChars) };
     }
     return { ok: false, url, error: `direct + firecrawl extraction failed; reader fallback HTTP ${status} — the target site may have rejected the reader too (note: fetch targets HTML pages — read JSON/text endpoints directly)` };
   } catch (e) {

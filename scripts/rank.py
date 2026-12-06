@@ -69,17 +69,24 @@ def _is_off_topic_scraped_hit(r, query):
     if not all(e in SCRAPED_SERP for e in r["engines"]):
         return False
     title = r.get("title") or ""
+    snippet = r.get("snippet") or ""
+    url = str(r.get("url") or "").lower()
+    text = f"{title} {snippet}"
+    # Script mismatch applies to BOTH English and Chinese queries: e.g. Bing
+    # answering "Tokio async runtime" with Japanese boyband ja.wikipedia.org/wiki/TOKIO
+    # even though "tokio" appears verbatim in the title.
+    if not re.search(r"[\u3040-\u30ff]", query) and (
+            re.search(r"[\u3040-\u30ff]", text) or re.match(r"^https?://ja\.wikipedia\.org/", url)):
+        return True
+    if not re.search(r"[\uac00-\ud7af]", query) and (
+            re.search(r"[\uac00-\ud7af]", text) or re.match(r"^https?://ko\.wikipedia\.org/", url)):
+        return True
     lower = title.lower()
     latin = re.findall(r"[a-z][a-z0-9+#.-]{2,}", query.lower())
     if latin and any(w in lower for w in latin):
         return False
     if not re.search(r"[\u4e00-\u9fa5]", query):
         return False
-    # Script mismatch: Korean/Japanese page for a Chinese query.
-    if re.search(r"[\uac00-\ud7af]", title) and not re.search(r"[\uac00-\ud7af]", query):
-        return True
-    if re.search(r"[\u3040-\u30ff]", title) and not re.search(r"[\u3040-\u30ff]", query):
-        return True
     # Latin-only title with no query term ("Web of Science").
     if not re.search(r"[\u4e00-\u9fa5]", title):
         return True

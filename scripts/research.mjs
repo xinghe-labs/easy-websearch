@@ -370,9 +370,13 @@ async function main() {
       // Same chain as `fetch.mjs` (direct → keyless readers → firecrawl → jina).
       // A bare direct fetch here meant an evidence pack routinely reported
       // "0 pages fetched" for sites that block datacenter IPs.
+      // Fetch a wider slice than excerptChars so smartTruncate actually sees
+      // the full article and can pick query-relevant middle paragraphs instead
+      // of being short-circuited by a head-only cut.
+      const fetchCap = Math.max(flags.excerptChars * 5, 20000);
       const got = await fetchReadable(url, {
         timeout: Math.max(flags.timeout * 1500, 12000),
-        maxChars: flags.excerptChars,
+        maxChars: fetchCap,
         direct: flags.direct,
       });
       if (!got.ok) return { url, ok: false, reason: redactSecrets(got.error || "fetch failed") };

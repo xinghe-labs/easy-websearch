@@ -7,7 +7,7 @@ import{  genericSerpHits } from "../serp-fallback.mjs";
 import{  truncateText } from "../safe-text.mjs";
 import{  looksLikeJunk } from "../rank.mjs";
 import {
-  ddgDf, baiduGpc, so360AdvTime, sogouTimeParams,
+  ddgDf, baiduGpc, bingFilters, so360AdvTime, sogouTimeParams,
 } from "../time-range.mjs";
 import {
   fetchText, retryFetch, httpStatusError, stripTags, decodeEntities,
@@ -155,6 +155,8 @@ async function engineBing(ctx) {
   const params = new URLSearchParams({ q: ctx.query });
   if (ctx.lang === "zh") { params.set("mkt", "zh-CN"); params.set("setlang", "zh"); }
   else if (ctx.lang === "en") { params.set("mkt", "en-US"); params.set("setlang", "en"); }
+  const filters = bingFilters(ctx.time);
+  if (filters) params.set("filters", filters);
   let lastErr;
   const deadline = rotationDeadline(ctx);
   for (const host of BING_HOSTS) {

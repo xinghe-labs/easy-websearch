@@ -9,8 +9,13 @@ behave lives here.
 ```bash
 SKILL_DIR=$(for d in . ./easy-websearch ../easy-websearch \
     "$HOME/.agents/skills/easy-websearch" \
-    "$HOME/.claude/skills/easy-websearch"; do
-  [ -f "$d/scripts/search.mjs" ] && { echo "$d"; break; }
+    "$HOME/.claude/skills/easy-websearch" \
+    "$HOME/.codex/skills/easy-websearch" \
+    "$HOME/.pi/agent/skills/easy-websearch" \
+    "$HOME/.config/opencode/skills/easy-websearch"; do
+  if [ -f "$d/scripts/search.mjs" ] || [ -f "$d/scripts/search.py" ]; then
+    (cd "$d" && pwd); break
+  fi
 done)
 [ -n "$SKILL_DIR" ] || echo SKILL_NOT_FOUND
 ```

@@ -404,6 +404,8 @@ def render(fused, statuses, all_engines, confidence, ctx, args):
                   + (f" [{cd.describe_kind(s['kind'])}]" if s.get("kind") else ""))
             for s in all_engines)
         print(f"engines:\n  {lines}\n")
+        conf_notes = f" — {'; '.join(confidence['notes'])}" if confidence.get("notes") else ""
+        print(f"confidence: {confidence['level']}{conf_notes}\n")
         if not fused:
             print("No results from any engine.", file=sys.stderr)
             sys.exit(1)

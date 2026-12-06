@@ -57,7 +57,14 @@ status, it does not go into the answer.
   hinges on it (`fetch_failures` in `budget_used` is the same fact aggregated).
 - **`from_cache: true`** marks a page served from the 6 h page cache
   (`$XDG_CACHE_HOME/easy-websearch/pages/`), so a follow-up question on the same
-  topic re-reads it for free. `cache_hits` counts the reuse. Disable with
-  `--no-cache` or `EASY_WEB_SEARCH_NO_CACHE=1`.
+  topic re-reads it for free. `budget_used.fetches` counts **new** network
+  fetches while `budget_used.cache_hits` counts cached reuses — total pages
+  read is `quality.fetched` (deduplicated by normalised URL). Disable cache
+  with `--no-cache` or `EASY_WEB_SEARCH_NO_CACHE=1`.
+- **`quality` vs `confidence`**: `quality` measures pack breadth (distinct
+  sources, domains, and pages read); `confidence` measures search corroboration
+  and flags UGC/aggregator domains. If `quality` is `strong` while `confidence`
+  is `fair`/`low` (or results include off-topic/paywalled pages), hedge and
+  verify from the actual `content_excerpt` rather than trusting `strong` alone.
 - **`budget_used.tokens`** is an estimate (`chars / 4`), not a tokenizer count —
   use it to decide whether the pack will fit, not to quote a number.
