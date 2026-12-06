@@ -13,11 +13,11 @@
 > 面向 AI 编程 agent 的多引擎网页搜索 + 网页正文读取，单文件夹即是一个
 > [Agent Skills](https://agentskills.io) 标准技能。
 
-**零配置**：不配任何 API key 也能用（DuckDuckGo + Bing + 百度基线）。
-**配 key 更强**：13 个可选 key（Brave、Tavily、Serper、Exa、Firecrawl、博查、
-秘塔、Linkup、Ollama、Google CSE、Gitee、AnySearch、Keenable —— 见下方
-[引擎 key 表](#引擎-key全部可选))配好后对应引擎自动加入。失败的引擎会
-进入 10 分钟冷却期，单个坏引擎不会拖垮整个请求。
+**零配置**：共收录 74 个引擎，开箱即用 9 个免 Key 通用搜索引擎
+（`ddg`、`bing`、`baidu`、`sogouweb`、`so360`、`mwmbl`、`degoog`、`examcp`、`parallelmcp`）。
+**配 key 更强**：配置可选凭据即可启用更多引擎——常用项见下方
+[引擎 key 表](#引擎-key全部可选)，全部 74 个引擎见 [完整引擎目录](references/providers.md)。
+失败的引擎会按故障类型进入分级冷却，单个坏引擎不会拖垮整个请求。
 
 ```text
 查询 ──► [ ddg ] [ bing ] [ baidu ] [ brave ] [ tavily ] [ serper ] [ exa ]
@@ -57,14 +57,14 @@ node ~/.agents/skills/easy-websearch/scripts/doctor.mjs  # skills 安装路径
 easy-websearch search "大模型 本地部署" --lang zh -n 5
 ```
 
-到此为止 —— 基线（DuckDuckGo + Bing + 百度）零 API key 可用；可选 key 会
+到此为止 —— 基线（9 个免 Key 引擎，含 DuckDuckGo + Bing + 百度）零 API key 可用；可选 key 会
 自动升级引擎池（见[引擎 key 表](#引擎-key全部可选））。
 
 ## 为什么选 easy-web-search
 
 | | agent 内置搜索 | 单引擎类 skill | **easy-web-search** |
 | --- | --- | --- | --- |
-| 无 API key 可用 | 看 agent 脸色 | 通常不行 | ✅ DDG + Bing + 百度基线 |
+| 无 API key 可用 | 看 agent 脸色 | 通常不行 | ✅ 开箱即用 9 个免 Key 引擎 |
 | 引擎被反爬/限流时 | 不可控 | ❌ 单点故障 | ✅ 自动降级 + 多源融合 + 冷却 |
 | 中文信息源 | 不稳定 | 很少调优 | ✅ `cn-zh` / `zh-CN` 区域调优，百度 + CSDN/知乎/掘金可达 |
 | 告诉你哪些引擎答了 | 否 | 否 | ✅ 每引擎状态 + 每条结果来源标注 |
@@ -253,7 +253,7 @@ node scripts/search.mjs "webgpu 教程" --site developer.mozilla.org --exclude-s
 # 结构化输出（供 agent 二次处理）
 node scripts/search.mjs "qwen3 评测" --json
 
-# 读网页正文为 Markdown（被反爬时自动降级：直连 → Firecrawl → r.jina.ai）
+# 读网页正文为 Markdown（五级回退：直连 → exa MCP → parallel MCP → Firecrawl → r.jina.ai）
 node scripts/fetch.mjs "https://example.com/some/article"
 ```
 
@@ -323,7 +323,6 @@ key 错误）。失败引擎会在后续默认搜索中被跳过，避免每次�
   `note` 里写 `time window not applied by this engine`，而不是假装过滤生效了
 - 百度/搜狗的反爬页对客户端指纹敏感：node 运行时稳定通过，python 运行时
   可能间歇命中验证页——这两个引擎会软失败，其他引擎兜底
-- 深度研究多步工作流文档在 v2 落地（`references/deep-research.md`）
 
 ## 许可证
 

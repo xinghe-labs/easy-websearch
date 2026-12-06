@@ -47,6 +47,28 @@ in history. npm keeps the versions it was published under
   engines and opens an issue (deduplicated) instead of blocking: the offline
   suites cannot see a broken flag or an MCP tool that stopped answering, and
   the matrix was previously only ever run by hand.
+- **`research.mjs` / `research.py` now reach parity with `search`.**
+  `applyKeyAliases()` and `KeyPool` make a `*_API_KEY` alias or a multi-key
+  rotation behave the same in both pipelines; `routeAuto` intent routing wakes
+  the vertical engines on a matching sub-query instead of always hitting the
+  default pool; and `--engine` / `--site` / `--exclude-site` are accepted with
+  the same semantics as `search`. The pure helpers `filterBySite`,
+  `attachFetchResults`, `computeCrossHits` and `computeCoverage` are exported
+  and import-safe, guarded by twin unit tests so a refactor cannot silently
+  change what the evidence pack reports.
+- **`setup.mjs` / `setup.py` install from a runtime file allowlist.** The
+  installer copies exactly the files `package.json` `files` lists instead of a
+  hand-maintained set that had already drifted from it. `--no-doctor` skips
+  the post-install network probe (offline installs, CI); the doctor summary
+  now shows a `WARN (transient)` count alongside OK/SKIP/FAIL; and `setup.py`
+  writes UTF-8 on the Windows legacy console instead of garbling its output.
+- **`page.mjs` / `page.py` stop reading pages that lie about their size or
+  hide their text.** A 5 MB streaming body cap (`MAX_BODY_BYTES`) aborts an
+  oversized response mid-stream instead of buffering it whole; a non-readable
+  binary `Content-Type` is rejected before the body is read; and inline hidden
+  blocks (`display:none`, `visibility:hidden`, the boolean `hidden` attribute)
+  are stripped as boilerplate. The extraction corpus precision goes from 97%
+  (1 known gap) to **100% (0 known gaps)** in both runtimes.
 
 ### Changed
 
@@ -74,6 +96,12 @@ in history. npm keeps the versions it was published under
   and both fail loudly at import if the catalog and the code disagree. A
   missing or malformed catalog names the file and the fix instead of throwing a
   bare parse error.
+- **`search.py` is a pipeline plus nine modules instead of one 2,204-line
+  file.** `cli.py` → `query.py` → `http_io.py` → `rank.py` → `state.py` and
+  `engines/{__init__,api,registry,scrape}.py` now mirror the `search.mjs`
+  layout, with `search.py` itself down to a 386-line pipeline and a single
+  re-export block. No behaviour change: `doctor.py`, `research.py` and both
+  unit suites import the same names they always did.
 
 ### Fixed
 
@@ -82,6 +110,27 @@ in history. npm keeps the versions it was published under
   `"always on"` as the internal name too. `--help` printed the same thing on
   both, so nothing looked wrong — but the two vocabularies were one typo apart
   from a real split. Python now returns `"always"` and relabels, like Node.
+- **`research` counted cross-hits per sub-query, not per engine.** `cross_hits`
+  now counts each distinct confirming engine once; URL cache and attachment
+  keys are normalized so the same page cannot appear twice under two spellings;
+  near-duplicate, domain-diversity and off-topic passes trim the pack before it
+  is capped; `coverage` reports actual hits per engine; and Python's `dated` /
+  freshness notes match Node in `fuse.py` (with an empty-input guard in
+  `diversify_by_domain`).
+- **`fenceUntrusted` could be closed early by text that smuggled in its own
+  fence string.** Embedded fence-escape sequences — including multi-whitespace
+  variants — are neutralised before fencing, and sanitising before truncation
+  preserves the genuine `smartTruncate` omitted-char counts.
+- **`netio.py` disagreed with `netio.mjs` about which hosts skip the proxy.**
+  `should_bypass_proxy` now matches the Node twin for `csdn.net`, bare
+  hostnames, `.local` and non-public IP literals.
+- **`server.mjs` and two test entry points drifted from the code they wrap.**
+  The MCP `tools/list` schema now advertises `deep_research`
+  `since`/`max_searches`/`max_fetches` and `read_page` `direct`, so the shape a
+  client sees matches what the handler accepts; `tests/catalog.test.mjs`
+  imports its fixture by relative path instead of a local absolute one; and
+  `tests/parity.sh` falls back from `python3` to `python` on Windows Git Bash,
+  where `python3` is the Microsoft Store stub.
 
 ### Testing
 

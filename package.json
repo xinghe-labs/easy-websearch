@@ -22,6 +22,9 @@
   "files": [
     "bin/",
     "scripts/",
+    "!scripts/**/__pycache__/**",
+    "!scripts/**/*.pyc",
+    "!scripts/**/*.pyo",
     "references/",
     "server.mjs",
     "SKILL.md",

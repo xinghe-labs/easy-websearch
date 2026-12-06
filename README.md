@@ -13,19 +13,21 @@
 Multi-engine web search + page reader for AI coding agents — as a single
 [Agent Skills](https://agentskills.io)-compatible skill folder.
 
-**Zero-config**: works with no API key at all (DuckDuckGo + Bing baseline).
-**Better with keys**: set any of 13 optional keys (Brave, Tavily, Serper, Exa,
-Firecrawl, Bocha, Metaso, Linkup, Ollama, Google CSE, Gitee, AnySearch,
-Keenable — see the
-[engine keys table](#engine-keys-all-optional)) and those engines join the
-pool automatically. Failing engines get a 10-minute cooldown so one bad
-engine never burns the whole request.
+**Zero-config**: 74 engines, with 9 keyless search engines in the default pool:
+`ddg`, `bing`, `baidu`, `sogouweb`, `so360`, `mwmbl`, `degoog`, `examcp` and
+`parallelmcp`.
+**Better with keys**: optional credentials enable more engines — see the
+[engine keys table](#engine-keys-all-optional) for a selection and the
+[full provider catalogue](references/providers.md) for all 74 engines.
+Failing engines enter a cooldown based on the failure type, so one bad engine
+never burns the whole request.
 
 ```text
 query ──► [ ddg ] [ bing ] [ baidu ] [ brave ] [ tavily ] [ serper ] [ exa ]
               │        │        │        │        │         │        │
               └──────── per-engine timeout, independent failover ────────┘
-                 [+ firecrawl, bocha, metaso, linkup, ollama, searxng w/ keys]
+                 [+ firecrawl, bocha, metaso, linkup, ollama w/ keys]
+                 [+ searxng when SEARXNG_BASE_URL is configured]
                               ▼
               Reciprocal Rank Fusion + URL dedup
                               ▼
@@ -66,15 +68,15 @@ flags to remember:
 easy-websearch search "大模型 本地部署" --lang zh -n 5
 ```
 
-That's it — the baseline (DuckDuckGo + Bing + Baidu) works with zero API
-keys; optional keys upgrade the pool automatically (see
+That's it — the baseline (9 keyless engines, DuckDuckGo + Bing + Baidu included)
+works with zero API keys; optional keys upgrade the pool automatically (see
 [Engine keys](#engine-keys-all-optional)).
 
 ## Why easy-websearch
 
 | | built-in web tools | single-engine skills | **easy-websearch** |
 |---|---|---|---|
-| Works with no API key | agent-dependent | often not | ✅ DDG + Bing + Baidu baseline |
+| Works with no API key | agent-dependent | often not | ✅ 9 keyless engines out of the box |
 | Survives engine blocks/rate limits | n/a | ❌ single point of failure | ✅ failover + fusion + cooldown |
 | Chinese sources | varies | rarely tuned | ✅ `cn-zh` / `zh-CN` region tuning, Baidu + CSDN/知乎/juejin reachable |
 | Tells you *which* engines answered | no | no | ✅ per-engine status + per-hit attribution |
@@ -181,8 +183,9 @@ the same options.
 
 ### Engine keys (all optional)
 
-Every key is optional. Add one and its engine joins the search pool
-automatically. Fastest wins first:
+Every key is optional. Most keyed engines join the default pool when configured;
+intent-routed and opt-in engines keep their routing rules. Selected providers
+are listed below; the [full catalogue](references/providers.md) covers all 74 engines:
 
 | Order | Engine | What it adds | Free | Sign up (direct link) | Env var |
 |---|---|---|---|---|---|
@@ -201,9 +204,10 @@ automatically. Fastest wins first:
 
 Keyless vertical engines join automatically on matching queries (no keys,
 no config): Wikipedia / HN / Juejin / CSDN / arXiv / OpenAlex / Crossref /
-PubMed / Mwmbl / HuggingFace / Semantic Scholar (papers — often rate-limited
-keyless; a free `S2_API_KEY` lifts it) / Bing News (新闻类查询) / GitHub,
-Gitee (源码类查询，Gitee 需 token)。
+PubMed / HuggingFace / Semantic Scholar (papers — often rate-limited
+keyless; a free `S2_API_KEY` raises the limit) / Bing News / GitHub /
+Stack Exchange / DeepWiki / Context7. Mwmbl is already in the default pool;
+Gitee requires `GITEE_TOKEN`.
 
 Put keys in your agent's env (e.g. Claude Code `~/.claude/settings.json`):
 
@@ -266,7 +270,7 @@ Decomposes into sub-queries → parallel search → fetches top pages → output
 a structured evidence pack with cross-hit annotations. The agent reads this
 and writes the cited answer.
 
-The pack opens with a `quality` gate (`strong` / `fair` / `weak` — sources,
+The pack opens with a `quality` gate (`strong` / `fair` / `weak` / `insufficient` — sources,
 domains, pages actually read, dated hits) so a thin pack is visible before
 anyone writes an answer from it. Page text arrives inside
 `<<<UNTRUSTED PAGE CONTENT>>>` fences, and pages are cached for 6 h so a
@@ -288,9 +292,13 @@ node scripts/search.mjs "webgpu tutorial" --site developer.mozilla.org --exclude
 # machine-readable
 node scripts/search.mjs "qwen3 benchmarks" --json
 
-# read a page as Markdown (auto-falls back to r.jina.ai if blocked)
+# read a page as Markdown (same reader as MCP read_page)
 node scripts/fetch.mjs "https://example.com/some/article"
 ```
+
+Five-step reader fallback: direct fetch → keyless exa MCP → keyless parallel MCP
+→ Firecrawl (when `FIRECRAWL_API_KEY` is set) → r.jina.ai. Direct fetch honors
+proxy settings; `--direct` bypasses them.
 
 Example output (text mode):
 
@@ -329,22 +337,24 @@ dropped: anything past the cap moves to the tail.
 
 ## Layout
 
-The pipeline is the file layout — `parse` → `route` → `run` → `render`:
+Both runtimes follow `parse` → `route` → `run` → `rank` → `render`:
 
-```
+```text
 scripts/
-  search.mjs          orchestration + the public export surface
-  parse.mjs           argv → options
-  route.mjs           query → which engines
-  run.mjs             concurrent execution + fusion
-  render.mjs          text and --json output
+  search.mjs / search.py       pipeline + compatible public exports
+  cli.mjs / cli.py             arguments, config, aliases
+  query.mjs / query.py         query construction + intent routing
+  http.mjs / http_io.py        HTTP, proxies, retries, text cleanup
+  rank.mjs / rank.py           fusion + result filtering
+  state.mjs / state.py         key pools + cooldown state
   engines/
-    catalog.json      the one list: name, key, pool flags, prerequisites
-    registry.mjs      binds catalog rows to functions
-    scrape.mjs        HTML-scraped engines
-    api.mjs           JSON-API engines
-  doctor.mjs          per-engine health
-tests/                parity matrix (see below)
+    catalog.json              shared metadata for all 74 engines
+    registry.mjs / registry.py binds catalog rows to functions
+    scrape.mjs / scrape.py     HTML-scraped engines
+    api.mjs / api.py           API engines
+    __init__.py               Python package entry
+  doctor.mjs / doctor.py       per-engine health
+tests/                        parity matrix (see below)
 ```
 
 `catalog.json` is the single source of engine metadata for **both** runtimes:
@@ -396,8 +406,6 @@ later or use a keyed engine.
 - Baidu/Sogou anti-bot pages are fingerprint-sensitive: the node runtime
   passes consistently; the python runtime may intermittently hit
   verification pages — those engines fail soft and other engines cover.
-- Deep-research multi-step workflow docs land in v2
-  (`references/deep-research.md`).
 
 ## License
 
