@@ -109,10 +109,12 @@ git clone https://github.com/xinghe-labs/easy-websearch ~/.claude/skills/easy-we
 node scripts/setup.mjs            # detects ~/.claude/skills, ~/.agents/skills, project dirs
 node scripts/setup.mjs --list     # dry run: only show what it found
 node scripts/setup.mjs --dir ~/.agents/skills   # explicit target (repeatable)
+node scripts/setup.mjs --no-doctor              # install without the network probe
 ```
 
-`setup.mjs` installs the folder, then runs `doctor` from the installed copy, so
-a broken install fails loudly instead of silently.
+`setup.mjs` installs only the publishable files (the same allow-list as
+`package.json` `files`), then runs `doctor` from the installed copy, so a broken
+install fails loudly instead of silently.
 
 ### 2. As an MCP server
 
@@ -146,9 +148,9 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/call",
   | node server.mjs
 ```
 
-`engine_status` reports every engine with its tier (`baseline` / `auto` /
-`backup` / `keyed`) and whether its key is configured — useful before blaming
-the network.
+`engine_status` reports every engine with its tier (`always` / `on intent` /
+`opt-in` / `self-hosted` / `need a key`) and whether its key is configured —
+useful before blaming the network.
 
 ### 3. As a CLI
 

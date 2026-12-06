@@ -7,18 +7,21 @@ Zero dependencies (stdlib only). Python >= 3.11.
   python3 scripts/setup.py --dir <path>   install into a specific skills dir
                                           (repeatable)
   python3 scripts/setup.py --list         only show detected dirs
+  python3 scripts/setup.py --no-doctor    skip the post-install network probe
 
 What it does:
   1. Finds agent skill directories that exist (~/.claude/skills,
      ~/.agents/skills, project-level .claude/skills, .agents/skills).
      If none exist, defaults to ~/.claude/skills.
-  2. Copies this skill folder into <dir>/easy-websearch (safe excludes:
-     .git, sandbox, caches). Existing installs are updated in place.
+  2. Copies the publishable skill files into <dir>/easy-websearch (the same
+     allow-list as package.json "files"). Existing installs are updated in
+     place.
   3. Runs the doctor health check from the installed copy and prints a
-     summary.
+     summary (unless --no-doctor).
   4. Prints what to do next (talk to your agent; optional keys).
 """
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -29,15 +32,45 @@ script_dir = os.path.dirname(os.path.abspath(__file__))
 skill_root = os.path.dirname(script_dir)  # the folder to install
 NAME = "easy-websearch"
 
-EXCLUDE = {".git", "sandbox", "node_modules", "__pycache__"}
+# Runtime allow-list, kept in lockstep with package.json "files". A setup
+# install must ship exactly what npm would publish: never tests, CI config,
+# docs, sandbox, caches or a stray *.tgz.
+ENTRIES = ("bin", "scripts", "references", "server.mjs", "SKILL.md",
+           "package.json", "README.md", "README.zh-CN.md", "CHANGELOG.md",
+           "LICENSE")
+SKIP_DIRS = {"__pycache__", ".ruff_cache", "node_modules"}
+
+
+def copy_entry(src: str, dest: str) -> None:
+    try:
+        if os.path.isdir(src):
+            os.makedirs(dest, exist_ok=True)
+            for name in os.listdir(src):
+                s = os.path.join(src, name)
+                d = os.path.join(dest, name)
+                if os.path.isdir(s):
+                    if name in SKIP_DIRS:
+                        continue
+                    copy_entry(s, d)
+                else:
+                    if name.endswith((".pyc", ".pyo")):
+                        continue
+                    shutil.copy2(s, d)
+        else:
+            shutil.copy2(src, dest)
+    except OSError as e:
+        raise OSError(f"copy failed at {src}: {e}") from e
 
 
 def copy_tree(src: str, dest: str) -> None:
-    shutil.copytree(
-        src, dest,
-        ignore=shutil.ignore_patterns(*EXCLUDE),
-        dirs_exist_ok=True,
-    )
+    try:
+        os.makedirs(dest, exist_ok=True)
+        for name in ENTRIES:
+            s = os.path.join(src, name)
+            if os.path.exists(s):
+                copy_entry(s, os.path.join(dest, name))
+    except OSError as e:
+        raise OSError(f"install failed at {src}: {e}") from e
 
 
 def same_place(a: str, b: str) -> bool:
@@ -48,10 +81,21 @@ def same_place(a: str, b: str) -> bool:
 
 
 def main() -> None:
+    # Windows pipes default to the ANSI code page (GBK on zh-CN), which cannot
+    # encode the ✓/✗/– markers below. Force UTF-8 so a redirected/piped setup
+    # does not die with UnicodeEncodeError.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            with contextlib.suppress(ValueError):
+                reconfigure(encoding="utf-8", errors="replace")
+
     p = argparse.ArgumentParser(description="easy-websearch one-command setup")
     p.add_argument("--dir", action="append", default=[],
                    help="install into this skills directory (repeatable)")
     p.add_argument("--list", action="store_true", help="only show detected dirs")
+    p.add_argument("--no-doctor", action="store_true",
+                   help="skip the post-install doctor network probe")
     args = p.parse_args()
 
     home = os.path.expanduser("~")
@@ -102,26 +146,32 @@ def main() -> None:
               file=sys.stderr)
         sys.exit(1)
 
-    print("\nVerifying with doctor...\n")
-    doctor_script = os.path.join(os.path.dirname(installed[0]), NAME, "scripts", "doctor.py")
-    summary_line = "doctor could not run — run it manually: python3 scripts/doctor.py"
-    try:
-        probe = subprocess.run(
-            [sys.executable, doctor_script, "--json", "--timeout", "8"],
-            capture_output=True, text=True, timeout=120,
-        )
-        if probe.returncode in (0, 1):
-            d = json.loads(probe.stdout)
-            ok = [e["engine"] for e in d["engines"] if e["status"] == "OK"]
-            failed = [e["engine"] for e in d["engines"] if e["status"] == "FAIL"]
-            skipped = sum(1 for e in d["engines"] if e["status"] == "SKIP")
-            summary_line = (f"engines OK: {', '.join(ok) or 'none'}"
-                            + (f" | FAILED: {', '.join(failed)} (other engines cover them; "
-                               f"see README Troubleshooting)" if failed else "")
-                            + f" | skipped (no key): {skipped}")
-    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
-        summary_line = f"doctor did not run cleanly: {e}"
-    print(f"  {summary_line}\n")
+    if args.no_doctor:
+        print("\nSkipping doctor (--no-doctor). Run it later: "
+              "python3 scripts/doctor.py\n")
+    else:
+        print("\nVerifying with doctor...\n")
+        doctor_script = os.path.join(os.path.dirname(installed[0]), NAME, "scripts", "doctor.py")
+        summary_line = "doctor could not run — run it manually: python3 scripts/doctor.py"
+        try:
+            probe = subprocess.run(
+                [sys.executable, doctor_script, "--json", "--timeout", "8"],
+                capture_output=True, text=True, timeout=120,
+            )
+            if probe.returncode in (0, 1):
+                d = json.loads(probe.stdout)
+                ok = [e["engine"] for e in d["engines"] if e["status"] == "OK"]
+                warned = sum(1 for e in d["engines"] if e["status"] == "WARN")
+                failed = [e["engine"] for e in d["engines"] if e["status"] == "FAIL"]
+                skipped = sum(1 for e in d["engines"] if e["status"] == "SKIP")
+                summary_line = (f"engines OK: {', '.join(ok) or 'none'}"
+                                + f" | WARN (transient): {warned}"
+                                + (f" | FAILED: {', '.join(failed)} (other engines cover them; "
+                                   f"see README Troubleshooting)" if failed else "")
+                                + f" | skipped (no key): {skipped}")
+        except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+            summary_line = f"doctor did not run cleanly: {e}"
+        print(f"  {summary_line}\n")
 
     print("Done. Now just talk to your agent — no configuration needed:\n"
           '  "帮我查一下 rust async runtime 的最新资料"\n'

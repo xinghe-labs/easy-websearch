@@ -759,6 +759,38 @@ eq("research: multiple whitelist domains",
    filter_by_site(_research_sites, ["docs.example.com", "notexample.com"], []),
    [_research_sites[1], _research_sites[3]])
 
+# ── setup installer: publish-files allow-list, fully offline (node twin above) ──
+import tempfile  # noqa: E402
+
+_repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_setup_tmp = tempfile.mkdtemp(prefix="ews-setup-")
+try:
+    _setup = subprocess.run(
+        [sys.executable, os.path.join(_repo_root, "scripts", "setup.py"),
+         "--dir", _setup_tmp, "--no-doctor"],
+        cwd=_repo_root, capture_output=True, text=True, timeout=120,
+        encoding="utf-8", errors="replace",
+    )
+    ok("setup: python installer exits 0 without network", _setup.returncode == 0)
+    _installed = os.path.join(_setup_tmp, "easy-websearch")
+    for _rel in ("SKILL.md", "package.json", "server.mjs", "scripts/search.mjs",
+                 "scripts/engines/catalog.json", "references/providers.md"):
+        ok(f"setup: python installs {_rel}",
+           os.path.exists(os.path.join(_installed, _rel)))
+    for _rel in ("tests", ".github", "docs", "sandbox", ".ruff_cache",
+                 os.path.join("scripts", "__pycache__")):
+        ok(f"setup: python skips {_rel}",
+           not os.path.exists(os.path.join(_installed, _rel)))
+    _files = [os.path.join(_d, _f)
+              for _d, _ds, _fs in os.walk(_installed) for _f in _fs]
+    ok("setup: python copies no .tgz",
+       not any(_f.endswith(".tgz") for _f in _files))
+    ok("setup: python copies no cache files",
+       not any("__pycache__" in _f or ".ruff_cache" in _f
+               or _f.endswith((".pyc", ".pyo")) for _f in _files))
+finally:
+    shutil.rmtree(_setup_tmp, ignore_errors=True)
+
 # ── summary ──
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

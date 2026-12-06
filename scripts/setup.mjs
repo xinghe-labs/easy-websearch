@@ -7,15 +7,17 @@
  *   node scripts/setup.mjs --dir <path> install into a specific skills dir
  *                                       (repeatable)
  *   node scripts/setup.mjs --list       only show detected dirs
+ *   node scripts/setup.mjs --no-doctor  skip the post-install network probe
  *
  * What it does:
  *   1. Finds agent skill directories that exist (~/.claude/skills,
  *      ~/.agents/skills, project-level .claude/skills, .agents/skills).
  *      If none exist, defaults to ~/.claude/skills.
- *   2. Copies this skill folder into <dir>/easy-websearch (safe excludes:
- *      .git, sandbox, caches). Existing installs are updated in place.
+ *   2. Copies the publishable skill files into <dir>/easy-websearch (the same
+ *      allow-list as package.json "files"). Existing installs are updated in
+ *      place.
  *   3. Runs the doctor health check from the installed copy and prints a
- *      summary.
+ *      summary (unless --no-doctor).
  *   4. Prints what to do next (talk to your agent; optional keys).
  */
 import fs from "node:fs";
@@ -30,19 +32,22 @@ const skillRoot = path.resolve(scriptDir, ".."); // the folder to install
 const NAME = "easy-websearch";
 
 const help = () => {
-  console.log(`Usage: node scripts/setup.mjs [--dir <skills-dir>]... [--list]
+  console.log(`Usage: node scripts/setup.mjs [--dir <skills-dir>]... [--list] [--no-doctor]
 
 Detects agent skill directories, installs ${NAME} into them (in-place update
 if already present), then runs the doctor health check and prints next steps.
+--no-doctor skips the network probe (offline installs and offline tests).
 `);
 };
 
 // ------------------------------------------------------------ cli args ----
 const dirs = [];
 let listOnly = false;
+let noDoctor = false;
 for (let i = 0; i < argv.length; i++) {
   if (argv[i] === "--help" || argv[i] === "-h") { help(); process.exit(0); }
   else if (argv[i] === "--list") listOnly = true;
+  else if (argv[i] === "--no-doctor") noDoctor = true;
   else if (argv[i] === "--dir") {
     const v = argv[++i];
     if (!v || v.startsWith("-")) { console.error("Missing value for --dir"); process.exit(2); }
@@ -83,19 +88,42 @@ if (dirs.length) {
 }
 
 // --------------------------------------------------------------- install ---
-const EXCLUDE = new Set([".git", "sandbox", "node_modules", "__pycache__"]);
+// Runtime allow-list, kept in lockstep with package.json "files". A setup
+// install must ship exactly what npm would publish: never tests, CI config,
+// docs, sandbox, caches or a stray *.tgz.
+const ENTRIES = [
+  "bin", "scripts", "references",
+  "server.mjs", "SKILL.md", "package.json",
+  "README.md", "README.zh-CN.md", "CHANGELOG.md", "LICENSE",
+];
+const SKIP_DIRS = new Set(["__pycache__", ".ruff_cache", "node_modules"]);
+const SKIP_FILE = /\.(pyc|pyo)$/i;
 const samePlace = (a, b) => {
   try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return false; }
 };
 
-function copyDir(src, dest) {
+function copyEntry(src, dest) {
+  if (fs.statSync(src).isDirectory()) {
+    fs.mkdirSync(dest, { recursive: true });
+    for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (SKIP_DIRS.has(entry.name)) continue;
+        copyEntry(path.join(src, entry.name), path.join(dest, entry.name));
+      } else {
+        if (SKIP_FILE.test(entry.name)) continue;
+        fs.copyFileSync(path.join(src, entry.name), path.join(dest, entry.name));
+      }
+    }
+  } else {
+    fs.copyFileSync(src, dest);
+  }
+}
+
+function install(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    if (EXCLUDE.has(entry.name)) continue;
-    const s = path.join(src, entry.name);
-    const d = path.join(dest, entry.name);
-    if (entry.isDirectory()) copyDir(s, d);
-    else fs.copyFileSync(s, d);
+  for (const name of ENTRIES) {
+    const s = path.join(src, name);
+    if (fs.existsSync(s)) copyEntry(s, path.join(dest, name));
   }
 }
 
@@ -110,7 +138,7 @@ for (const t of targets) {
   const existed = fs.existsSync(dest);
   try {
     fs.mkdirSync(t.dir, { recursive: true });
-    copyDir(skillRoot, dest);
+    install(skillRoot, dest);
     installed.push(dest);
     console.log(`  ✓ ${dest}  (${existed ? "updated" : "installed"})  [${t.who}]`);
   } catch (e) {
@@ -123,26 +151,32 @@ if (!installed.length) {
 }
 
 // --------------------------------------------------------------- verify ----
-console.log("\nVerifying with doctor...\n");
-const isPy = process.argv[1]?.endsWith(".py");
-const doctorBin = isPy ? "python3" : process.execPath;
-const doctorScript = path.join(path.dirname(installed[0]), NAME, "scripts", isPy ? "doctor.py" : "doctor.mjs");
-const probe = spawnSync(doctorBin, [doctorScript, "--json", "--timeout", "8"], { encoding: "utf8" });
-let summaryLine = "doctor could not run — run it manually: node scripts/doctor.mjs";
-if (probe.status === 0 || probe.status === 1) {
-  try {
-    const d = JSON.parse(probe.stdout);
-    const ok = d.engines.filter((e) => e.status === "OK").map((e) => e.engine);
-    const failed = d.engines.filter((e) => e.status === "FAIL").map((e) => e.engine);
-    const skipped = d.engines.filter((e) => e.status === "SKIP").length;
-    summaryLine = `engines OK: ${ok.join(", ") || "none"}` +
-      (failed.length ? ` | FAILED: ${failed.join(", ")} (other engines cover them; see README Troubleshooting)` : "") +
-      ` | skipped (no key): ${skipped}`;
-  } catch { /* keep default summary line */ }
-} else if (probe.error) {
-  summaryLine = `doctor did not start: ${probe.error.message}`;
+if (noDoctor) {
+  console.log("\nSkipping doctor (--no-doctor). Run it later: node scripts/doctor.mjs\n");
+} else {
+  console.log("\nVerifying with doctor...\n");
+  const isPy = process.argv[1]?.endsWith(".py");
+  const doctorBin = isPy ? "python3" : process.execPath;
+  const doctorScript = path.join(path.dirname(installed[0]), NAME, "scripts", isPy ? "doctor.py" : "doctor.mjs");
+  const probe = spawnSync(doctorBin, [doctorScript, "--json", "--timeout", "8"], { encoding: "utf8" });
+  let summaryLine = "doctor could not run — run it manually: node scripts/doctor.mjs";
+  if (probe.status === 0 || probe.status === 1) {
+    try {
+      const d = JSON.parse(probe.stdout);
+      const ok = d.engines.filter((e) => e.status === "OK").map((e) => e.engine);
+      const warned = d.engines.filter((e) => e.status === "WARN").length;
+      const failed = d.engines.filter((e) => e.status === "FAIL").map((e) => e.engine);
+      const skipped = d.engines.filter((e) => e.status === "SKIP").length;
+      summaryLine = `engines OK: ${ok.join(", ") || "none"}` +
+        ` | WARN (transient): ${warned}` +
+        (failed.length ? ` | FAILED: ${failed.join(", ")} (other engines cover them; see README Troubleshooting)` : "") +
+        ` | skipped (no key): ${skipped}`;
+    } catch { /* keep default summary line */ }
+  } else if (probe.error) {
+    summaryLine = `doctor did not start: ${probe.error.message}`;
+  }
+  console.log(`  ${summaryLine}\n`);
 }
-console.log(`  ${summaryLine}\n`);
 
 // ------------------------------------------------------------ next steps ---
 console.log(`Done. Now just talk to your agent — no configuration needed:

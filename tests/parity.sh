@@ -17,14 +17,20 @@ node tests/catalog.test.mjs >/dev/null 2>&1;   check "node: engine catalog (sing
 # python twin suites — the same matrices, byte-for-byte assertions.
 # corpus_test.py runs last and with --parity, so it compares its own extraction
 # output against the node run above: a divergence fails the suite.
-if command -v python3 >/dev/null 2>&1; then
-  python3 tests/unit_test.py >/dev/null 2>&1;     check "python: unit (parity mirror)" $?
-  python3 tests/parsers_test.py >/dev/null 2>&1;  check "python: parser snapshots (parity)" $?
-  python3 tests/corpus_test.py --parity >/dev/null 2>&1; check "python: extraction corpus (parity)" $?
-  python3 tests/engines_test.py >/dev/null 2>&1;  check "python: engine snapshots (parity)" $?
-  python3 tests/catalog_test.py >/dev/null 2>&1;  check "python: engine catalog (same JSON, same tiers)" $?
+# Windows Git Bash can resolve python3 to the Microsoft Store stub, which is not
+# a usable interpreter — probe it first, then fall back to `python`.
+PY=""
+if python3 -c 'import sys' >/dev/null 2>&1; then PY=python3
+elif python -c 'import sys' >/dev/null 2>&1; then PY=python
+fi
+if [ -n "$PY" ]; then
+  "$PY" tests/unit_test.py >/dev/null 2>&1;     check "python: unit (parity mirror)" $?
+  "$PY" tests/parsers_test.py >/dev/null 2>&1;  check "python: parser snapshots (parity)" $?
+  "$PY" tests/corpus_test.py --parity >/dev/null 2>&1; check "python: extraction corpus (parity)" $?
+  "$PY" tests/engines_test.py >/dev/null 2>&1;  check "python: engine snapshots (parity)" $?
+  "$PY" tests/catalog_test.py >/dev/null 2>&1;  check "python: engine catalog (same JSON, same tiers)" $?
 else
-  echo "SKIP: python suites (python3 not found)"
+  echo "SKIP: python suites (no working python3/python found)"
 fi
 
 echo "----"

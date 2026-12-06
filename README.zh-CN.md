@@ -98,9 +98,11 @@ git clone https://github.com/xinghe-labs/easy-websearch ~/.claude/skills/easy-we
 node scripts/setup.mjs            # 自动探测 ~/.claude/skills、~/.agents/skills、项目目录
 node scripts/setup.mjs --list     # 只看探测结果，不写入
 node scripts/setup.mjs --dir ~/.agents/skills   # 指定目标（可重复）
+node scripts/setup.mjs --no-doctor              # 安装但不联网跑 doctor
 ```
 
-`setup.mjs` 装完后会**从安装副本里跑一次 doctor**，装坏了会当场报错，而不是静默失效。
+`setup.mjs` 只复制可发布文件（与 `package.json` 的 `files` 白名单一致），装完后
+会**从安装副本里跑一次 doctor**，装坏了会当场报错，而不是静默失效。
 
 ### 2. 作为 MCP 服务
 
@@ -133,8 +135,8 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/call",
   | node server.mjs
 ```
 
-`engine_status` 会列出每个引擎的分层（`baseline` / `auto` / `backup` / `keyed`）以及
-key 是否已配置 —— 排查问题先看它，别先怀疑网络。
+`engine_status` 会列出每个引擎的分层（`always` / `on intent` / `opt-in` /
+`self-hosted` / `need a key`）以及 key 是否已配置 —— 排查问题先看它，别先怀疑网络。
 
 ### 3. 作为命令行
 

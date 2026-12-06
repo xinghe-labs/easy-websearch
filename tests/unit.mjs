@@ -8,8 +8,11 @@ import { routeAuto, looksLikeJunk, normalizeUrl, extractIntlQuery, searxngBaseAn
 import { domainOf, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQuality } from "../scripts/fuse.mjs";
 import { truncateText, estimateTokens, redactSecrets, fenceUntrusted, smartTruncate, stripForgedMarkers } from "../scripts/safe-text.mjs";
 import { filterBySite, attachFetchResults, computeCrossHits, computeCoverage } from "../scripts/research.mjs";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { arxivIdentifier, doiIdentifier, identifyQuery } from "../scripts/identifiers.mjs";
 import { classifyFailure, parseResetDelay, parseKeyList } from "../scripts/cooldown.mjs";
 import { decodeBody, isPublicAddress, parseCharset, shouldBypassProxy } from "../scripts/netio.mjs";
@@ -626,6 +629,32 @@ eq("research: blacklist removes only matching subdomain", filterBySite(researchS
 eq("research: blacklist includes subdomains", filterBySite(researchSites, [], ["example.com"]), researchSites.slice(3));
 eq("research: no site filter", filterBySite(researchSites, [], []), researchSites);
 eq("research: multiple whitelist domains", filterBySite(researchSites, ["docs.example.com", "notexample.com"], []), [researchSites[1], researchSites[3]]);
+
+// ── setup installer: publish-files allow-list, fully offline (Python twin below) ──
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const setupTmp = fs.mkdtempSync(path.join(os.tmpdir(), "ews-setup-"));
+try {
+  const setupRun = spawnSync(process.execPath,
+    [path.join(repoRoot, "scripts", "setup.mjs"), "--dir", setupTmp, "--no-doctor"],
+    { cwd: repoRoot, encoding: "utf8" });
+  ok("setup: node installer exits 0 without network", setupRun.status === 0);
+  const installedRoot = path.join(setupTmp, "easy-websearch");
+  for (const rel of ["SKILL.md", "package.json", "server.mjs", "scripts/search.mjs",
+    "scripts/engines/catalog.json", "references/providers.md"]) {
+    ok(`setup: node installs ${rel}`, fs.existsSync(path.join(installedRoot, rel)));
+  }
+  for (const rel of ["tests", ".github", "docs", "sandbox", ".ruff_cache", "scripts/__pycache__"]) {
+    ok(`setup: node skips ${rel}`, !fs.existsSync(path.join(installedRoot, rel)));
+  }
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]);
+  const installedFiles = fs.existsSync(installedRoot) ? walk(installedRoot) : [];
+  ok("setup: node copies no .tgz", !installedFiles.some((f) => f.endsWith(".tgz")));
+  ok("setup: node copies no cache files",
+    !installedFiles.some((f) => /__pycache__|\.ruff_cache|\.(pyc|pyo)$/.test(f)));
+} finally {
+  fs.rmSync(setupTmp, { recursive: true, force: true });
+}
 
 // ── summary ──
 console.log(`\n${pass} passed, ${fail} failed`);
