@@ -1,0 +1,93 @@
+"""Query construction, intent routing and the rotation deadline.
+
+Mirrors scripts/query.mjs.
+"""
+import re
+import time
+
+from identifiers import identify_query
+
+
+def build_query(args):
+    q = " ".join(args.query) if isinstance(args.query, list) else args.query
+    for s in args.site:
+        q += f" site:{s}"
+    for s in args.exclude_site:
+        q += f" -site:{s}"
+    return q.strip()
+
+
+def _extract_intl_query(query: str) -> str:
+    """Extract the longest ASCII keyword run."""
+    runs = re.findall(r'[A-Za-z][A-Za-z0-9+#./\/_ -]{2,}', query)
+    cleaned = [r.strip() for r in runs if len(r.strip()) >= 3]
+    return max(cleaned, key=len) if cleaned else query
+
+
+def route_identifier(ident: dict) -> list[str]:
+    """Engines that can answer a whole-query identifier lookup exactly."""
+    if ident["kind"] == "arxiv":
+        return ["arxiv", "semanticscholar", "openalex"]
+    return ["crossref", "openalex", "semanticscholar"]
+
+
+def route_auto(query: str, env: dict | None = None) -> dict:
+    """Query-intent routing: auto tier engines join on strong signals only."""
+    # A query that IS an identifier is a resolver lookup: route to the engines
+    # that can answer it exactly and skip keyword routing, which would otherwise
+    # fire on words inside the id or on the topic of the paper.
+    ident = identify_query(query)
+    if ident:
+        return {"engines": route_identifier(ident), "intl_query": _extract_intl_query(query)}
+    return _route_keywords(query, env)
+
+
+def _route_keywords(query: str, env: dict | None = None) -> dict:
+    """Keyword/topic routing — the path every non-identifier query takes."""
+    add = []
+    q = query.lower()
+    # A query naming a code host wants repos, not blog posts. "github 教程" used
+    # to route juejin/csdn too and the first page was 掘金 articles about GitHub
+    # instead of the repos themselves.
+    repo_query = bool(re.search(r"github|gitee|开源仓库|源码|repo\b|open[- ]?source", q))
+    if repo_query:
+        add.append("github")
+        # Gitee anonymous search is empty (engine-notes v1.9) — only route when tokened.
+        if env and env.get("GITEE_TOKEN"):
+            add.append("gitee")
+    if re.search(r"stackoverflow|stack\s?exchange|报错|exception|traceback|怎么解决|how to (fix|debug)", q):
+        add.append("stackexchange")
+    if re.search(r"论文|文献|arxiv|学术|research paper|preprint", q):
+        add.extend(["arxiv", "openalex", "crossref", "pubmed", "semanticscholar"])
+    if re.search(r"新闻|快讯|资讯|breaking news|latest news", q):
+        add.append("bingnews")
+    if re.search(r"什么是|是什么|啥是|是啥|什么意思|百科|维基百科|wikipedia|是谁|who is|history of", q):
+        add.append("wikipedia")
+    if re.search(r"hacker\s?news|show\s?hn|tech news|科技新闻", q):
+        add.append("hn")
+    # Tech-vertical engines: only useful for technical questions, and actively
+    # harmful elsewhere (a medical query returned "React 面试题" from juejin).
+    if re.search(r"编程|代码|程序员|开发者|教程|报错|调试|\bbug\b|算法|面试|框架|源码|数据库|\bsql\b|docker|k8s|kubernetes|linux|\bgit\b|\bapi\b|\bsdk\b|javascript|typescript|python|\bjava\b|golang|\brust\b|\breact\b|\bvue\b|node\.?js|webpack|vite|\bcss\b|\bhtml\b|掘金|juejin|csdn|机器学习|深度学习|大模型|\bllm\b|模型部署|神经网络", q):
+        add.extend(["juejin", "csdn"])
+    if re.search(r"huggingface|数据集|dataset|模型权重|safetensors", q):
+        add.append("huggingface")
+    # Repo Q&A: only when the query actually names an owner/repo.
+    if re.search(r"github|仓库|源码|实现|架构|internals|architecture|codebase", q) \
+            and re.search(r"\b[\w.-]+/[\w.-]+\b", q):
+        add.append("deepwiki")
+    # Library docs: a docs-ish ask about a library/API.
+    if re.search(r"文档|用法|怎么用|\bapi\b|\bdocs?\b|usage|教程", q) \
+            and re.search(r"python|javascript|typescript|rust|\bgo\b|\bjava\b|react|vue|node|tokio|npm|pip|docker|sql|redis|kafka|fastapi|django|flask|express|next\.?js", q):
+        add.append("context7")
+    return {"engines": add, "intl_query": _extract_intl_query(query)}
+
+
+# Endpoint rotation gives an engine retries at its own timeout each; without a
+# shared budget a dead first endpoint costs the full chain (observed: ddg 3
+# endpoints x retry x 8s = 16s wall). The budget caps total wall time per
+# engine at timeout x ROTATION_BUDGET, checked before each new attempt.
+ROTATION_BUDGET = 2
+
+
+def _rotation_expired(deadline: float) -> bool:
+    return time.time() >= deadline
