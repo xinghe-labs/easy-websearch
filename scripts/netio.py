@@ -97,17 +97,38 @@ BLOCKED_SUFFIXES = (
 # Hosts that must be reached directly, never through the configured proxy.
 # CN search endpoints get a captcha from datacenter proxy exits while the same
 # request succeeds direct (observed 2026-11), and a localhost target obviously
-# must not be tunnelled.
+# must not be tunnelled. CSDN's search API answers direct where a datacenter
+# proxy exit gets an empty page.
 DIRECT_HOSTS = ("baidu.com", "weixin.sogou.com", "sogou.com", "so.com", "360.cn",
-                "localhost", "127.0.0.1", "::1")
+                "csdn.net", "localhost", "127.0.0.1")
 
 
 def should_bypass_proxy(host):
-    """True when `host` should bypass HTTP(S)_PROXY."""
-    h = str(host or "").lower()
+    """True when `host` (a hostname) should bypass HTTP(S)_PROXY.
+
+    Mirrors netio.shouldBypassProxy in scripts/netio.mjs: a LAN target is
+    unreachable through a proxy — private literals, `.local` names and bare
+    hostnames (`searxng`, no dot) are resolved locally only, so tunnelling them
+    through a proxy fails with a name-resolution error that looks like the
+    self-hosted instance is down.
+    """
+    h = re.sub(r"\]$", "", re.sub(r"^\[", "", str(host or "").lower()))
+    h = re.sub(r"\.$", "", h)
     if not h:
         return False
-    return any(h == d or h.endswith("." + d) for d in DIRECT_HOSTS)
+    if h == "::1":
+        return True
+    if any(h == d or h.endswith("." + d) for d in DIRECT_HOSTS):
+        return True
+    if "." not in h and ":" not in h:
+        return True
+    if h.endswith(".local"):
+        return True
+    try:
+        ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    return not is_public_address(h)
 
 
 def private_network_allowed():

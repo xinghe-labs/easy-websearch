@@ -161,7 +161,7 @@
     },
     {
       "file": "seo-hidden-spam.html",
-      "why": "keyword stuffing in a display:none div — no CSS awareness, so it leaks",
+      "why": "keyword stuffing in an inline-hidden div — display:none/visibility:hidden/hidden are stripped",
       "must_contain": [
         "150 bar at 8 litres per minute",
         "metal pump housing"
@@ -170,8 +170,7 @@
         "cheap pressure washer discount"
       ],
       "min_chars": 150,
-      "expect_date": null,
-      "known_gap": "display:none / visibility:hidden blocks are still emitted (extractor has no CSS)"
+      "expect_date": null
     }
   ]
 }

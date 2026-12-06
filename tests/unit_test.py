@@ -32,8 +32,16 @@ from fuse import (  # noqa: E402
     domain_of,
 )
 from identifiers import arxiv_identifier, doi_identifier, identify_query  # noqa: E402
-from netio import decode_body, is_public_address, parse_charset  # noqa: E402
-from page import extract_page_date  # noqa: E402
+from netio import decode_body, is_public_address, parse_charset, should_bypass_proxy  # noqa: E402
+from page import (  # noqa: E402
+    MAX_BODY_BYTES,
+    BinaryBodyError,
+    BodyTooLargeError,
+    extract_page_date,
+    fetch_readable,
+    fetch_text,
+    html_to_markdown,
+)
 from safe_text import (  # noqa: E402
     estimate_tokens,
     fence_untrusted,
@@ -340,6 +348,125 @@ eq("netio: 回环地址不放行", is_public_address("127.0.0.1"), False)
 eq("netio: 内网地址不放行", is_public_address("10.0.0.1"), False)
 eq("netio: 公网地址放行", is_public_address("8.8.8.8"), True)
 eq("netio: IPv6 回环不放行", is_public_address("::1"), False)
+
+# ── netio: host 级代理绕过矩阵（与 tests/unit.mjs 逐项同名）──
+eq("bypassHost: baidu.com → 直连", should_bypass_proxy("baidu.com"), True)
+eq("bypassHost: csdn.net → 直连", should_bypass_proxy("csdn.net"), True)
+eq("bypassHost: searxng → 直连", should_bypass_proxy("searxng"), True)
+eq("bypassHost: nas.local → 直连", should_bypass_proxy("nas.local"), True)
+eq("bypassHost: 192.168.1.10 → 直连", should_bypass_proxy("192.168.1.10"), True)
+eq("bypassHost: 10.0.0.5 → 直连", should_bypass_proxy("10.0.0.5"), True)
+eq("bypassHost: ::1 → 直连", should_bypass_proxy("::1"), True)
+eq("bypassHost: 8.8.8.8 → 走代理", should_bypass_proxy("8.8.8.8"), False)
+eq("bypassHost: example.com → 走代理", should_bypass_proxy("example.com"), False)
+
+# ── page: 内联隐藏块必须剥离，带前缀属性不得误伤 ──
+_hidden_md = html_to_markdown("""<!doctype html><html><body>
+  <p>Visible opening sentence.</p>
+  <div style="display:none">SEOTEXT <span>nested span</span><div>nested div</div></div>
+  <div style="DISPLAY : None !important">UPPERCASENONE</div>
+  <div style="visibility: hidden">VISIBILITYLEAK</div>
+  <div hidden>BAREHIDDEN</div>
+  <div hidden="">EMPTYHIDDEN</div>
+  <div hidden="hidden">VALUEHIDDEN</div>
+  <div data-hidden="true">DATAKEPT</div>
+  <div aria-hidden="true">ARIAKEPT</div>
+  <p>Visible closing sentence.</p>
+</body></html>""")
+ok("page: 保留正常正文",
+   "Visible opening sentence." in _hidden_md and "Visible closing sentence." in _hidden_md)
+ok("page: display:none 整块剥离（含嵌套）",
+   "SEOTEXT" not in _hidden_md and "nested span" not in _hidden_md and "nested div" not in _hidden_md)
+ok("page: display:none 大小写/空白不敏感", "UPPERCASENONE" not in _hidden_md)
+ok("page: visibility:hidden 剥离", "VISIBILITYLEAK" not in _hidden_md)
+ok("page: hidden 布尔属性三种写法都剥离",
+   "BAREHIDDEN" not in _hidden_md and "EMPTYHIDDEN" not in _hidden_md and "VALUEHIDDEN" not in _hidden_md)
+ok("page: data-hidden/aria-hidden 不误伤", "DATAKEPT" in _hidden_md and "ARIAKEPT" in _hidden_md)
+eq("page: 默认响应体上限 5MB", MAX_BODY_BYTES, 5 * 1024 * 1024)
+
+# ── page: 响应体上限与二进制早退（本地环回，离线）──
+import http.server  # noqa: E402
+import threading  # noqa: E402
+
+
+class _P0Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):  # noqa: A002
+        pass
+
+    def do_GET(self):
+        if self.path == "/bigchunked":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"y" * 4096)
+            return
+        if self.path == "/errpng":
+            self.send_response(404)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"\x89PNG")
+            return
+        routes = {
+            "/big": ("text/html; charset=utf-8", b"x" * 4096),
+            "/png": ("image/png", b"\x89PNG"),
+            "/octet": ("application/octet-stream", b"\x00\x01\x02\x03"),
+            "/pdf": ("application/pdf", b"%PDF-1.4\n"),
+            "/json": ("application/json", b'{"ok":true}'),
+            "/sse": ("text/event-stream", b"data: {}\n\n"),
+        }
+        ct, payload = routes.get(self.path, routes["/json"])
+        self.send_response(200)
+        self.send_header("Content-Type", ct)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _P0Handler)
+_srv_thread = threading.Thread(target=_srv.serve_forever, daemon=True)
+_srv_thread.start()
+_base = f"http://127.0.0.1:{_srv.server_address[1]}"
+_prev_allow = os.environ.get("EASY_WEB_SEARCH_ALLOW_PRIVATE")
+os.environ["EASY_WEB_SEARCH_ALLOW_PRIVATE"] = "1"
+try:
+    def _catch(path, **kwargs):
+        try:
+            fetch_text(_base + path, **kwargs)
+            return None
+        except Exception as exc:  # noqa: BLE001
+            return exc
+
+    _too_big = _catch("/big", max_bytes=1024)
+    ok("page: 超限抛明确错误", isinstance(_too_big, BodyTooLargeError) and "response body too large" in str(_too_big))
+    _chunked = _catch("/bigchunked", max_bytes=1024)
+    ok("page: 无 Content-Length 仍按流计数中止", isinstance(_chunked, BodyTooLargeError))
+    _err_png = _catch("/errpng")
+    ok("page: 404 的二进制体同样早退",
+       isinstance(_err_png, BinaryBodyError) and _err_png.binary_kind == "hard")
+    _png_err = _catch("/png")
+    ok("page: image/png 读体前早退",
+       isinstance(_png_err, BinaryBodyError) and _png_err.binary_kind == "hard")
+    _octet_err = _catch("/octet")
+    ok("page: application/octet-stream 早退",
+       isinstance(_octet_err, BinaryBodyError) and _octet_err.binary_kind == "hard")
+    _pdf_err = _catch("/pdf")
+    ok("page: application/pdf 只跳过直抓",
+       isinstance(_pdf_err, BinaryBodyError) and _pdf_err.binary_kind == "pdf")
+    _st_json, _body_json, _ = fetch_text(_base + "/json")
+    ok("page: application/json 不误伤", _st_json == 200 and "true" in _body_json)
+    _st_sse, _body_sse, _ = fetch_text(_base + "/sse")
+    ok("page: text/event-stream 不误伤", _st_sse == 200 and "data:" in _body_sse)
+    _refused = fetch_readable(_base + "/png")
+    ok("page: fetchReadable 对硬二进制类型直接失败",
+       _refused.get("ok") is False and "binary" in (_refused.get("error") or ""))
+finally:
+    if _prev_allow is None:
+        os.environ.pop("EASY_WEB_SEARCH_ALLOW_PRIVATE", None)
+    else:
+        os.environ["EASY_WEB_SEARCH_ALLOW_PRIVATE"] = _prev_allow
+    _srv.shutdown()
+    _srv.server_close()
 
 # ── serp-fallback: 解析器改版后的泛化兑底 ──
 SERP_HTML = """

@@ -33,6 +33,88 @@ from netio import check_url, decode_body, private_network_allowed, should_bypass
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 DEFAULT_TIMEOUT = 15
+# A page larger than this is not an article: reading it into one bytes object is
+# how a fetch turns into an OOM. Streamed, so a lying Content-Length cannot help.
+MAX_BODY_BYTES = 5 * 1024 * 1024
+
+# Content types that can never decode to text. `application/pdf` is kept apart:
+# the direct fetch skips it (the bytes are not HTML), but a reader fallback may
+# still extract its text, so it must not hard-fail the whole chain.
+_BINARY_PREFIXES = ("image/", "audio/", "video/", "font/")
+_BINARY_EXACT = frozenset({
+    "application/zip", "application/gzip", "application/x-gzip", "application/x-tar",
+    "application/octet-stream", "application/x-7z-compressed", "application/x-rar-compressed",
+    "application/x-bzip2", "application/wasm",
+})
+_PDF_TYPES = frozenset({"application/pdf"})
+
+
+class BodyTooLargeError(RuntimeError):
+    """The response body exceeded the byte budget."""
+
+    def __init__(self, max_bytes):
+        super().__init__(f"response body too large (>{_limit_label(max_bytes)})")
+        self.limit = max_bytes
+
+
+class BinaryBodyError(RuntimeError):
+    """The response is not text. `binary_kind` is `"hard"` or `"pdf"`."""
+
+    def __init__(self, content_type, binary_kind="hard"):
+        ct = str(content_type or "").split(";")[0].strip()
+        super().__init__(f"binary content-type not readable: {ct}")
+        self.content_type = content_type
+        self.binary_kind = binary_kind
+
+
+def _limit_label(max_bytes):
+    if max_bytes % (1024 * 1024) == 0:
+        return f"{max_bytes // (1024 * 1024)}MB"
+    return f"{max_bytes} bytes"
+
+
+def binary_kind(content_type):
+    """Classify a Content-Type.
+
+    `"hard"` = never readable, `"pdf"` = skip the direct fetch but keep the
+    reader fallbacks, `""` = text (including JSON and SSE). Mirrors
+    `binaryKind()` in scripts/page.mjs.
+    """
+    ct = str(content_type or "").split(";")[0].strip().lower()
+    if not ct:
+        return ""
+    if ct in _PDF_TYPES:
+        return "pdf"
+    if ct.startswith(_BINARY_PREFIXES):
+        return "hard"
+    if ct in _BINARY_EXACT:
+        return "hard"
+    return ""
+
+
+def _declared_length(value):
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return -1
+
+
+def _read_capped(fp, max_bytes):
+    """Read `fp` in chunks, refusing to hold more than `max_bytes` in memory.
+
+    Raising here is what aborts the transfer: the caller's `with`/`finally`
+    closes the response, so the socket is torn down instead of drained.
+    """
+    parts, total = [], 0
+    while True:
+        chunk = fp.read(64 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise BodyTooLargeError(max_bytes)
+        parts.append(chunk)
+    return b"".join(parts)
 
 _FORCE_DIRECT = os.environ.get("EASY_WEB_SEARCH_DIRECT") == "1"
 _COOKIE_JAR = CookieJar()
@@ -61,7 +143,23 @@ def _opener(direct):
     return build_opener(*handlers)
 
 
-def fetch_text(url, method="GET", headers=None, body=None, timeout=DEFAULT_TIMEOUT):
+def _read_error_body(err, max_bytes):
+    """Body of an HTTPError, under the same binary/size rules as a 2xx body."""
+    headers = err.headers
+    content_type = (headers.get("content-type", "") if headers else "") or ""
+    kind = binary_kind(content_type)
+    try:
+        # An error page that is actually a PNG is still binary: decoding it
+        # yields noise instead of a message.
+        if kind:
+            raise BinaryBodyError(content_type, kind)
+        return content_type, _read_capped(err, max_bytes)
+    finally:
+        err.close()
+
+
+def fetch_text(url, method="GET", headers=None, body=None, timeout=DEFAULT_TIMEOUT,
+               max_bytes=MAX_BODY_BYTES):
     """Fetch an http(s) URL, return (status, decoded_body, final_url)."""
     # Explicit scheme allowlist before anything touches the network. netio does
     # the same check; keeping it local makes the urllib call site auditable.
@@ -84,7 +182,14 @@ def fetch_text(url, method="GET", headers=None, body=None, timeout=DEFAULT_TIMEO
         headers=merged, method=method.upper())
     try:
         with _opener(direct).open(req, timeout=timeout) as r:  # noqa: S310
-            raw = r.read()
+            content_type = r.headers.get("content-type", "") or ""
+            # Refuse a binary body before spending a byte of the budget on it.
+            kind = binary_kind(content_type)
+            if kind:
+                raise BinaryBodyError(content_type, kind)
+            if _declared_length(r.headers.get("content-length")) > max_bytes:
+                raise BodyTooLargeError(max_bytes)
+            raw = _read_capped(r, max_bytes)
             charset = ""
             try:
                 charset = r.headers.get_content_charset() or ""
@@ -92,7 +197,7 @@ def fetch_text(url, method="GET", headers=None, body=None, timeout=DEFAULT_TIMEO
                 charset = ""
             return r.status, decode_body(raw, f"charset={charset}" if charset else ""), r.geturl()
     except urllib.error.HTTPError as e:
-        raw = e.read()
+        _content_type, raw = _read_error_body(e, max_bytes)
         charset = ""
         try:
             charset = e.headers.get_content_charset() or ""
@@ -182,6 +287,13 @@ _ATTR_RE = re.compile(r"(?:class|id)\s*=\s*[\"']([^\"']*)[\"']", re.I)
 _SELF_CLOSING_RE = re.compile(r"/\s*$")
 _BLOCK_END_RES = {}
 
+# Inline hiding: no CSS engine, but the two styles and the boolean attribute
+# that keyword-stuffers actually ship are visible in the tag text itself.
+_HIDDEN_STYLE_RE = re.compile(r"style\s*=\s*([\"'])([\s\S]*?)\1", re.I)
+_HIDDEN_STYLE_VALUE_RE = re.compile(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.I)
+_QUOTED_ATTR_VALUE_RE = re.compile(r"=\s*(?:\"[^\"]*\"|'[^']*')")
+_HIDDEN_ATTR_RE = re.compile(r"\shidden(?=[\s/>=]|$)", re.I)
+
 
 def _is_boilerplate_attr(tag_text):
     m = _ATTR_RE.search(tag_text)
@@ -196,6 +308,17 @@ def _is_boilerplate_attr(tag_text):
         if len(parts) > 1 and (parts[0] in _BOILERPLATE_HEADS or parts[-1] in _BOILERPLATE_TAILS):
             return True
     return False
+
+
+def _is_hidden_attr(tag_text):
+    """True for inline `display:none` / `visibility:hidden` / boolean `hidden`."""
+    style = _HIDDEN_STYLE_RE.search(tag_text)
+    if style and _HIDDEN_STYLE_VALUE_RE.search(style.group(2)):
+        return True
+    # Strip quoted values first, or `title="... hidden ..."` reads as the
+    # boolean attribute. `\\shidden` also keeps `data-hidden`/`aria-hidden` out.
+    bare = _QUOTED_ATTR_VALUE_RE.sub("=", tag_text)
+    return _HIDDEN_ATTR_RE.search(bare) is not None
 
 
 def _block_end(html, start, name):
@@ -233,9 +356,14 @@ def _drop_boilerplate(html):
         if m.group(1):
             continue
         name = m.group(2).lower()
-        if name not in _BLOCK_TAGS:
+        hidden = _is_hidden_attr(m.group(0))
+        # A hidden block is never article text, whatever tag carries it. A void
+        # element carries no text at all, so it is not worth a block scan.
+        if name in _VOID_TAGS:
             continue
-        by_attr = _is_boilerplate_attr(m.group(0))
+        if not hidden and name not in _BLOCK_TAGS:
+            continue
+        by_attr = hidden or _is_boilerplate_attr(m.group(0))
         if not by_attr and name not in _DROP_TAGS:
             continue
         end = _block_end(html, m.end(), name)
@@ -514,6 +642,12 @@ def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
                 return {"ok": True, "via": "direct", "url": url,
                         "chars": len(md), "content": truncate_text(md, max_chars),
                         "date": page_date["date"], "date_kind": page_date["date_kind"]}
+    except BinaryBodyError as e:
+        # A definitively binary body will not become readable by trying another
+        # reader: fail the fetch now instead of burning the fallback chain.
+        if e.binary_kind == "hard":
+            return {"ok": False, "url": url, "error": str(e)}
+        direct_error = f"{type(e).__name__}: {e}"
     except (RuntimeError, OSError, urllib.error.URLError) as e:
         direct_error = f"{type(e).__name__}: {e}"  # blocked/timeout → reader fallback
 
@@ -566,4 +700,5 @@ def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
 
 
 __all__ = ["fetch_readable", "fetch_text", "html_to_markdown", "set_force_direct",
-           "DEFAULT_TIMEOUT", "UA"]
+           "DEFAULT_TIMEOUT", "MAX_BODY_BYTES", "BinaryBodyError", "BodyTooLargeError",
+           "binary_kind", "UA"]

@@ -17,6 +17,43 @@ import { truncateText } from "./safe-text.mjs";
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 export const DEFAULT_TIMEOUT = 15000;
+// A page larger than this is not an article: reading it into one Buffer is how
+// a fetch turns into an OOM. Streamed, so a lying Content-Length cannot help.
+export const MAX_BODY_BYTES = 5 * 1024 * 1024;
+
+// Content types that can never decode to text. `application/pdf` is kept apart:
+// the direct fetch skips it (the bytes are not HTML), but a reader fallback may
+// still extract its text, so it must not hard-fail the whole chain.
+const BINARY_PREFIXES = ["image/", "audio/", "video/", "font/"];
+const BINARY_EXACT = new Set([
+  "application/zip", "application/gzip", "application/x-gzip", "application/x-tar",
+  "application/octet-stream", "application/x-7z-compressed", "application/x-rar-compressed",
+  "application/x-bzip2", "application/wasm",
+]);
+const PDF_TYPES = new Set(["application/pdf"]);
+
+/**
+ * Classify a Content-Type: `"hard"` = never readable, `"pdf"` = skip the direct
+ * fetch but keep the reader fallbacks, `""` = text (including JSON and SSE).
+ */
+export function binaryKind(contentType) {
+  const ct = String(contentType || "").split(";")[0].trim().toLowerCase();
+  if (!ct) return "";
+  if (PDF_TYPES.has(ct)) return "pdf";
+  if (BINARY_PREFIXES.some((p) => ct.startsWith(p))) return "hard";
+  if (BINARY_EXACT.has(ct)) return "hard";
+  return "";
+}
+
+function bodyTooLarge(maxBytes) {
+  const label = maxBytes % (1024 * 1024) === 0
+    ? `${maxBytes / (1024 * 1024)}MB`
+    : `${maxBytes} bytes`;
+  const e = new Error(`response body too large (>${label})`);
+  e.code = "EBODYTOOLARGE";
+  e.limit = maxBytes;
+  return e;
+}
 
 // ------------------------------------------------------------- fetch ----
 function proxyConnect(proxyUrl, host, port, timeout = DEFAULT_TIMEOUT) {
@@ -37,7 +74,7 @@ function proxyConnect(proxyUrl, host, port, timeout = DEFAULT_TIMEOUT) {
   });
 }
 
-export function fetchText(url, { method = "GET", headers = {}, body, timeout = DEFAULT_TIMEOUT } = {}, depth = 0) {
+export function fetchText(url, { method = "GET", headers = {}, body, timeout = DEFAULT_TIMEOUT, maxBytes = MAX_BODY_BYTES } = {}, depth = 0) {
   let u;
   try { u = new URL(url); } catch { return Promise.reject(new Error(`invalid URL: ${url}`)); }
   const isHttps = u.protocol === "https:";
@@ -80,17 +117,52 @@ export function fetchText(url, { method = "GET", headers = {}, body, timeout = D
             return;
           }
         }
-        fetchText(next, { method, headers, body, timeout }, depth + 1).then((v) => finish(resolve, v), (e) => finish(reject, e));
+        fetchText(next, { method, headers, body, timeout, maxBytes }, depth + 1).then((v) => finish(resolve, v), (e) => finish(reject, e));
+        return;
+      }
+      const contentType = String(res.headers["content-type"] || "");
+      // Refuse a binary body before spending a byte of the budget on it.
+      const kind = binaryKind(contentType);
+      if (kind) {
+        const e = new Error(`binary content-type not readable: ${contentType.split(";")[0].trim()}`);
+        e.code = "EBINARYBODY";
+        e.contentType = contentType;
+        e.binaryKind = kind;
+        finish(reject, e);
+        res.destroy();
+        activeReq?.destroy();
+        return;
+      }
+      // Content-Length is a cheap early exit; the streamed counter below is the
+      // one that actually holds when the header lies or is missing.
+      const declared = Number(res.headers["content-length"]);
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        finish(reject, bodyTooLarge(maxBytes));
+        res.destroy();
+        activeReq?.destroy();
         return;
       }
       const chunks = [];
-      res.on("data", (c) => chunks.push(c));
+      let total = 0;
+      res.on("data", (c) => {
+        if (settled) return;
+        total += c.length;
+        if (total > maxBytes) {
+          chunks.length = 0;
+          try { res.destroy(); } catch { /* already gone */ }
+          try { activeReq?.destroy(); } catch { /* already gone */ }
+          finish(reject, bodyTooLarge(maxBytes));
+          return;
+        }
+        chunks.push(c);
+      });
+      res.on("error", (e) => finish(reject, e));
       res.on("end", () => finish(resolve, {
         status: res.statusCode,
         // Decode with the declared charset (header or <meta>): a GBK page read
         // as UTF-8 comes back as a wall of U+FFFD and extraction then reports
         // "empty content".
-        body: decodeBody(Buffer.concat(chunks), res.headers["content-type"] || ""),
+        body: decodeBody(Buffer.concat(chunks), contentType),
         finalUrl: url,
       }));
     };
@@ -205,6 +277,21 @@ function isBoilerplateAttr(tagText) {
   return false;
 }
 
+// Inline hiding: no CSS engine, but the two styles and the boolean attribute
+// that keyword-stuffers actually ship are visible in the tag text itself.
+const HIDDEN_STYLE_RE = /style\s*=\s*(["'])([\s\S]*?)\1/i;
+const HIDDEN_STYLE_VALUE_RE = /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i;
+const QUOTED_ATTR_VALUE_RE = /=\s*(?:"[^"]*"|'[^']*')/g;
+
+function isHiddenAttr(tagText) {
+  const style = HIDDEN_STYLE_RE.exec(tagText);
+  if (style && HIDDEN_STYLE_VALUE_RE.test(style[2])) return true;
+  // Strip quoted values first, or `title="... hidden ..."` reads as the
+  // boolean attribute. `\shidden` also keeps `data-hidden`/`aria-hidden` out.
+  const bare = tagText.replace(QUOTED_ATTR_VALUE_RE, "=");
+  return /\shidden(?=[\s/>=]|$)/i.test(bare);
+}
+
 /** End offset (exclusive) of the block opened at `from`, or null if unclosed. */
 function blockEnd(html, from, name) {
   const re = new RegExp(`<(/?)${name}\\b((?:"[^"]*"|'[^']*'|[^>"'])*)>`, "gi");
@@ -229,8 +316,12 @@ function dropBoilerplate(html) {
     const tagText = m[0];
     if (m[1]) continue;
     const name = m[2].toLowerCase();
-    if (!BLOCK_TAGS.has(name)) continue;
-    const byAttr = isBoilerplateAttr(tagText);
+    const hidden = isHiddenAttr(tagText);
+    // A hidden block is never article text, whatever tag carries it. A void
+    // element carries no text at all, so it is not worth a block scan.
+    if (VOID_TAGS.has(name)) continue;
+    if (!hidden && !BLOCK_TAGS.has(name)) continue;
+    const byAttr = hidden || isBoilerplateAttr(tagText);
     if (!byAttr && !DROP_TAGS.has(name)) continue;
     const end = blockEnd(html, re.lastIndex, name);
     // An unclosed block is more likely a truncated page than chrome: leaving it
@@ -467,7 +558,14 @@ export async function fetchReadable(url, opts = {}) {
         return { ok: true, via: "direct", url, chars: md.length, content: truncateText(md, flags.maxChars), date, date_kind };
       }
     }
-  } catch { /* direct fetch failed (blocked/timeout/empty) → reader fallback */ }
+  } catch (e) {
+    // A definitively binary body will not become readable by trying another
+    // reader: fail the fetch now instead of burning the fallback chain.
+    if (e && e.code === "EBINARYBODY" && e.binaryKind === "hard") {
+      return { ok: false, url, error: e.message };
+    }
+    /* direct fetch failed (blocked/timeout/empty) → reader fallback */
+  }
 
   // 1b) Keyless MCP readers — cleaner than the jina reader, no key required.
   for (const reader of [exaFetch, parallelFetch]) {

@@ -11,7 +11,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { arxivIdentifier, doiIdentifier, identifyQuery } from "../scripts/identifiers.mjs";
 import { classifyFailure, parseResetDelay, parseKeyList } from "../scripts/cooldown.mjs";
-import { decodeBody, isPublicAddress, parseCharset } from "../scripts/netio.mjs";
+import { decodeBody, isPublicAddress, parseCharset, shouldBypassProxy } from "../scripts/netio.mjs";
 import{  genericSerpHits } from "../scripts/serp-fallback.mjs";
 import{  installKeyPools } from "../scripts/search.mjs";
 import {
@@ -300,6 +300,111 @@ eq("netio: 回环地址不放行", isPublicAddress("127.0.0.1"), false);
 eq("netio: 内网地址不放行", isPublicAddress("10.0.0.1"), false);
 eq("netio: 公网地址放行", isPublicAddress("8.8.8.8"), true);
 eq("netio: IPv6 回环不放行", isPublicAddress("::1"), false);
+
+// ── netio: host 级代理绕过矩阵（与 tests/unit_test.py 逐项同名）──
+// The URL-level checks above cover the caller; these pin the host rule itself.
+eq("bypassHost: baidu.com → 直连", shouldBypassProxy("baidu.com"), true);
+eq("bypassHost: csdn.net → 直连", shouldBypassProxy("csdn.net"), true);
+eq("bypassHost: searxng → 直连", shouldBypassProxy("searxng"), true);
+eq("bypassHost: nas.local → 直连", shouldBypassProxy("nas.local"), true);
+eq("bypassHost: 192.168.1.10 → 直连", shouldBypassProxy("192.168.1.10"), true);
+eq("bypassHost: 10.0.0.5 → 直连", shouldBypassProxy("10.0.0.5"), true);
+eq("bypassHost: ::1 → 直连", shouldBypassProxy("::1"), true);
+eq("bypassHost: 8.8.8.8 → 走代理", shouldBypassProxy("8.8.8.8"), false);
+eq("bypassHost: example.com → 走代理", shouldBypassProxy("example.com"), false);
+
+// ── page: 内联隐藏块必须剥离，带前缀属性不得误伤 ──
+{
+  const pg = await import("../scripts/page.mjs");
+  const hidden = pg.htmlToMarkdown(`<!doctype html><html><body>
+    <p>Visible opening sentence.</p>
+    <div style="display:none">SEOTEXT <span>nested span</span><div>nested div</div></div>
+    <div style="DISPLAY : None !important">UPPERCASENONE</div>
+    <div style="visibility: hidden">VISIBILITYLEAK</div>
+    <div hidden>BAREHIDDEN</div>
+    <div hidden="">EMPTYHIDDEN</div>
+    <div hidden="hidden">VALUEHIDDEN</div>
+    <div data-hidden="true">DATAKEPT</div>
+    <div aria-hidden="true">ARIAKEPT</div>
+    <p>Visible closing sentence.</p>
+  </body></html>`);
+  ok("page: 保留正常正文",
+    hidden.includes("Visible opening sentence.") && hidden.includes("Visible closing sentence."));
+  ok("page: display:none 整块剥离（含嵌套）",
+    !hidden.includes("SEOTEXT") && !hidden.includes("nested span") && !hidden.includes("nested div"));
+  ok("page: display:none 大小写/空白不敏感", !hidden.includes("UPPERCASENONE"));
+  ok("page: visibility:hidden 剥离", !hidden.includes("VISIBILITYLEAK"));
+  ok("page: hidden 布尔属性三种写法都剥离",
+    !hidden.includes("BAREHIDDEN") && !hidden.includes("EMPTYHIDDEN") && !hidden.includes("VALUEHIDDEN"));
+  ok("page: data-hidden/aria-hidden 不误伤", hidden.includes("DATAKEPT") && hidden.includes("ARIAKEPT"));
+  eq("page: 默认响应体上限 5MB", pg.MAX_BODY_BYTES, 5 * 1024 * 1024);
+}
+
+// ── page: 响应体上限与二进制早退（本地环回，离线）──
+{
+  const http = await import("node:http");
+  const pg = await import("../scripts/page.mjs");
+  const server = http.createServer((req, res) => {
+    if (req.url === "/bigchunked") {
+      // No Content-Length: the streamed counter is the only guard that holds.
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(Buffer.alloc(4096, 0x79));
+      return;
+    }
+    if (req.url === "/errpng") {
+      res.writeHead(404, { "content-type": "image/png", "content-length": "4" });
+      res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      return;
+    }
+    const routes = {
+      "/big": ["text/html; charset=utf-8", Buffer.alloc(4096, 0x78)],
+      "/png": ["image/png", Buffer.from([0x89, 0x50, 0x4e, 0x47])],
+      "/octet": ["application/octet-stream", Buffer.from([0, 1, 2, 3])],
+      "/pdf": ["application/pdf", Buffer.from("%PDF-1.4\n")],
+      "/json": ["application/json", Buffer.from('{"ok":true}')],
+      "/sse": ["text/event-stream", Buffer.from("data: {}\n\n")],
+    };
+    const hit = routes[req.url] || routes["/json"];
+    res.writeHead(200, { "content-type": hit[0], "content-length": String(hit[1].length) });
+    res.end(hit[1]);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const failure = async (path, opts) => {
+    try { await pg.fetchText(base + path, opts); return null; } catch (e) { return e; }
+  };
+  const tooBig = await failure("/big", { maxBytes: 1024 });
+  ok("page: 超限抛明确错误", Boolean(tooBig) && /response body too large/.test(tooBig.message));
+  eq("page: 超限错误可识别", tooBig && tooBig.code, "EBODYTOOLARGE");
+  const chunked = await failure("/bigchunked", { maxBytes: 1024 });
+  ok("page: 无 Content-Length 仍按流计数中止",
+    Boolean(chunked) && chunked.code === "EBODYTOOLARGE");
+  const errPng = await failure("/errpng");
+  ok("page: 404 的二进制体同样早退",
+    Boolean(errPng) && errPng.code === "EBINARYBODY" && errPng.binaryKind === "hard");
+  const pngErr = await failure("/png");
+  ok("page: image/png 读体前早退",
+    Boolean(pngErr) && pngErr.code === "EBINARYBODY" && pngErr.binaryKind === "hard");
+  const octetErr = await failure("/octet");
+  ok("page: application/octet-stream 早退",
+    Boolean(octetErr) && octetErr.code === "EBINARYBODY" && octetErr.binaryKind === "hard");
+  const pdfErr = await failure("/pdf");
+  ok("page: application/pdf 只跳过直抓", Boolean(pdfErr) && pdfErr.binaryKind === "pdf");
+  const jsonOk = await pg.fetchText(base + "/json").catch(() => null);
+  ok("page: application/json 不误伤", Boolean(jsonOk) && jsonOk.status === 200 && jsonOk.body.includes("true"));
+  const sseOk = await pg.fetchText(base + "/sse").catch(() => null);
+  ok("page: text/event-stream 不误伤", Boolean(sseOk) && sseOk.body.includes("data:"));
+
+  process.env.EASY_WEB_SEARCH_ALLOW_PRIVATE = "1";
+  try {
+    const refused = await pg.fetchReadable(base + "/png");
+    ok("page: fetchReadable 对硬二进制类型直接失败",
+      refused.ok === false && /binary/.test(refused.error || ""));
+  } finally {
+    delete process.env.EASY_WEB_SEARCH_ALLOW_PRIVATE;
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
 
 // ── serp-fallback: 解析器改版后的泛化兑底 ──
 const serpHtml = `
