@@ -59,12 +59,13 @@ for (let i = 0; i < argv.length; i++) {
 }
 
 const home = os.homedir();
+const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
 const candidates = [
   { dir: path.join(home, ".claude", "skills"), who: "Claude Code (user)" },
   { dir: path.join(home, ".agents", "skills"), who: "Agent Skills standard (user)" },
   { dir: path.join(home, ".codex", "skills"), who: "Codex CLI (user)" },
   { dir: path.join(home, ".pi", "agent", "skills"), who: "Pi Coding Agent (user)" },
-  { dir: path.join(home, ".config", "opencode", "skills"), who: "OpenCode (user)" },
+  { dir: path.join(xdgConfig, "opencode", "skills"), who: "OpenCode (user)" },
   { dir: path.resolve(".claude", "skills"), who: "Claude Code (project)" },
   { dir: path.resolve(".agents", "skills"), who: "Agent Skills standard (project)" },
 ];

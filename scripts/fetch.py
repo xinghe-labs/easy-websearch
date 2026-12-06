@@ -19,10 +19,11 @@ import json
 import sys
 
 import page
-from safe_text import fence_untrusted
+from safe_text import ensure_utf8_stdio, fence_untrusted
 
 
 def main() -> None:
+    ensure_utf8_stdio()
     p = argparse.ArgumentParser(description="easy-websearch fetch: URL → Markdown")
     p.add_argument("url")
     p.add_argument("--json", action="store_true")

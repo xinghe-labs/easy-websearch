@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """easy-websearch doctor — diagnose engine availability and configuration.
 
-Zero dependencies (stdlib only). Python >= 3.11. Honors HTTP(S)_PROXY env
+Zero dependencies (stdlib only). Python >= 3.9. Honors HTTP(S)_PROXY env
 vars automatically via urllib.
 
 Usage:
@@ -18,6 +18,8 @@ not a broken install. `--strict` treats every failure as FAIL.
 
 Exit code: 0 all tested engines OK or WARN, 1 any FAIL, 2 nothing testable.
 """
+from __future__ import annotations
+
 import argparse
 import concurrent.futures
 import json
@@ -32,6 +34,7 @@ import safe_text  # noqa: E402
 from search import (  # noqa: E402
     ENGINE_EXTRA_KEYS,
     ENGINES,
+    apply_key_aliases,
     available_engines,
     set_force_direct,
 )
@@ -79,6 +82,7 @@ def _missing_key_note(keys: list, flags: frozenset, key_urls: dict) -> str:
 
 
 def main() -> None:
+    safe_text.ensure_utf8_stdio()
     p = argparse.ArgumentParser(description="easy-websearch doctor")
     p.add_argument("--timeout", type=int, default=8)
     p.add_argument("--json", action="store_true")
@@ -108,12 +112,8 @@ def main() -> None:
             sys.exit(1)
         sys.exit(0)
 
-    env = {k: os.environ[k] for k in
-           ("BRAVE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "EXA_API_KEY",
-            "FIRECRAWL_API_KEY", "BOCHA_API_KEY", "METASO_API_KEY", "LINKUP_API_KEY",
-            "OLLAMA_API_KEY", "ANYSEARCH_API_KEY", "KEENABLE_API_KEY",
-            "SEARXNG_BASE_URL", "EASY_WEB_SEARCH_ENGINES")
-           if os.environ.get(k)}
+    apply_key_aliases()
+    env = dict(os.environ)
     default_set = {name for name, _ in available_engines("", env)}
     opt_in = [s.strip() for s in os.environ.get("EASY_WEB_SEARCH_ENGINES", "").split(",")
               if s.strip() in ENGINES]

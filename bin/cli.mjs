@@ -34,6 +34,11 @@ const SCRIPTS = {
 
 const [, , cmd, ...rest] = process.argv;
 
+if (cmd === "--version" || cmd === "-v") {
+  console.log(`easy-websearch v${pkg.version}`);
+  process.exit(0);
+}
+
 if (!cmd || cmd === "--help" || cmd === "-h") {
   console.log(`easy-websearch — multi-engine web search for AI agents (v${pkg.version})
 
@@ -44,6 +49,7 @@ Usage:
   easy-websearch setup [options]            install the skill into agent dirs
   easy-websearch research "q" [options]     multi-round evidence collector
   easy-websearch mcp-serve                  start MCP server (JSON-RPC 2.0 stdio)
+  easy-websearch --version                  print version number
 
 Common search options:  --lang zh|en   -n 10   --days 7   --since 7d   --site d
                         --engine ddg,bing   --json   --timeout 8
@@ -54,7 +60,7 @@ Docs: https://github.com/xinghe-labs/easy-websearch`);
 
 const script = SCRIPTS[cmd];
 if (!script) {
-  console.error(`Unknown command: ${cmd}\nValid: ${Object.keys(SCRIPTS).join(", ")}, --help`);
+  console.error(`Unknown command: ${cmd}\nValid: ${Object.keys(SCRIPTS).join(", ")}, --version, --help`);
   process.exit(2);
 }
 

@@ -2,6 +2,8 @@
 
 Mirrors scripts/query.mjs.
 """
+from __future__ import annotations
+
 import re
 import time
 

@@ -181,7 +181,11 @@ async function engineBing(ctx) {
       headers: { referer: "https://www.bing.com/", "upgrade-insecure-requests": "1" },
     });
     if (status !== 200) throw httpStatusError(status, retryAfterMs);
-    return parseBingRss(ctx, body);
+    const rssResults = parseBingRss(ctx, body);
+    if (looksLikeJunk(rssResults, ctx.query)) {
+      throw new Error("bot junk detected (results unrelated to query)");
+    }
+    return rssResults;
   } catch (e) { lastErr = e; }
   throw lastErr;
 }

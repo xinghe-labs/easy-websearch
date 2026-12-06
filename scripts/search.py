@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """easy-websearch — multi-engine web search with RRF fusion and graceful degradation.
 
-Zero dependencies (stdlib only). Python >= 3.11 (page.py uses datetime.UTC).
+Zero dependencies (stdlib only). Python >= 3.9.
 Honors HTTP(S)_PROXY env vars automatically via urllib.
 
 Usage:
@@ -418,6 +418,7 @@ def render(fused, statuses, all_engines, confidence, ctx, args):
 
 
 def main(argv=None):
+    safe_text.ensure_utf8_stdio()
     parser, args = parse_args(argv)
     ctx = build_context(args)
     engines, state, now_ms, cooldown_skipped = route_engines(parser, args, ctx)

@@ -9,9 +9,16 @@ import path from "node:path";
 import{  parseKeyList } from "./cooldown.mjs";
 import{  ENGINES } from "./engines/registry.mjs";
 
+function cacheBase() {
+  if (process.env.XDG_CACHE_HOME) return process.env.XDG_CACHE_HOME;
+  try {
+    const home = os.homedir();
+    if (home) return path.join(home, ".cache");
+  } catch { /* minimal container with no HOME */ }
+  return path.join(os.tmpdir(), "easy-websearch-cache");
+}
 function cooldownPath() {
-  const base = process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
-  return path.join(base, "easy-websearch", "cooldowns.json");
+  return path.join(cacheBase(), "easy-websearch", "cooldowns.json");
 }
 function loadCooldowns() {
   try {

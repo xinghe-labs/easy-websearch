@@ -281,6 +281,22 @@ def strip_forged_markers(s):
     return _FORGED_FIELD.sub("", out)
 
 
+def ensure_utf8_stdio():
+    """Force UTF-8 on stdout/stderr so Windows GBK/CP1252 pipes never crash.
+
+    On non-UTF-8 Windows consoles (e.g. zh-CN chcp 936), redirected stdout
+    defaults to GBK and raises UnicodeEncodeError on ✓/⚠/–/… or emoji.
+    No-op when streams are already UTF-8 or lack reconfigure().
+    """
+    import contextlib
+    import sys
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            with contextlib.suppress(ValueError, OSError):
+                reconfigure(encoding="utf-8", errors="replace")
+
+
 def fence_untrusted(text, source="", ident="", sanitize=True):
     """Wrap untrusted page content in an explicit boundary.
 

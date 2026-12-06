@@ -862,6 +862,28 @@ ok("page: 属性含 > 不泄漏模板 JSON",
 ok("page: role=navigation 与 sr-only 外壳被剥离",
    "Skip to content" not in _wiki_md and "Navigation Menu" not in _wiki_md)
 
+# 6) Pretty-printed multiline <tr> & <p>-wrapped table cells stay on one `a | b | c` row; Wikipedia jump/lang chrome stripped.
+_tbl_md = html_to_markdown("""<html><body>
+  <a class="mw-jump-link" href="#content">Jump to content</a>
+  <div id="p-lang-btn">60 languages<ul><li>Afrikaans</li></ul></div>
+  <table>
+    <tr>
+      <th><p>特性</p></th>
+      <th><p>Tokio</p></th>
+      <th><p>async-std</p></th>
+    </tr>
+    <tr>
+      <td><p>调度</p></td>
+      <td><p>工作窃取</p></td>
+      <td><p>全局池</p></td>
+    </tr>
+  </table>
+</body></html>""")
+ok("page: <p> 包裹的表格单元格保留 a | b | c",
+   "特性 | Tokio | async-std" in _tbl_md and "调度 | 工作窃取 | 全局池" in _tbl_md)
+ok("page: Wikipedia Jump/60 languages 外壳被剥离",
+   "Jump to content" not in _tbl_md and "60 languages" not in _tbl_md and "Afrikaans" not in _tbl_md)
+
 # ── summary ──
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

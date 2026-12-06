@@ -8,6 +8,8 @@ break `http.cookiejar` / `http.server` for every importer.
 module's global, so callers must import the *function*, never the boolean —
 `from http_io import _FORCE_DIRECT` would snapshot a value that never updates.
 """
+from __future__ import annotations
+
 import html
 import ipaddress
 import json

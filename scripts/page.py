@@ -1,6 +1,6 @@
 """page — URL -> readable text, with fallbacks.
 
-Zero dependencies, Python >= 3.11 (datetime.UTC). Mirrors scripts/page.mjs.
+Zero dependencies, Python >= 3.9. Mirrors scripts/page.mjs.
 
 Why this module exists: fetch.py had the fallback chain hard-wired into its CLI,
 so research.py — which needs the same extraction for every page in an evidence
@@ -11,6 +11,8 @@ datacenter IPs. Extraction lives here now; both entry points share it.
 Chain: direct fetch + local HTML→Markdown, then keyless MCP readers (exa,
 parallel), then firecrawl (when keyed), then the r.jina.ai reader.
 """
+from __future__ import annotations
+
 import datetime
 import email.utils
 import json
@@ -250,7 +252,7 @@ _VOID_TAGS = frozenset({
 })
 _BLOCK_TAGS = frozenset({
     "div", "section", "aside", "nav", "footer", "header", "form",
-    "ul", "ol", "table", "figure", "p", "span", "h1", "h2", "h3", "h4", "h5", "h6",
+    "ul", "ol", "table", "figure", "p", "span", "a", "h1", "h2", "h3", "h4", "h5", "h6",
 })
 # Dropped by tag name alone: these never hold article text.
 _DROP_TAGS = frozenset({"nav", "footer", "aside", "form"})
@@ -268,7 +270,10 @@ _BOILERPLATE_EXACT = frozenset({
     "overlay", "footer", "site-footer", "page-footer", "nav", "navigation", "navbar", "menu",
     "topnav", "top-bar", "site-nav", "main-nav", "post-nav", "post-navigation",
     "pagination", "pager", "paging", "prev-next", "next-prev", "tags", "tag-list",
-    "skip-link", "skip-to-content", "sr-only", "visually-hidden", "screen-reader-text",
+    "skip-link", "skip-to-content", "jump-link", "mw-jump-link", "sr-only",
+    "visually-hidden", "screen-reader-text", "catlinks", "p-lang-btn",
+    "interlanguage-link", "vector-header", "vector-main-menu",
+    "vector-page-toolbar", "vector-column-start", "vector-column-end",
     "masthead", "icp", "beian",
 })
 # First segment of a compound token (`related-articles` -> `related`).
@@ -411,10 +416,19 @@ def html_to_markdown(html):
     h = re.sub(r"<h([1-6])[^>]*>([\s\S]*?)</h\1>",
                lambda m: f"\n\n{'#' * int(m.group(1))} {_inline(m.group(2))}\n\n", h, flags=re.I)
     h = re.sub(r"<li[^>]*>([\s\S]*?)</li>", lambda m: f"\n- {_inline(m.group(1))}", h, flags=re.I)
-    # Cells become `a | b | c` — space-joined numbers are unreadable
-    # ("npm 3,412,000 12.4%").
-    h = re.sub(r"</(td|th)>", " | ", h, flags=re.I)
-    h = re.sub(r"</(p|div|section|article|tr|blockquote|pre)>", "\n\n", h, flags=re.I)
+    # Cells become `a | b | c` per row — process each <tr> as a unit so
+    # pretty-printed newlines between <td> tags (or <p> inside <td>) do not
+    # shatter one table row into vertical lines and get their `|` stripped.
+    def _table_row(m):
+        cells = [_inline(cm.group(2)) for cm in re.finditer(
+            r"<t([dh])\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>([\s\S]*?)</t\1>",
+            m.group(1), flags=re.I)]
+        return f"\n{' | '.join(cells)}\n" if cells else "\n"
+
+    h = re.sub(r"<tr\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>([\s\S]*?)</tr>", _table_row, h, flags=re.I)
+    h = re.sub(r"<t([dh])\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>([\s\S]*?)</t\1>",
+               lambda m: f"{_inline(m.group(2))} | ", h, flags=re.I)
+    h = re.sub(r"</(p|div|section|article|blockquote|pre)>", "\n\n", h, flags=re.I)
     h = re.sub(r"<br\s*/?>", "\n", h, flags=re.I)
     h = re.sub(r"<hr\s*/?>", "\n\n---\n\n", h, flags=re.I)
     h = _TAG_STRIP_RE.sub(" ", h)
@@ -465,18 +479,33 @@ def _mcp_fetch_text(url, tool_name, args, timeout):
             parsed = json.loads(body)
         except ValueError:
             return None
+    if isinstance(parsed, dict) and (parsed.get("error") or (parsed.get("result") or {}).get("isError")):
+        return None
     try:
         return parsed["result"]["content"][0]["text"]
     except (KeyError, IndexError, TypeError):
         return None
 
 
+_EXA_FETCH_ERROR_RE = re.compile(
+    r"^(?:error fetching url|no content found)|\bCRAWL_(?:NOT_FOUND|TIMEOUT|LIVECRAWL_TIMEOUT|FAILED)\b",
+    re.I,
+)
+
+
+def _extract_reader_date(text):
+    head = str(text or "")[:600]
+    m = re.search(r"(?:^|\n|\s)Published(?:\s+Time)?:\s*([^\n]+)", head, re.I)
+    day = _to_day(m.group(1)) if m else None
+    return {"date": day, "date_kind": "published"} if day else {"date": None, "date_kind": None}
+
+
 def _exa_fetch(url, max_chars, timeout):
     text = _mcp_fetch_text("https://mcp.exa.ai/mcp?tools=web_fetch_exa", "web_fetch_exa",
                            {"urls": [url], "maxCharacters": max_chars}, timeout)
-    if not text or len(text) < 100:
+    if not text or len(text) < 100 or _EXA_FETCH_ERROR_RE.search(text.strip()):
         return None
-    return {"via": "exa-mcp", "content": text}
+    return {"via": "exa-mcp", "content": text, **_extract_reader_date(text)}
 
 
 def _parallel_fetch(url, max_chars, timeout):
@@ -616,12 +645,12 @@ def _to_day(raw):
     if dt is None:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=datetime.UTC)
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
     return _iso_day(int(dt.timestamp()))
 
 
 def _iso_day(epoch_seconds):
-    dt = datetime.datetime.fromtimestamp(epoch_seconds, datetime.UTC)
+    dt = datetime.datetime.fromtimestamp(epoch_seconds, datetime.timezone.utc)
     # Outside 1990..2100 is a parse artifact (epoch 0, a stray counter).
     if not 1990 <= dt.year <= 2100:
         return None
@@ -669,9 +698,13 @@ def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
         except (RuntimeError, OSError, urllib.error.URLError, ValueError):
             continue
         if got:
-            return {"ok": True, "via": got["via"], "url": url,
-                    "chars": len(got["content"]), "truncated": len(got["content"]) > max_chars,
-                    "content": truncate_text(got["content"], max_chars)}
+            out = {"ok": True, "via": got["via"], "url": url,
+                   "chars": len(got["content"]), "truncated": len(got["content"]) > max_chars,
+                   "content": truncate_text(got["content"], max_chars)}
+            if got.get("date"):
+                out["date"] = got["date"]
+                out["date_kind"] = got["date_kind"]
+            return out
 
     # 2) Firecrawl scrape (when keyed) — higher quality extraction than the
     #    reader fallback, uses the key's quota.
@@ -697,9 +730,14 @@ def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
         status, body, _ = fetch_text(f"https://r.jina.ai/{url}",
                                      headers={"accept": "text/plain"}, timeout=timeout)
         if status == 200 and body and len(body.strip()) > 100:
-            return {"ok": True, "via": "r.jina.ai", "url": url,
-                    "chars": len(body), "truncated": len(body) > max_chars,
-                    "content": truncate_text(body, max_chars)}
+            rd = _extract_reader_date(body)
+            out = {"ok": True, "via": "r.jina.ai", "url": url,
+                   "chars": len(body), "truncated": len(body) > max_chars,
+                   "content": truncate_text(body, max_chars)}
+            if rd.get("date"):
+                out["date"] = rd["date"]
+                out["date_kind"] = rd["date_kind"]
+            return out
         return {"ok": False, "url": url,
                 "error": (f"direct + firecrawl extraction failed "
                           f"({direct_error or 'empty/short content'}; "

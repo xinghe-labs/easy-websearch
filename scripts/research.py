@@ -211,6 +211,7 @@ def _resolve_engine_list(raw):
 
 
 def main(argv=None):
+    safe_text.ensure_utf8_stdio()
     p = argparse.ArgumentParser(description="easy-websearch research: multi-round evidence collector")
     p.add_argument("question", nargs="+")
     p.add_argument("--queries", default="", help="explicit sub-queries (comma-separated)")

@@ -19,7 +19,10 @@ MAX_ENTRIES = 300
 
 
 def cache_dir():
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    base = os.environ.get("XDG_CACHE_HOME")
+    if not base:
+        home = os.path.expanduser("~")
+        base = os.path.join(home, ".cache") if home and home != "~" else os.path.join(tempfile.gettempdir(), "easy-websearch-cache")
     return os.path.join(base, "easy-websearch", "pages")
 
 

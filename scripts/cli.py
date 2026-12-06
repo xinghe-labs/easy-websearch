@@ -3,6 +3,8 @@
 Mirrors scripts/cli.mjs. Every engine name and tier shown in `--help` comes from
 the registry, so the help text cannot drift from what actually runs.
 """
+from __future__ import annotations
+
 import argparse
 import json
 import os

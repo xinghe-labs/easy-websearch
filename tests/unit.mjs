@@ -715,6 +715,30 @@ try {
   </body></html>`);
   ok("page: 属性含 > 不泄漏模板 JSON", !wikiMd.includes("params") && !wikiMd.includes("TOKIO") && wikiMd.includes("Real article body"));
   ok("page: role=navigation 与 sr-only 外壳被剥离", !wikiMd.includes("Skip to content") && !wikiMd.includes("Navigation Menu"));
+
+  // 6) Pretty-printed multiline <tr> & <p>-wrapped table cells stay on one `a | b | c` row; Wikipedia jump/lang chrome stripped.
+  const tblMd = pg.htmlToMarkdown(`<html><body>
+    <a class="mw-jump-link" href="#content">Jump to content</a>
+    <div id="p-lang-btn">60 languages<ul><li>Afrikaans</li></ul></div>
+    <table>
+      <tr>
+        <th><p>特性</p></th>
+        <th><p>Tokio</p></th>
+        <th><p>async-std</p></th>
+      </tr>
+      <tr>
+        <td><p>调度</p></td>
+        <td><p>工作窃取</p></td>
+        <td><p>全局池</p></td>
+      </tr>
+    </table>
+  </body></html>`);
+  ok("page: <p> 包裹的表格单元格保留 a | b | c", tblMd.includes("特性 | Tokio | async-std") && tblMd.includes("调度 | 工作窃取 | 全局池"));
+  ok("page: Wikipedia Jump/60 languages 外壳被剥离", !tblMd.includes("Jump to content") && !tblMd.includes("60 languages") && !tblMd.includes("Afrikaans"));
+
+  // 7) CLI --version exits 0 and prints package version.
+  const verRun = spawnSync(process.execPath, [path.join(repoRoot, "bin", "cli.mjs"), "--version"], { encoding: "utf8" });
+  ok("cli: --version 退出 0 并输出版本号", verRun.status === 0 && /^easy-websearch v\d+\.\d+\.\d+/.test((verRun.stdout || "").trim()));
 }
 
 // ── summary ──

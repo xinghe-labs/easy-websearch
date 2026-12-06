@@ -3,8 +3,11 @@
 Mirrors scripts/state.mjs. Cooldown IO is an optimization: every failure here
 degrades silently to "no cooldown" instead of failing a search.
 """
+from __future__ import annotations
+
 import json
 import os
+import tempfile
 import time
 
 import cooldown as cd
@@ -41,7 +44,10 @@ COOLDOWN_MS_MAX = 10 * 60 * 1000   # repeat offenders stay longer
 
 
 def _cooldown_path() -> str:
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    base = os.environ.get("XDG_CACHE_HOME")
+    if not base:
+        home = os.path.expanduser("~")
+        base = os.path.join(home, ".cache") if home and home != "~" else os.path.join(tempfile.gettempdir(), "easy-websearch-cache")
     return os.path.join(base, "easy-websearch", "cooldowns.json")
 
 

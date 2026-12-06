@@ -14,6 +14,8 @@ This module keeps one classification table and one policy, shared by both
 runtimes, and adds a multi-key pool so one exhausted key does not disable an
 engine when the user configured three.
 """
+from __future__ import annotations
+
 import hashlib
 import re
 

@@ -16,7 +16,9 @@
  * Reliability-first: each engine runs independently with its own timeout;
  * failures never abort the run. Output reports per-engine status.
  */
-import{  pathToFileURL } from "node:url";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   parseArgs, printHelp, resolveEngineName, suggestEngine, applyKeyAliases,
 } from "./cli.mjs";
@@ -404,8 +406,15 @@ async function main() {
   renderStage(args, routed.ctx, statuses, routed.cooldownSkipped.concat(statuses));
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isMain) await main();
+function isEntryScript(metaUrl) {
+  if (!process.argv[1]) return false;
+  const norm = (p) => {
+    try { p = fs.realpathSync(p); } catch { p = path.resolve(p); }
+    return process.platform === "win32" ? p.toLowerCase() : p;
+  };
+  return norm(fileURLToPath(metaUrl)) === norm(process.argv[1]);
+}
+if (isEntryScript(import.meta.url)) await main();
 
 // Public surface kept at the old path: doctor.mjs, research.mjs, server.mjs and
 // the test suites import from here, and moving the code is not a reason to make

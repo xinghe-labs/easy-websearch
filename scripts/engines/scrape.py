@@ -222,7 +222,10 @@ def engine_bing(ctx):
                                            "upgrade-insecure-requests": "1"})
         if status != 200:
             raise RuntimeError(f"HTTP {status}")
-        return _parse_bing_rss(ctx, body)
+        rss_results = _parse_bing_rss(ctx, body)
+        if _looks_like_junk(rss_results, ctx["query"]):
+            raise RuntimeError("bot junk detected (results unrelated to query)")
+        return rss_results
     except (RuntimeError, urllib.error.URLError, OSError) as e:
         last_err = e
     if last_err is None:  # unreachable — the loop always runs ≥ 1 host

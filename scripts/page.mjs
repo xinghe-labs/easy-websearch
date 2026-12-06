@@ -234,7 +234,7 @@ const inline = (s) =>
 const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input",
   "link", "meta", "param", "source", "track", "wbr"]);
 const BLOCK_TAGS = new Set(["div", "section", "aside", "nav", "footer", "header", "form",
-  "ul", "ol", "table", "figure", "p", "span", "h1", "h2", "h3", "h4", "h5", "h6"]);
+  "ul", "ol", "table", "figure", "p", "span", "a", "h1", "h2", "h3", "h4", "h5", "h6"]);
 // Dropped by tag name alone: these never hold article text.
 const DROP_TAGS = new Set(["nav", "footer", "aside", "form"]);
 // Whole-token matches on class/id.
@@ -251,7 +251,10 @@ const BOILERPLATE_EXACT = new Set([
   "overlay", "footer", "site-footer", "page-footer", "nav", "navigation", "navbar", "menu",
   "topnav", "top-bar", "site-nav", "main-nav", "post-nav", "post-navigation",
   "pagination", "pager", "paging", "prev-next", "next-prev", "tags", "tag-list",
-  "skip-link", "skip-to-content", "sr-only", "visually-hidden", "screen-reader-text",
+  "skip-link", "skip-to-content", "jump-link", "mw-jump-link", "sr-only",
+  "visually-hidden", "screen-reader-text", "catlinks", "p-lang-btn",
+  "interlanguage-link", "vector-header", "vector-main-menu",
+  "vector-page-toolbar", "vector-column-start", "vector-column-end",
   "masthead", "icp", "beian",
 ]);
 // First segment of a compound token (`related-articles` → `related`).
@@ -359,10 +362,18 @@ export function htmlToMarkdown(html) {
   h = h
     .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lv, t) => `\n\n${"#".repeat(+lv)} ${inline(t)}\n\n`)
     .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_, t) => `\n- ${inline(t)}`)
-    // Cells become `a | b | c` — space-joined numbers are unreadable
-    // ("npm 3,412,000 12.4%").
-    .replace(/<\/(td|th)>/gi, " | ")
-    .replace(/<\/(p|div|section|article|tr|blockquote|pre)>/gi, "\n\n")
+    // Cells become `a | b | c` per row — process each <tr> as a unit so
+    // pretty-printed newlines between <td> tags (or <p> inside <td>) do not
+    // shatter one table row into vertical lines and get their `|` stripped.
+    .replace(/<tr\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/tr>/gi, (_, row) => {
+      const cells = [];
+      for (const m of row.matchAll(/<t([dh])\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/t\1>/gi)) {
+        cells.push(inline(m[2]));
+      }
+      return cells.length ? `\n${cells.join(" | ")}\n` : "\n";
+    })
+    .replace(/<t([dh])\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/t\1>/gi, (_, __, cell) => `${inline(cell)} | `)
+    .replace(/<\/(p|div|section|article|blockquote|pre)>/gi, "\n\n")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<hr\s*\/?>/gi, "\n\n---\n\n")
     .replace(TAG_STRIP_RE, " ");
@@ -517,15 +528,25 @@ async function mcpFetchText(url, toolName, args, flags) {
     }
   }
   if (!parsed) { try { parsed = JSON.parse(body); } catch { return null; } }
+  if (parsed?.error || parsed?.result?.isError) return null;
   return parsed?.result?.content?.[0]?.text || null;
+}
+
+const EXA_FETCH_ERROR_RE = /^(?:error fetching url|no content found)|\bCRAWL_(?:NOT_FOUND|TIMEOUT|LIVECRAWL_TIMEOUT|FAILED)\b/i;
+
+function extractReaderDate(text) {
+  const head = String(text || "").slice(0, 600);
+  const m = /(?:^|\n|\s)Published(?:\s+Time)?:\s*([^\n]+)/i.exec(head);
+  const day = m ? toDay(m[1]) : null;
+  return day ? { date: day, date_kind: "published" } : { date: null, date_kind: null };
 }
 
 async function exaFetch(url, flags) {
   const text = await mcpFetchText("https://mcp.exa.ai/mcp?tools=web_fetch_exa", "web_fetch_exa",
     { urls: [url], maxCharacters: flags.maxChars }, flags);
-  if (!text || text.length < 100) return null;
+  if (!text || text.length < 100 || EXA_FETCH_ERROR_RE.test(text.trim())) return null;
   // The reader prefixes "# Title\nURL: <url>" — keep it, it is useful context.
-  return { via: "exa-mcp", content: text };
+  return { via: "exa-mcp", content: text, ...extractReaderDate(text) };
 }
 
 async function parallelFetch(url, flags) {
@@ -576,7 +597,12 @@ export async function fetchReadable(url, opts = {}) {
   for (const reader of [exaFetch, parallelFetch]) {
     try {
       const got = await reader(url, flags);
-      if (got) return { ok: true, via: got.via, url, chars: got.content.length, truncated: got.content.length > flags.maxChars, content: truncateText(got.content, flags.maxChars) };
+      if (got) return {
+        ok: true, via: got.via, url, chars: got.content.length,
+        truncated: got.content.length > flags.maxChars,
+        content: truncateText(got.content, flags.maxChars),
+        ...(got.date ? { date: got.date, date_kind: got.date_kind } : {}),
+      };
     } catch { /* try the next reader */ }
   }
 
@@ -603,7 +629,13 @@ export async function fetchReadable(url, opts = {}) {
       headers: { accept: "text/plain" }, timeout: flags.timeout,
     });
     if (status === 200 && body && body.trim().length > 100) {
-      return { ok: true, via: "r.jina.ai", url, chars: body.length, truncated: body.length > flags.maxChars, content: truncateText(body, flags.maxChars) };
+      const rd = extractReaderDate(body);
+      return {
+        ok: true, via: "r.jina.ai", url, chars: body.length,
+        truncated: body.length > flags.maxChars,
+        content: truncateText(body, flags.maxChars),
+        ...(rd.date ? rd : {}),
+      };
     }
     return { ok: false, url, error: `direct + firecrawl extraction failed; reader fallback HTTP ${status} — the target site may have rejected the reader too (note: fetch targets HTML pages — read JSON/text endpoints directly)` };
   } catch (e) {

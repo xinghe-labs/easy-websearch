@@ -18,7 +18,15 @@ const DEFAULT_TTL_MS = 6 * 60 * 60 * 1000; // 6h: fresh enough, cheap enough
 const MAX_ENTRIES = 300;
 
 export function cacheDir() {
-  const base = process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
+  let base = process.env.XDG_CACHE_HOME;
+  if (!base) {
+    try {
+      const home = os.homedir();
+      base = home ? path.join(home, ".cache") : path.join(os.tmpdir(), "easy-websearch-cache");
+    } catch {
+      base = path.join(os.tmpdir(), "easy-websearch-cache");
+    }
+  }
   return path.join(base, "easy-websearch", "pages");
 }
 
