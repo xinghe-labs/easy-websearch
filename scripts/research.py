@@ -24,6 +24,7 @@ import urllib.parse
 # Resolved relative to this file: the script's own directory is sys.path[0] when
 # run as `python3 scripts/research.py`, and tests prepend scripts/ themselves.
 import cache as page_cache
+import cli as search_cli
 import cooldown as cd
 import fuse
 import page
@@ -210,8 +211,7 @@ def _resolve_engine_list(raw):
     return resolved, unknown
 
 
-def main(argv=None):
-    safe_text.ensure_utf8_stdio()
+def build_parser():
     p = argparse.ArgumentParser(description="easy-websearch research: multi-round evidence collector")
     p.add_argument("question", nargs="+")
     p.add_argument("--queries", default="", help="explicit sub-queries (comma-separated)")
@@ -221,9 +221,10 @@ def main(argv=None):
                    help="time window for the searches: day|week|month|year, 12h|3d|2mo|1y, or 2026-01-01")
     p.add_argument("--engine", default="",
                    help="comma-separated engine list (overrides the default pool)")
-    p.add_argument("--site", action="append", default=[], help="restrict to a domain (repeatable)")
-    p.add_argument("--exclude-site", dest="exclude_site", action="append", default=[],
-                   help="drop a domain (repeatable)")
+    p.add_argument("--site", action=search_cli._CommaAppendAction, default=[],
+                   help="restrict to a domain (comma-separated or repeatable)")
+    p.add_argument("--exclude-site", dest="exclude_site", action=search_cli._CommaAppendAction,
+                   default=[], help="drop a domain (comma-separated or repeatable)")
     p.add_argument("--max-searches", type=int, default=8)
     p.add_argument("--max-fetches", type=int, default=12)
     p.add_argument("--timeout", type=int, default=8)
@@ -231,6 +232,12 @@ def main(argv=None):
     p.add_argument("--no-cache", action="store_true", help="ignore the page cache")
     p.add_argument("--json", action="store_true")
     p.add_argument("--direct", action="store_true", help="bypass proxy for all requests")
+    return p
+
+
+def main(argv=None):
+    safe_text.ensure_utf8_stdio()
+    p = build_parser()
     args = p.parse_args(argv)
 
     # Same startup contract as `search`: env aliases first, then key pools, so

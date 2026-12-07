@@ -6,7 +6,7 @@
 [![npm downloads](https://img.shields.io/npm/dw/easy-websearch)](https://www.npmjs.com/package/easy-websearch)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2F9E4F.svg)](LICENSE)
 ![Node](https://img.shields.io/badge/Node-%E2%89%A518-3C873A)
-![Python](https://img.shields.io/badge/Python-%E2%89%A53.11-3776AB)
+![Python](https://img.shields.io/badge/Python-%E2%89%A53.9-3776AB)
 
 [English](README.md) | 简体中文
 
@@ -58,7 +58,7 @@ easy-websearch search "大模型 本地部署" --lang zh -n 5
 ```
 
 到此为止 —— 基线（9 个免 Key 引擎，含 DuckDuckGo + Bing + 百度）零 API key 可用；可选 key 会
-自动升级引擎池（见[引擎 key 表](#引擎-key全部可选））。
+自动升级引擎池（见[引擎 key 表](#引擎-key全部可选)）。
 
 ## 为什么选 easy-web-search
 
@@ -68,7 +68,7 @@ easy-websearch search "大模型 本地部署" --lang zh -n 5
 | 引擎被反爬/限流时 | 不可控 | ❌ 单点故障 | ✅ 自动降级 + 多源融合 + 冷却 |
 | 中文信息源 | 不稳定 | 很少调优 | ✅ `cn-zh` / `zh-CN` 区域调优，百度 + CSDN/知乎/掘金可达 |
 | 告诉你哪些引擎答了 | 否 | 否 | ✅ 每引擎状态 + 每条结果来源标注 |
-| 运行时依赖 | — | 常 npm/pip | ✅ 零依赖（Node ≥18 **或** Python ≥3.11 标准库） |
+| 运行时依赖 | — | 常 npm/pip | ✅ 零依赖（Node ≥18 **或** Python ≥3.9 标准库；支持 macOS / Linux / Windows / WSL） |
 | 代理感知 | 不一定 | 很少 | ✅ 读取 `HTTPS_PROXY`（Node 内置 CONNECT 隧道） |
 
 <p align="center"><img src="assets/demo.svg" alt="easy-websearch real search output: engines status + fused results" width="720"></p>
@@ -83,7 +83,7 @@ easy-websearch search "大模型 本地部署" --lang zh -n 5
 | **MCP 服务** | `server.mjs`（stdio JSON-RPC） | Claude Desktop / Cursor / 任意 MCP 客户端 |
 | **命令行** | `bin/cli.mjs` → `easy-websearch` | 你自己，在终端里 |
 
-### 1. 作为 agent 技能（Claude Code / Codex / Cursor / Gemini CLI…）
+### 1. 作为 agent 技能（Claude Code / Codex / Pi / OpenCode / Cursor / Gemini CLI…）
 
 装好后 agent 会在你要求搜索时自动调用。
 
@@ -95,7 +95,7 @@ npx skills add xinghe-labs/easy-websearch
 git clone https://github.com/xinghe-labs/easy-websearch ~/.claude/skills/easy-websearch
 
 # 或者让技能自己安装并自检
-node scripts/setup.mjs            # 自动探测 ~/.claude/skills、~/.agents/skills、项目目录
+node scripts/setup.mjs            # 自动探测 ~/.claude/skills、~/.agents/skills、~/.codex/skills、~/.pi/agent/skills、~/.config/opencode/skills 及项目目录
 node scripts/setup.mjs --list     # 只看探测结果，不写入
 node scripts/setup.mjs --dir ~/.agents/skills   # 指定目标（可重复）
 node scripts/setup.mjs --no-doctor              # 安装但不联网跑 doctor

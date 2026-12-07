@@ -8,7 +8,7 @@
 [![npm downloads](https://img.shields.io/npm/dw/easy-websearch)](https://www.npmjs.com/package/easy-websearch)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2F9E4F.svg)](LICENSE)
 ![Node](https://img.shields.io/badge/Node-%E2%89%A518-3C873A)
-![Python](https://img.shields.io/badge/Python-%E2%89%A53.11-3776AB)
+![Python](https://img.shields.io/badge/Python-%E2%89%A53.9-3776AB)
 
 Multi-engine web search + page reader for AI coding agents — as a single
 [Agent Skills](https://agentskills.io)-compatible skill folder.
@@ -80,7 +80,7 @@ works with zero API keys; optional keys upgrade the pool automatically (see
 | Survives engine blocks/rate limits | n/a | ❌ single point of failure | ✅ failover + fusion + cooldown |
 | Chinese sources | varies | rarely tuned | ✅ `cn-zh` / `zh-CN` region tuning, Baidu + CSDN/知乎/juejin reachable |
 | Tells you *which* engines answered | no | no | ✅ per-engine status + per-hit attribution |
-| Runtime deps | — | often npm/pip | ✅ zero (Node ≥18 **or** Python ≥3.11 stdlib) |
+| Runtime deps | — | often npm/pip | ✅ zero (Node ≥18 **or** Python ≥3.9 stdlib; macOS / Linux / Windows / WSL) |
 | Proxy-aware | varies | rarely | ✅ honors `HTTPS_PROXY` (incl. a CONNECT tunnel for Node `fetch`) |
 
 <p align="center"><img src="assets/demo.svg" alt="easy-websearch real search output: engines status + fused results" width="720"></p>
@@ -96,7 +96,7 @@ engines, filters and cooldown:
 | **MCP server** | `server.mjs` (stdio JSON-RPC) | Claude Desktop / Cursor / any MCP client |
 | **CLI** | `bin/cli.mjs` → `easy-websearch` | you, in a terminal |
 
-### 1. As an agent skill (Claude Code / Codex / Cursor / Gemini CLI…)
+### 1. As an agent skill (Claude Code / Codex / Pi / OpenCode / Cursor / Gemini CLI…)
 
 The agent then searches automatically whenever you ask it to.
 
@@ -108,7 +108,7 @@ npx skills add xinghe-labs/easy-websearch
 git clone https://github.com/xinghe-labs/easy-websearch ~/.claude/skills/easy-websearch
 
 # or let the skill install itself and verify the engines
-node scripts/setup.mjs            # detects ~/.claude/skills, ~/.agents/skills, project dirs
+node scripts/setup.mjs            # detects ~/.claude/skills, ~/.agents/skills, ~/.codex/skills, ~/.pi/agent/skills, ~/.config/opencode/skills, project dirs
 node scripts/setup.mjs --list     # dry run: only show what it found
 node scripts/setup.mjs --dir ~/.agents/skills   # explicit target (repeatable)
 node scripts/setup.mjs --no-doctor              # install without the network probe

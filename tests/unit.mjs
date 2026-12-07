@@ -7,13 +7,14 @@
 import { routeAuto, looksLikeJunk, normalizeUrl, extractIntlQuery, searxngBaseAndAuth, arxivQueryParams, httpBodyError, shouldBypassProxyUrl, ENGINES } from "../scripts/search.mjs";
 import { domainOf, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQuality } from "../scripts/fuse.mjs";
 import { truncateText, estimateTokens, redactSecrets, fenceUntrusted, smartTruncate, stripForgedMarkers } from "../scripts/safe-text.mjs";
-import { filterBySite, attachFetchResults, computeCrossHits, computeCoverage } from "../scripts/research.mjs";
+import { parseCli, filterBySite, attachFetchResults, computeCrossHits, computeCoverage } from "../scripts/research.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { arxivIdentifier, doiIdentifier, identifyQuery } from "../scripts/identifiers.mjs";
+import { loadConfig, parseArgs } from "../scripts/cli.mjs";
 import { classifyFailure, parseResetDelay, parseKeyList } from "../scripts/cooldown.mjs";
 import { decodeBody, isPublicAddress, parseCharset, shouldBypassProxy } from "../scripts/netio.mjs";
 import{  genericSerpHits } from "../scripts/serp-fallback.mjs";
@@ -567,10 +568,22 @@ const mcpTools = await mcpToolsList();
 const toolByName = {};
 for (const tool of mcpTools) toolByName[tool.name] = tool;
 const drProps = toolByName.deep_research.inputSchema.properties;
-for (const key of ["since", "max_searches", "max_fetches"]) {
+for (const key of ["since", "max_searches", "max_fetches", "engines", "site", "exclude_site", "direct"]) {
   ok(`mcp: deep_research schema has ${key}`, key in drProps);
 }
 ok("mcp: read_page schema has direct", "direct" in toolByName.read_page.inputSchema.properties);
+
+// A missing required argument must be a tool error (isError), not a normal
+// "successful" text result the client will happily render as an answer.
+const missingQueryRun = spawnSync(process.execPath,
+  [fileURLToPath(new URL("../server.mjs", import.meta.url))], {
+    input: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "web_search", arguments: {} } }) + "\n",
+    encoding: "utf8", timeout: 15000,
+  });
+const missingQueryMsg = (missingQueryRun.stdout || "").split("\n").filter(Boolean)
+  .map((line) => { try { return JSON.parse(line); } catch { return null; } })
+  .find((m) => m && m.id === 9);
+ok("mcp: web_search missing query → isError", missingQueryMsg?.result?.isError === true);
 
 // ── research: import-safe evidence helpers (Python twin below) ──
 const researchHit = (path, engines = ["ddg", "bing"]) => ({ url: `https://example.com/${path}`, engines });
@@ -739,6 +752,37 @@ try {
   // 7) CLI --version exits 0 and prints package version.
   const verRun = spawnSync(process.execPath, [path.join(repoRoot, "bin", "cli.mjs"), "--version"], { encoding: "utf8" });
   ok("cli: --version 退出 0 并输出版本号", verRun.status === 0 && /^easy-websearch v\d+\.\d+\.\d+/.test((verRun.stdout || "").trim()));
+}
+
+// ── cli.mjs: config file defaults + comma-separated site filters ──
+{
+  const cfgTmp = fs.mkdtempSync(path.join(os.tmpdir(), "ews-config-"));
+  const prevXdg = process.env.XDG_CONFIG_HOME;
+  try {
+    fs.mkdirSync(path.join(cfgTmp, "easy-websearch"), { recursive: true });
+    fs.writeFileSync(path.join(cfgTmp, "easy-websearch", "config.json"),
+      JSON.stringify({ n: 7, lang: "zh" }));
+    process.env.XDG_CONFIG_HOME = cfgTmp;
+    const cfg = loadConfig();
+    eq("cli: loadConfig 读取默认 n", cfg.n, 7);
+    eq("cli: loadConfig 读取默认 lang", cfg.lang, "zh");
+    const fromConfig = parseArgs(["q"]);
+    eq("cli: parseArgs 合并 config 默认值", [fromConfig.n, fromConfig.lang], [7, "zh"]);
+  } finally {
+    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prevXdg;
+    fs.rmSync(cfgTmp, { recursive: true, force: true });
+  }
+  const siteArgs = parseArgs(["q", "--site", "a.com,b.com", "--site", " c.com ",
+    "--exclude-site", "x.com,y.com"]);
+  eq("cli: --site 逗号 + 重复参数", siteArgs.site, ["a.com", "b.com", "c.com"]);
+  eq("cli: --exclude-site 逗号 + 重复参数", siteArgs.excludeSite, ["x.com", "y.com"]);
+  const rCli = parseCli(["q", "--max-fetches", "0", "--depth", "0", "--site", "a.com,b.com",
+    "--exclude-site", "x.com,y.com"]);
+  eq("research: --max-fetches 0 不回退为 12", rCli.flags.maxFetches, 0);
+  eq("research: --depth 0 不回退为 2", rCli.flags.depth, 0);
+  eq("research: --site / --exclude-site 支持逗号分隔",
+    [rCli.flags.site, rCli.flags.excludeSite], [["a.com", "b.com"], ["x.com", "y.com"]]);
 }
 
 // ── summary ──

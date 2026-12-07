@@ -19,10 +19,13 @@ loudly instead of silently.
 `server.mjs`, JSON-RPC 2.0 over stdio, four tools: `web_search`, `read_page`,
 `deep_research`, `engine_status`.
 
-`web_search` accepts `query`, `lang`, `n`, `engines`, `site`, `exclude_site`,
-`since` (same windows as the CLI), `days`, `fast`, `direct`. `deep_research`
-accepts `question`, `queries`, `depth`, `lang`, `since`, `max_searches`,
-`max_fetches`. `engine_status` is a static inventory of keys and cooldowns;
+`web_search` accepts `query`, `lang`, `n`, `engines`, `site`, `exclude_site`
+(comma-separated or repeated), `since` (same windows as the CLI), `days`,
+`fast`, `direct`. `read_page` accepts `url`, `max_chars`, `direct`.
+`deep_research` accepts `question`, `queries`, `depth`, `lang`, `since`,
+`engines`, `site`, `exclude_site`, `direct`, `max_searches`, `max_fetches`
+(`0` = search only, no page fetches). `engine_status` is a static inventory of
+keys and cooldowns;
 pass `probe: true` to run a live check of every engine (add `direct: true` to
 answer "would this work without my proxy?").
 

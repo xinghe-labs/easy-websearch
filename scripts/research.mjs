@@ -183,6 +183,18 @@ function newFlags() {
  * for help. Kept out of the module body so importing this file (tests do) never
  * parses a foreign process's argv.
  */
+function parseNonNegInt(raw, fallback) {
+  const n = parseInt(raw, 10);
+  return Number.isNaN(n) ? fallback : Math.max(n, 0);
+}
+
+function pushSites(list, raw) {
+  for (const item of String(raw || "").split(",")) {
+    const s = item.trim();
+    if (s) list.push(s);
+  }
+}
+
 function parseCli(argv) {
   const flags = newFlags();
   const rest = [];
@@ -192,14 +204,14 @@ function parseCli(argv) {
     // research run against the literal word "--help".
     if (a === "--help" || a === "-h") { console.log(USAGE); return null; }
     if (a === "--queries") flags.queries = argv[++i] || "";
-    else if (a === "--depth") flags.depth = parseInt(argv[++i], 10) || 2;
+    else if (a === "--depth") flags.depth = parseNonNegInt(argv[++i], 2);
     else if (a === "--lang") flags.lang = argv[++i] || "";
     else if (a === "--since") flags.since = argv[++i] || "";
     else if (a === "--engine") flags.engines = argv[++i] || "";
-    else if (a === "--site") { const v = argv[++i]; if (v) flags.site.push(v); }
-    else if (a === "--exclude-site") { const v = argv[++i]; if (v) flags.excludeSite.push(v); }
+    else if (a === "--site") pushSites(flags.site, argv[++i]);
+    else if (a === "--exclude-site") pushSites(flags.excludeSite, argv[++i]);
     else if (a === "--max-searches") flags.maxSearches = parseInt(argv[++i], 10) || 8;
-    else if (a === "--max-fetches") flags.maxFetches = parseInt(argv[++i], 10) || 12;
+    else if (a === "--max-fetches") flags.maxFetches = parseNonNegInt(argv[++i], 12);
     else if (a === "--timeout") flags.timeout = parseInt(argv[++i], 10) || 8;
     else if (a === "--excerpt-chars") flags.excerptChars = parseInt(argv[++i], 10) || 2000;
     else if (a === "--no-cache") flags.noCache = true;
@@ -489,5 +501,5 @@ function isEntryScript(metaUrl) {
 if (isEntryScript(import.meta.url)) await main();
 
 export {
-  filterBySite, attachFetchResults, computeCrossHits, computeCoverage,
+  parseCli, filterBySite, attachFetchResults, computeCrossHits, computeCoverage,
 };

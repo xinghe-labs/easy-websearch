@@ -126,11 +126,36 @@ in history. npm keeps the versions it was published under
   hostnames, `.local` and non-public IP literals.
 - **`server.mjs` and two test entry points drifted from the code they wrap.**
   The MCP `tools/list` schema now advertises `deep_research`
-  `since`/`max_searches`/`max_fetches` and `read_page` `direct`, so the shape a
-  client sees matches what the handler accepts; `tests/catalog.test.mjs`
-  imports its fixture by relative path instead of a local absolute one; and
-  `tests/parity.sh` falls back from `python3` to `python` on Windows Git Bash,
-  where `python3` is the Microsoft Store stub.
+  `since`/`engines`/`site`/`exclude_site`/`direct`/`max_searches`/`max_fetches`
+  and `read_page` `direct`, splits comma-separated `site`/`exclude_site` cleanly,
+  honors `max_fetches: 0` (search-only mode), and returns `isError: true` on tool
+  failures. `tests/catalog.test.mjs` imports its fixture by relative path instead
+  of a local absolute one; and `tests/parity.sh` and `tests/e2e.sh` probe for a
+  working `python3` before falling back to `python` on Windows Git Bash, where
+  `python3` is the Microsoft Store stub.
+- **Cross-OS, Windows, minimal-container and Python 3.9+ compatibility.**
+  `bin/cli.mjs` adds `--version`/`-v`; `scripts/safe_text.py` reconfigures
+  Windows legacy GBK stdout/stderr to UTF-8 across all Python CLIs; `page.py`
+  and sibling modules drop Python 3.11-only `datetime.UTC` and add
+  `from __future__ import annotations` for Python ≥3.9; `search.mjs` and
+  `research.mjs` use `realpathSync` + case-insensitive Windows entry-script
+  matching; `state` and `cache` fall back to `os.tmpdir()` when `$HOME` is
+  unavailable; `setup.mjs`/`setup.py` also auto-detect `~/.codex/skills`,
+  `~/.pi/agent/skills` and `$XDG_CONFIG_HOME/opencode/skills`; and
+  `package.json` excludes `scripts/**/__pycache__` and `*.pyc` from npm tarballs.
+- **Live search, fetch, CLI and doctor polish from multi-agent dogfooding.**
+  `cli.mjs` restores the missing `node:fs` import so `~/.config/easy-websearch/config.json`
+  loads cleanly, and both `search` and `research` accept comma-separated
+  `--site`/`--exclude-site` (plus `research.mjs` now honors `--max-fetches 0`
+  and `--depth 0`). `bing` now honors `--since` (`ex1:"ez*"`) and guards RSS
+  fallbacks against off-topic junk; `rank` filters Kana/Hangul & `ja`/`ko`
+  Wikipedia homonyms on English queries; `query` drops excluded single-domain
+  verticals; `parallelmcp` treats empty `results: []` as 0 hits instead of an
+  engine failure; `fuse` deduplicates `fetched`/`dated` by normalized URL;
+  `page` rejects Exa/Parallel error bodies, preserves multiline HTML tables,
+  strips Wikipedia jump/language chrome and ARIA navigation roles, and extracts
+  reader-supplied dates; `doctor` demotes unenabled `opt-in` backup failures to
+  `WARN [backup]` in non-strict mode and detects all 60+ keyed engines in Python.
 
 ### Testing
 

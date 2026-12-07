@@ -3,6 +3,7 @@
  * Everything user-visible about "how do I ask for this" lives here, so the help
  * text and the parser are written next to each other and cannot disagree.
  */
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import{  TIME_AWARE_ENGINES, parseTimeRange } from "./time-range.mjs";
@@ -28,6 +29,13 @@ function loadConfig() {
 const USAGE = 'Usage: node search.mjs "query" [-n 10] [--days 7] [--since 7d|2026-01-01] [--site d] [--exclude-site d] [--lang zh] [--engine ddg,bing] [--timeout 8] [--no-cooldown] [--direct] [--json]';
 const VALUE_FLAGS = new Set(["-n", "--num", "--days", "--since", "--site", "--exclude-site", "--lang", "--engine", "--timeout", "--max-per-domain"]);
 const KNOWN_FLAGS = new Set([...VALUE_FLAGS, "--json", "--no-cooldown", "--no-dedupe", "--direct", "--fast", "--help", "-h"]);
+/** `--site a.com,b.com` and repeated `--site a.com --site b.com` are equivalent. */
+function pushSites(list, value) {
+  for (const item of String(value || "").split(",")) {
+    const site = item.trim();
+    if (site) list.push(site);
+  }
+}
 const ENGINE_ALIASES = {
   duckduckgo: "ddg", ddg_html: "ddg", ddg_lite: "ddg",
   google: "serper", googlesearch: "serper", googlecse: "googlecse",
@@ -140,8 +148,8 @@ function parseArgs(argv) {
     if (a === "-n" || a === "--num") args.n = parseInt(argv[++i], 10) || 10;
     else if (a === "--days") args.days = parseInt(argv[++i], 10) || 0;
     else if (a === "--since") args.since = argv[++i];
-    else if (a === "--site") args.site.push(argv[++i]);
-    else if (a === "--exclude-site") args.excludeSite.push(argv[++i]);
+    else if (a === "--site") pushSites(args.site, argv[++i]);
+    else if (a === "--exclude-site") pushSites(args.excludeSite, argv[++i]);
     else if (a === "--lang") args.lang = argv[++i];
     else if (a === "--engine") args.engines = argv[++i];
     else if (a === "--timeout") args.timeout = (parseInt(argv[++i], 10) || 8) * 1000;

@@ -44,6 +44,7 @@ from page import (  # noqa: E402
 )
 from research import (  # noqa: E402
     attach_fetch_results,
+    build_parser as build_research_parser,
     compute_coverage,
     compute_cross_hits,
     filter_by_site,
@@ -65,7 +66,9 @@ from search import (  # noqa: E402
     _looks_like_junk,
     _searxng_base_and_auth,
     build_key_pools,
+    load_config,
     normalize_url,
+    parse_args,
     route_auto,
 )
 from serp_fallback import generic_serp_hits  # noqa: E402
@@ -667,10 +670,55 @@ if _node:
     for _t in next(m["result"]["tools"] for m in _msgs if m.get("id") == 2):
         _tools[_t["name"]] = _t
     _dr = _tools["deep_research"]["inputSchema"]["properties"]
-    for _key in ("since", "max_searches", "max_fetches"):
+    for _key in ("since", "max_searches", "max_fetches", "engines", "site", "exclude_site", "direct"):
         ok("mcp: deep_research schema has " + _key, _key in _dr)
     ok("mcp: read_page schema has direct",
        "direct" in _tools["read_page"]["inputSchema"]["properties"])
+    # A missing required argument must be a tool error (isError), not a normal
+    # "successful" text result the client will render as an answer.
+    _miss = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                        "params": {"name": "web_search", "arguments": {}}}) + "\n"
+    _proc2 = subprocess.run([_node, _server], input=_miss, capture_output=True,
+                            encoding="utf-8", errors="replace", timeout=60)
+    _msg2 = [json.loads(_line) for _line in _proc2.stdout.splitlines() if _line.strip()]
+    _res2 = next(m["result"] for m in _msg2 if m.get("id") == 9)
+    ok("mcp: web_search missing query → isError", _res2.get("isError") is True)
+
+# ── cli.py: config file defaults + comma-separated site filters ──
+import tempfile  # noqa: E402
+
+_cfg_tmp = tempfile.mkdtemp(prefix="ews-config-")
+_prev_xdg = os.environ.get("XDG_CONFIG_HOME")
+try:
+    os.makedirs(os.path.join(_cfg_tmp, "easy-websearch"))
+    with open(os.path.join(_cfg_tmp, "easy-websearch", "config.json"),
+              "w", encoding="utf-8") as _cfg_file:
+        json.dump({"n": 7, "lang": "zh"}, _cfg_file)
+    os.environ["XDG_CONFIG_HOME"] = _cfg_tmp
+    _cfg = load_config()
+    eq("cli: load_config 读取默认 n", _cfg.get("n"), 7)
+    eq("cli: load_config 读取默认 lang", _cfg.get("lang"), "zh")
+    _, _cfg_args = parse_args(["q"])
+    eq("cli: parse_args 合并 config 默认值", [_cfg_args.num, _cfg_args.lang], [7, "zh"])
+finally:
+    if _prev_xdg is None:
+        os.environ.pop("XDG_CONFIG_HOME", None)
+    else:
+        os.environ["XDG_CONFIG_HOME"] = _prev_xdg
+    shutil.rmtree(_cfg_tmp, ignore_errors=True)
+
+_, _site_args = parse_args(["q", "--site", "a.com,b.com", "--site", " c.com ",
+                            "--exclude-site", "x.com,y.com"])
+eq("cli: --site 逗号 + 重复参数", _site_args.site, ["a.com", "b.com", "c.com"])
+eq("cli: --exclude-site 逗号 + 重复参数", _site_args.exclude_site, ["x.com", "y.com"])
+_r_args = build_research_parser().parse_args(
+    ["q", "--max-fetches", "0", "--depth", "0", "--site", "a.com,b.com",
+     "--exclude-site", "x.com,y.com"]
+)
+eq("research: --max-fetches 0 不回退为 12", _r_args.max_fetches, 0)
+eq("research: --depth 0 不回退为 2", _r_args.depth, 0)
+eq("research: --site / --exclude-site 支持逗号分隔",
+   [_r_args.site, _r_args.exclude_site], [["a.com", "b.com"], ["x.com", "y.com"]])
 
 # ── research: import-safe evidence helpers (node twin above) ──
 def _research_hit(path, engines=("ddg", "bing")):

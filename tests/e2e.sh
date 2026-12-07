@@ -11,6 +11,10 @@ process.stdin.on('end',()=>{const d=JSON.parse(Buffer.concat(chunks).toString())
 $1
 });"; }
 
+# Python twin probe: Windows Git Bash can resolve python3 to the Microsoft Store
+# stub, which is not a usable interpreter — try python3, then python.
+PY=$(python3 -c 'import sys' >/dev/null 2>&1 && echo python3 || (python -c 'import sys' >/dev/null 2>&1 && echo python || true))
+
 # --- search: node, english ---
 node scripts/search.mjs "rust async runtime" -n 3 >/tmp/t1.out 2>/tmp/t1.err; check "node search EN" $?
 grep -q "engines:" /tmp/t1.out; check "node search prints engine status (stdout)" $?
@@ -25,11 +29,11 @@ const ok = d.engines && Array.isArray(d.results) &&
   d.results.every(r => ['rank','title','url','engines'].every(k => k in r));
 if (!ok) process.exit(1);"; check "node search --json schema" $?
 
-if command -v python3 >/dev/null 2>&1; then
-  python3 scripts/search.py "webgpu" -n 3 --json 2>/dev/null | python3 -c "
+if [ -n "$PY" ]; then
+  "$PY" scripts/search.py "webgpu" -n 3 --json 2>/dev/null | "$PY" -c "
 import json,sys; d=json.load(sys.stdin); assert d['engines'] and isinstance(d['results'], list)"
   check "py search --json schema" $?
-  python3 scripts/search.py "test" -n 1 --json 2>/dev/null | python3 -c "
+  "$PY" scripts/search.py "test" -n 1 --json 2>/dev/null | "$PY" -c "
 import json,sys,os; d=json.load(sys.stdin)
 keyed={'brave','tavily','serper','exa','firecrawl','bocha','metaso','linkup','ollama'}
 for e in d['engines']:
@@ -37,7 +41,7 @@ for e in d['engines']:
         raise SystemExit('keyed engine present without key: '+e['name'])"
   check "keyed engines hidden without keys (9)" $?
 else
-  echo "SKIP: python3 not found (py twins not asserted here)"
+  echo "SKIP: no working python3/python found (py twins not asserted here)"
 fi
 
 # --- filters ---
@@ -149,8 +153,8 @@ import('./scripts/search.mjs').then(({ routeAuto }) => {
 });"
 check "deepwiki/context7 routing (offline)" $?
 
-if command -v python3 >/dev/null 2>&1; then
-  python3 -c "
+if [ -n "$PY" ]; then
+  "$PY" -c "
 import sys; sys.path.insert(0, 'scripts')
 from search import normalize_url as n
 assert n('https://blog.csdn.net/u/article/details/1?ops_request_misc=a&request_id=b&biz_id=1') == n('https://blog.csdn.net/u/article/details/1')
@@ -218,11 +222,11 @@ done
 node scripts/fetch.mjs "https://www.runoob.com/ml/ml-tutorial.html" --json 2>/dev/null | json "
 if (!d.ok || d.chars < 1000) process.exit(1);"; check "node fetch direct" $?
 
-if command -v python3 >/dev/null 2>&1; then
-  python3 scripts/fetch.py "https://www.runoob.com/ml/ml-tutorial.html" --json 2>/dev/null | python3 -c "
+if [ -n "$PY" ]; then
+  "$PY" scripts/fetch.py "https://www.runoob.com/ml/ml-tutorial.html" --json 2>/dev/null | "$PY" -c "
 import json,sys; d=json.load(sys.stdin); assert d['ok'] and d['chars']>1000"
   check "py fetch direct" $?
-  python3 scripts/fetch.py "ftp://x" --json 2>/dev/null | python3 -c "
+  "$PY" scripts/fetch.py "ftp://x" --json 2>/dev/null | "$PY" -c "
 import json,sys; d=json.load(sys.stdin); assert d['ok'] is False"
   check "py fetch rejects bad scheme gracefully" $?
 fi
@@ -238,8 +242,8 @@ node scripts/search.mjs >/dev/null 2>&1; [ $? -eq 2 ]; check "node search no-arg
 node scripts/doctor.mjs --timeout 8 >/dev/null 2>&1; rc=$?; [ $rc -le 2 ]; check "doctor.mjs runs (exit $rc)" $([ $rc -le 2 ] && echo 0 || echo 1)
 node scripts/doctor.mjs --json 2>/dev/null | json "
 if (!d.engines || !('summary' in d)) process.exit(1);"; check "doctor.mjs --json schema" $?
-if command -v python3 >/dev/null 2>&1; then
-  python3 scripts/doctor.py --json >/dev/null 2>&1; rc=$?; [ $rc -le 2 ]; check "doctor.py runs (exit $rc)" $([ $rc -le 2 ] && echo 0 || echo 1)
+if [ -n "$PY" ]; then
+  "$PY" scripts/doctor.py --json >/dev/null 2>&1; rc=$?; [ $rc -le 2 ]; check "doctor.py runs (exit $rc)" $([ $rc -le 2 ] && echo 0 || echo 1)
 fi
 
 # --- failure cooldown (isolated cache; fake key) ---
@@ -333,8 +337,8 @@ import('./scripts/search.mjs').then(({ isOffTopicScrapedHit: f }) => {
 });"
 check "per-result junk filter (synthetic)" $?
 
-if command -v python3 >/dev/null 2>&1; then
-  python3 -c "
+if [ -n "$PY" ]; then
+  "$PY" -c "
 import sys; sys.path.insert(0, 'scripts')
 from search import _is_off_topic_scraped_hit as f
 cases = [
@@ -348,8 +352,8 @@ for r, q, want in cases:
   check "py per-result junk filter (synthetic)" $?
 fi
 
-if command -v python3 >/dev/null 2>&1; then
-  python3 -c "
+if [ -n "$PY" ]; then
+  "$PY" -c "
 import sys; sys.path.insert(0, 'scripts')
 from search import _looks_like_junk as j
 junk=[{'title':'Google','url':'https://www.google.com/'},{'title':'Google','url':'https://www.google.com.hk/'},{'title':'Google','url':'https://google.cn/'}]
@@ -392,8 +396,8 @@ EASY_WEB_SEARCH_ALLOW_PRIVATE=1 node scripts/fetch.mjs "http://127.0.0.1:$PORT/g
 check "node fetch GBK page (declared charset)" $?
 grep -q "中文" /tmp/t_gbk.out; check "node fetch GBK decoded to 中文" $?
 
-if command -v python3 >/dev/null 2>&1; then
-  EASY_WEB_SEARCH_ALLOW_PRIVATE=1 python3 scripts/fetch.py "http://127.0.0.1:$PORT/gbk" --json >/tmp/t_gbk_py.out 2>&1
+if [ -n "$PY" ]; then
+  EASY_WEB_SEARCH_ALLOW_PRIVATE=1 "$PY" scripts/fetch.py "http://127.0.0.1:$PORT/gbk" --json >/tmp/t_gbk_py.out 2>&1
   check "py fetch GBK page (declared charset)" $?
   grep -q "中文" /tmp/t_gbk_py.out; check "py fetch GBK decoded to 中文" $?
 fi
@@ -405,8 +409,8 @@ else
   grep -qiE "private|loopback|ssrf|local network" /tmp/t_ssrf.out
   check "node fetch blocks loopback (SSRF)" $?
 fi
-if command -v python3 >/dev/null 2>&1; then
-  if python3 scripts/fetch.py "http://127.0.0.1:$PORT/gbk" >/tmp/t_ssrf_py.out 2>&1; then
+if [ -n "$PY" ]; then
+  if "$PY" scripts/fetch.py "http://127.0.0.1:$PORT/gbk" >/tmp/t_ssrf_py.out 2>&1; then
     check "py fetch blocks loopback (SSRF)" 1
   else
     grep -qiE "private|loopback|ssrf|local network" /tmp/t_ssrf_py.out

@@ -94,6 +94,10 @@ const TOOLS = [
         depth: { type: "number", description: "Pages to fetch per sub-query (default 2)", default: 2 },
         lang: { type: "string", enum: ["zh", "en"], description: "Language boost" },
         since: { type: "string", description: "Time window: day|week|month|year, 12h|3d|2mo|1y, or 2026-01-01" },
+        engines: { type: "string", description: "Comma-separated engine names to restrict/enable" },
+        site: { type: "string", description: "Only return hits from these domains (comma-separated)" },
+        exclude_site: { type: "string", description: "Drop hits from these domains (comma-separated)" },
+        direct: { type: "boolean", description: "Bypass proxy for all requests" },
         max_searches: { type: "number", description: "Search budget (default 8)", default: 8 },
         max_fetches: { type: "number", description: "Page-fetch budget (default 12)", default: 12 },
       },
@@ -146,32 +150,42 @@ function runCli(script, args, { timeoutMs = 90_000 } = {}) {
 }
 
 const textResult = (text) => ({ content: [{ type: "text", text }] });
+const errorResult = (text) => ({ content: [{ type: "text", text }], isError: true });
 
 /** Append `flag value` only when the caller supplied one. */
 function pushFlag(cliArgs, flag, value) {
   if (value) cliArgs.push(flag, String(value));
 }
 
+/** `site: "a.com,b.com"` → repeated `--site a.com --site b.com` (the CLI takes repeats). */
+function pushSites(cliArgs, flag, value) {
+  if (value === undefined || value === null) return;
+  for (const item of String(value).split(",")) {
+    const site = item.trim();
+    if (site) cliArgs.push(flag, site);
+  }
+}
+
 async function toolWebSearch(args) {
   const { query, lang, n = 10, engines: engineFilter, days = 0, direct = false,
     site, exclude_site: excludeSite, since, fast } = args;
-  if (!query || typeof query !== "string") return textResult("Error: `query` is required");
+  if (!query || typeof query !== "string") return errorResult("Error: `query` is required");
 
   const cliArgs = [query, "--json", "-n", String(Math.min(Math.max(Number(n) || 10, 1), 50))];
   pushFlag(cliArgs, "--lang", lang);
   pushFlag(cliArgs, "--days", days);
   pushFlag(cliArgs, "--since", since);
-  pushFlag(cliArgs, "--site", site);
-  pushFlag(cliArgs, "--exclude-site", excludeSite);
+  pushSites(cliArgs, "--site", site);
+  pushSites(cliArgs, "--exclude-site", excludeSite);
   pushFlag(cliArgs, "--engine", engineFilter);
   if (fast) cliArgs.push("--fast");
   if (direct) cliArgs.push("--direct");
 
   const { code, stdout, stderr, timedOut } = await runCli("search.mjs", cliArgs);
-  if (timedOut) return textResult("Error: search timed out after 90s");
+  if (timedOut) return errorResult("Error: search timed out after 90s");
   let payload;
   try { payload = JSON.parse(stdout); } catch {
-    return textResult(`Error: search failed (exit ${code})${stderr ? `: ${stderr.trim().slice(0, 300)}` : ""}`);
+    return errorResult(`Error: search failed (exit ${code})${stderr ? `: ${stderr.trim().slice(0, 300)}` : ""}`);
   }
   // Pass the CLI payload through unchanged: `confidence` tells the caller how
   // much corroboration the hit list has, and per-engine status explains gaps.
@@ -180,35 +194,43 @@ async function toolWebSearch(args) {
 
 async function toolReadPage(args) {
   const { url, max_chars = 8000, direct = false } = args;
-  if (!url || typeof url !== "string") return textResult("Error: `url` is required");
+  if (!url || typeof url !== "string") return errorResult("Error: `url` is required");
   const cap = Math.min(Math.max(Number(max_chars) || 8000, 500), 60_000);
   const cliArgs = [url, "--json", "--max-chars", String(cap)];
   if (direct) cliArgs.push("--direct");
   const { stdout, timedOut } = await runCli("fetch.mjs", cliArgs);
-  if (timedOut) return textResult("Error: page fetch timed out after 90s");
+  if (timedOut) return errorResult("Error: page fetch timed out after 90s");
   let payload;
-  try { payload = JSON.parse(stdout); } catch { return textResult("Error: page fetch produced no output"); }
-  if (!payload.ok) return textResult(`Failed: ${payload.error || "unknown error"}`);
+  try { payload = JSON.parse(stdout); } catch { return errorResult("Error: page fetch produced no output"); }
+  if (!payload.ok) return errorResult(`Failed: ${payload.error || "unknown error"}`);
   // `content` is already fenced by fetch.mjs — the caller sees where the
   // page's words begin and end.
   return textResult(payload.content);
 }
 
 async function toolDeepResearch(args) {
-  const { question, queries, depth = 2, lang, since, max_searches: maxSearches, max_fetches: maxFetches } = args;
-  if (!question || typeof question !== "string") return textResult("Error: `question` is required");
+  const { question, queries, depth = 2, lang, since, engines: engineFilter, site,
+    exclude_site: excludeSite, direct = false, max_searches: maxSearches, max_fetches: maxFetches } = args;
+  if (!question || typeof question !== "string") return errorResult("Error: `question` is required");
   const cliArgs = [question, "--json", "--depth", String(Math.min(Math.max(Number(depth) || 2, 1), 5))];
   pushFlag(cliArgs, "--queries", queries);
   pushFlag(cliArgs, "--lang", lang);
   pushFlag(cliArgs, "--since", since);
+  pushFlag(cliArgs, "--engine", engineFilter);
+  pushSites(cliArgs, "--site", site);
+  pushSites(cliArgs, "--exclude-site", excludeSite);
+  if (direct) cliArgs.push("--direct");
   if (maxSearches) cliArgs.push("--max-searches", String(Math.min(Math.max(Number(maxSearches) || 8, 1), 20)));
-  if (maxFetches) cliArgs.push("--max-fetches", String(Math.min(Math.max(Number(maxFetches) || 12, 0), 30)));
+  // 0 is a real budget (search-only, no page fetches), not "unset".
+  if (maxFetches !== undefined && maxFetches !== null) {
+    cliArgs.push("--max-fetches", String(Math.min(Math.max(Number(maxFetches) || 0, 0), 30)));
+  }
 
   const { code, stdout, stderr, timedOut } = await runCli("research.mjs", cliArgs, { timeoutMs: 300_000 });
-  if (timedOut) return textResult("Error: deep_research timed out after 300s");
+  if (timedOut) return errorResult("Error: deep_research timed out after 300s");
   let payload;
   try { payload = JSON.parse(stdout); } catch {
-    return textResult(`Error: deep_research failed (exit ${code})${stderr ? `: ${stderr.trim().slice(0, 300)}` : ""}`);
+    return errorResult(`Error: deep_research failed (exit ${code})${stderr ? `: ${stderr.trim().slice(0, 300)}` : ""}`);
   }
   return textResult(JSON.stringify(payload, null, 2));
 }
@@ -252,11 +274,11 @@ async function toolEngineStatus(args = {}) {
   const cliArgs = ["--json"];
   if (args.direct) cliArgs.push("--direct");
   const { code, stdout, stderr, timedOut } = await runCli("doctor.mjs", cliArgs, { timeoutMs: 180_000 });
-  if (timedOut) return textResult("Error: engine probe timed out after 180s");
+  if (timedOut) return errorResult("Error: engine probe timed out after 180s");
   try {
     return textResult(JSON.stringify(JSON.parse(stdout), null, 2));
   } catch {
-    return textResult(`Error: probe failed (exit ${code})${stderr ? `: ${stderr.trim().slice(0, 300)}` : ""}`);
+    return errorResult(`Error: probe failed (exit ${code})${stderr ? `: ${stderr.trim().slice(0, 300)}` : ""}`);
   }
 }
 
@@ -312,7 +334,7 @@ rl.on("line", (line) => {
         (result) => send({ jsonrpc: "2.0", id: msg.id, result }),
         (err) => send({
           jsonrpc: "2.0", id: msg.id,
-          result: { content: [{ type: "text", text: `Error: ${err.message}` }], isError: true },
+          result: errorResult(`Error: ${err.message}`),
         })
       )
       .finally(() => {

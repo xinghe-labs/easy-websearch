@@ -99,14 +99,23 @@ def usage_epilog() -> str:
             "Run scripts/doctor.py to check engine health.")
 
 
+class _CommaAppendAction(argparse.Action):
+    """--site a.com,b.com and repeated --site both append to one flat list."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        current = list(getattr(namespace, self.dest, None) or [])
+        current.extend(s.strip() for s in str(values).split(",") if s.strip())
+        setattr(namespace, self.dest, current)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="easy-websearch: multi-engine web search")
     p.add_argument("query", nargs="+")
     p.add_argument("-n", "--num", type=int, default=10)
     p.add_argument("--days", type=int, default=0)
     p.add_argument("--since", default="")
-    p.add_argument("--site", action="append", default=[])
-    p.add_argument("--exclude-site", dest="exclude_site", action="append", default=[])
+    p.add_argument("--site", action=_CommaAppendAction, default=[])
+    p.add_argument("--exclude-site", dest="exclude_site", action=_CommaAppendAction, default=[])
     p.add_argument("--lang", default="")
     p.add_argument("--engine", default="")
     p.add_argument("--timeout", type=int, default=8)
