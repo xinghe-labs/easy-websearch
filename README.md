@@ -79,7 +79,7 @@ easy-websearch doctor
 | Code-friendly page reader | Varies | Often strips code | ✅ Preserves `<pre><code>` fences & tables, 5-step fallback, SSRF & injection fenced |
 | Dependencies & OS support | — | npm/pip deps | ✅ Zero deps (Node ≥18 or Python ≥3.9; Linux / macOS / Windows / WSL) |
 
-<p align="center"><img src="assets/demo.svg" alt="easy-websearch real search output: engines status + fused results" width="720"></p>
+<p align="center"><img src="assets/demo-v0.2.5.svg" alt="easy-websearch real search output: engines status + fused results" width="760"></p>
 
 ---
 

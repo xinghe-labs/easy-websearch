@@ -79,7 +79,7 @@ easy-websearch doctor
 | 代码友好网页阅读 | 良莠不齐 | 常压扁代码块 | ✅ 保留 `<pre><code>` 围栏缩进与表格，五级回退，SSRF 与防注入围栏 |
 | 依赖与跨平台 | — | 需装 npm/pip | ✅ 零依赖（Node ≥18 或 Python ≥3.9；Linux / macOS / Windows / WSL） |
 
-<p align="center"><img src="assets/demo.svg" alt="easy-websearch 实测搜索输出：引擎状态与融合排序结果" width="720"></p>
+<p align="center"><img src="assets/demo-v0.2.5.svg" alt="easy-websearch 实测搜索输出：引擎状态与融合排序结果" width="760"></p>
 
 ---
 
