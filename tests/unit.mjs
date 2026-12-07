@@ -9,7 +9,10 @@ import { domainOf, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQualit
 import { truncateText, estimateTokens, redactSecrets, fenceUntrusted, smartTruncate, stripForgedMarkers } from "../scripts/safe-text.mjs";
 import { parseCli, filterBySite, attachFetchResults, computeCrossHits, computeCoverage, engineStatusesFromEvidence } from "../scripts/research.mjs";
 import { stripTags } from "../scripts/http.mjs";
-import { detectMcpClients, removeJsonMcp, removeTomlMcp, upsertJsonMcp, upsertTomlMcp } from "../scripts/setup.mjs";
+import {
+  detectMcpClients, removeDshYamlMcp, removeJsonMcp, removeTomlMcp,
+  upsertDshYamlMcp, upsertJsonMcp, upsertTomlMcp,
+} from "../scripts/setup.mjs";
 import { htmlToMarkdown } from "../scripts/page.mjs";
 import { parseFetchArgs } from "../scripts/fetch.mjs";
 import { spawn, spawnSync } from "node:child_process";
@@ -1050,9 +1053,87 @@ ok("setup: toml remove drops subtables too",
     });
     eq("setup: detectMCP darwin Claude path", mac[0].path,
       path.join(macHome, "Library", "Application Support", "Claude", "claude_desktop_config.json"));
+
+    const dshDir = path.join(detectHome, "custom-dsh");
+    fs.mkdirSync(dshDir, { recursive: true });
+    const dshReady = detectMcpClients({
+      home: macHome, xdgConfig: path.join(macHome, ".config"),
+      appData: path.join(macHome, "AppData", "Roaming"), platform: "linux",
+      dshHome: dshDir,
+    });
+    eq("setup: detectMCP dsh via DSH_HOME dir-ready",
+      dshReady.find((c) => c.id === "dsh")?.status, "dir-ready");
+    eq("setup: detectMCP dsh config path",
+      dshReady.find((c) => c.id === "dsh")?.path, path.join(dshDir, "cordis.patch.yml"));
   } finally {
     fs.rmSync(detectHome, { recursive: true, force: true });
   }
+}
+
+// ── setup: DSH cordis.patch.yml YAML helpers (Python twin below) ──
+{
+  const y0 = upsertDshYamlMcp("", {
+    name: "easy-websearch", command: "node", args: ["/abs/server.mjs"],
+  });
+  ok("setup: DSH YAML created from empty",
+    y0.startsWith("- insert:\n    - id: mcp-easy-websearch\n") &&
+    y0.includes('name: "@deepseek-ai/dsh-mcp-client"\n') &&
+    y0.includes("serverName: easy-websearch\n") &&
+    y0.includes('      - "/abs/server.mjs"\n'));
+  eq("setup: DSH YAML upsert is idempotent",
+    upsertDshYamlMcp(y0, { name: "easy-websearch", command: "node", args: ["/abs/server.mjs"] }),
+    y0);
+
+  const yEmptyList = upsertDshYamlMcp("# user patches\n[]\n", {
+    name: "easy-websearch", command: "node", args: ["/abs/server.mjs"],
+  });
+  ok("setup: DSH YAML replaces [] while preserving header comments",
+    yEmptyList.startsWith("# user patches\n- insert:\n") && !yEmptyList.includes("[]"));
+
+  const yShared = [
+    "- insert:",
+    "    - id: mcp-other",
+    '      name: "@deepseek-ai/dsh-mcp-client"',
+    "      config:",
+    "        serverName: other",
+    "        transport: stdio",
+    "        command: other-bin",
+    "    - id: mcp-easy-websearch",
+    '      name: "@deepseek-ai/dsh-mcp-client"',
+    "      config:",
+    "        serverName: easy-websearch",
+    "        transport: stdio",
+    "        command: node",
+    "        args:",
+    '          - "/old/server.mjs"',
+    "",
+  ].join("\n");
+  const yUpdated = upsertDshYamlMcp(yShared, {
+    name: "easy-websearch", command: "node", args: ["/new/server.mjs"],
+  });
+  ok("setup: DSH YAML updates entry in shared insert without touching sibling",
+    yUpdated.includes("id: mcp-other") &&
+    yUpdated.includes('"/new/server.mjs"') &&
+    !yUpdated.includes('"/old/server.mjs"'));
+
+  const yRemovedShared = removeDshYamlMcp(yUpdated, { name: "easy-websearch" });
+  eq("setup: DSH YAML removes only target from shared insert", yRemovedShared.changed, true);
+  ok("setup: DSH YAML keeps sibling after shared removal",
+    yRemovedShared.text.includes("id: mcp-other") &&
+    !yRemovedShared.text.includes("mcp-easy-websearch"));
+
+  const yRemovedSole = removeDshYamlMcp(y0, { name: "easy-websearch" });
+  eq("setup: DSH YAML sole removal returns valid empty sequence", yRemovedSole.text, "[]\n");
+  eq("setup: DSH YAML removal when absent is a no-op",
+    removeDshYamlMcp("[]\n", { name: "easy-websearch" }).changed, false);
+
+  let badYamlErr = false;
+  try {
+    upsertDshYamlMcp("foo: bar\n", { name: "easy-websearch", command: "node", args: ["/x"] });
+  } catch (e) {
+    badYamlErr = /sequence/i.test(e.message);
+  }
+  ok("setup: DSH YAML refuses non-sequence top-level mapping", badYamlErr);
 }
 
 // ── setup: isolated temp-home end-to-end (Python twin below) ──
@@ -1065,23 +1146,28 @@ ok("setup: toml remove drops subtables too",
     fs.mkdirSync(path.join(e2eHome, ".claude", "skills"), { recursive: true });
     fs.mkdirSync(path.join(e2eHome, ".cursor"), { recursive: true });
     fs.mkdirSync(path.join(e2eHome, ".codex"), { recursive: true });
+    fs.mkdirSync(path.join(e2eHome, ".dsh"), { recursive: true });
     fs.mkdirSync(path.join(e2eXdg, "opencode"), { recursive: true });
     fs.mkdirSync(path.join(e2eAppData, "Claude"), { recursive: true });
 
     const claudeConfig = path.join(e2eHome, ".claude.json");
     const codexConfig = path.join(e2eHome, ".codex", "config.toml");
+    const dshConfig = path.join(e2eHome, ".dsh", "cordis.patch.yml");
     const claudeOriginal = JSON.stringify({
       mcpServers: { other: { command: "other-server" } },
       theme: "dark",
     }, null, 2) + "\n";
     const codexOriginal = '# keep\n[mcp_servers.other]\ncommand = "other-server"\n';
+    const dshOriginal = '# dsh keep\n- id: other-plugin\n  disabled: false\n';
     fs.writeFileSync(claudeConfig, claudeOriginal);
     fs.writeFileSync(codexConfig, codexOriginal);
+    fs.writeFileSync(dshConfig, dshOriginal);
 
     const cleanEnv = {
       ...process.env, HOME: e2eHome, USERPROFILE: e2eHome,
       XDG_CONFIG_HOME: e2eXdg, APPDATA: e2eAppData,
     };
+    delete cleanEnv.DSH_HOME;
     for (const key of ["BRAVE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "EXA_API_KEY",
       "FIRECRAWL_API_KEY", "BOCHA_API_KEY", "METASO_API_KEY", "LINKUP_API_KEY", "OLLAMA_API_KEY"]) {
       delete cleanEnv[key];
@@ -1129,6 +1215,16 @@ ok("setup: toml remove drops subtables too",
     eq("setup: OpenCode local entry created", opencodeCfg.mcp["easy-websearch"],
       { type: "local", command: ["node", serverPath], enabled: true });
 
+    ok("setup: --all backs up pre-existing DSH cordis.patch.yml", fs.existsSync(dshConfig + ".bak"));
+    eq("setup: DSH backup is the original bytes",
+      fs.readFileSync(dshConfig + ".bak", "utf8"), dshOriginal);
+    const dshText = fs.readFileSync(dshConfig, "utf8");
+    ok("setup: DSH cordis.patch.yml inserts easy-websearch and keeps sibling",
+      dshText.includes("# dsh keep") &&
+      dshText.includes("- id: other-plugin") &&
+      dshText.includes("id: mcp-easy-websearch") &&
+      dshText.includes(`- "${serverPath}"`));
+
     const listRun = runSetup(["--list"], { ...cleanEnv, BRAVE_API_KEY: "sentinel-key-12345" });
     eq("setup: --list exits 0", listRun.status, 0);
     ok("setup: --list shows detected clients",
@@ -1155,6 +1251,10 @@ ok("setup: toml remove drops subtables too",
     ok("setup: --uninstall cleans Cursor/OpenCode entries",
       !("easy-websearch" in JSON.parse(fs.readFileSync(path.join(e2eHome, ".cursor", "mcp.json"), "utf8")).mcpServers) &&
       !("easy-websearch" in JSON.parse(fs.readFileSync(path.join(e2eXdg, "opencode", "opencode.json"), "utf8")).mcp));
+    const dshAfter = fs.readFileSync(dshConfig, "utf8");
+    ok("setup: --uninstall drops only DSH easy-websearch entry",
+      !dshAfter.includes("mcp-easy-websearch") &&
+      dshAfter.includes("# dsh keep") && dshAfter.includes("- id: other-plugin"));
     eq("setup: --uninstall is idempotent", runSetup(["--all", "--uninstall"]).status, 0);
   } finally {
     fs.rmSync(e2eHome, { recursive: true, force: true });

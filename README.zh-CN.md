@@ -15,7 +15,7 @@
 **面向 AI 编程助手的零依赖多引擎网页搜索、Markdown 正文阅读器与深度研究工具 —— 一包三形态（Agent Skill + MCP 服务 + CLI 命令行）。**
 
 - **零 Key 开箱即用**：共收录 **74 个引擎**，默认启用 **9 个免 Key 通用引擎**（`ddg`、`bing`、`baidu`、`sogouweb`、`so360`、`mwmbl`、`degoog`、`examcp`、`parallelmcp`）+ **15 个按意图自动唤醒的免 Key 垂直源**（GitHub、DeepWiki、Context7、arXiv、Crossref/DOI、OpenAlex、PubMed、Semantic Scholar、Wikipedia、Stack Exchange、HN、HuggingFace、掘金、CSDN、Bing News）。
-- **一条命令配齐 6 大主流客户端**：自动探测并配置 **Claude Code、Claude Desktop、Cursor、Codex CLI、OpenCode、Gemini CLI**（写前自动 `.bak` 备份，支持 `--uninstall` 一键清理）。
+- **一条命令配齐 7 大主流客户端**：自动探测并配置 **Claude Code、Claude Desktop、Cursor、Codex CLI、OpenCode、Gemini CLI、DeepSeek Harness (DSH)**（写前自动 `.bak` 备份，支持 `--uninstall` 一键清理）。
 - **零第三方依赖、跨三系统**：纯 **Node ≥18** / **Python ≥3.9** 标准库双实现，已通过 **Linux / macOS / Windows** 三系统 CI 校验。
 
 ```text
@@ -88,12 +88,12 @@ easy-websearch doctor
 | 形态 | 入口 | 适用场景 |
 | --- | --- | --- |
 | **Agent Skill** | `SKILL.md` + `scripts/` | 对话中由 Agent 自动决定何时搜索、抓正文、做调研 |
-| **MCP 服务** | `server.mjs` / `easy-websearch-mcp` | Claude Desktop / Claude Code / Cursor / Codex / OpenCode / Gemini CLI |
+| **MCP 服务** | `server.mjs` / `easy-websearch-mcp` | Claude Desktop / Claude Code / Cursor / Codex / OpenCode / Gemini CLI / DeepSeek Harness (DSH) |
 | **CLI 命令行** | `easy-websearch` / `scripts/*.mjs` / `scripts/*.py` | 终端直跑、Shell 脚本、自动化流水线 |
 
 ### 1. 一键部署与 Agent Skill
 
-`easy-websearch setup`（等同 `node scripts/setup.mjs` 或 `python scripts/setup.py`）只操作本机实际存在的目录与客户端，**绝不给未装软件乱建目录**；改配置前自动备份 `.bak`，遇到损坏 JSON/TOML 直接报错中止不覆盖，装完自动做本地 4 工具 MCP 握手与 `doctor` 体检。
+`easy-websearch setup`（等同 `node scripts/setup.mjs` 或 `python scripts/setup.py`）只操作本机实际存在的目录与客户端，**绝不给未装软件乱建目录**；改配置前自动备份 `.bak`，遇到损坏 JSON/TOML/YAML 直接报错中止不覆盖，装完自动做本地 4 工具 MCP 握手与 `doctor` 体检。
 
 | 参数 | 作用 |
 | --- | --- |
@@ -101,19 +101,20 @@ easy-websearch doctor
 | `setup --all` | 同时安装 Skill 并注册 MCP 到所有已探测客户端 |
 | `setup` | 仅安装 Skill（默认，兼容原行为） |
 | `setup --mcp` | 仅注册 MCP |
-| `setup --mcp --client claude-code,codex,cursor` | 指定客户端（支持 `claude-code`、`claude-desktop`、`cursor`、`codex`、`opencode`、`gemini`） |
+| `setup --mcp --client claude-code,codex,cursor` | 指定客户端（支持 `claude-code`、`claude-desktop`、`cursor`、`codex`、`opencode`、`gemini`、`dsh`） |
 | `setup --all --no-doctor` | 离线部署（跳过联网 `doctor`，仍做本地 MCP 握手） |
 | `setup --all --uninstall` | 一键清理：移除 `easy-websearch` 技能目录与 MCP 条目，不动其他配置 |
 
 **自动探测范围：**
-- **Skill 目录（9 个）**：`~/.claude/skills`、`~/.agents/skills`、`~/.codex/skills`、`~/.pi/agent/skills`、`$XDG_CONFIG_HOME/opencode/skills`、`~/.cursor/skills`、`~/.gemini/skills`，以及当前项目 `./.claude/skills`、`./.agents/skills`。
-- **MCP 客户端（6 个）**：
+- **Skill 目录（11 个）**：`~/.claude/skills`、`~/.agents/skills`、`~/.codex/skills`、`~/.pi/agent/skills`、`$XDG_CONFIG_HOME/opencode/skills`、`~/.cursor/skills`、`~/.gemini/skills`、`$DSH_HOME/skills`（`~/.dsh/skills`），以及当前项目 `./.claude/skills`、`./.agents/skills`、`./.dsh/skills`。
+- **MCP 客户端（7 个）**：
   - **Claude Code**（`~/.claude.json` → `mcpServers`）
   - **Claude Desktop**（各系统标准 `claude_desktop_config.json` → `mcpServers`）
   - **Cursor**（`~/.cursor/mcp.json` → `mcpServers`）
   - **Codex CLI**（`~/.codex/config.toml` → `[mcp_servers.easy-websearch]`）
   - **OpenCode**（`$XDG_CONFIG_HOME/opencode/opencode.json` → `mcp`，`type: "local"`）
   - **Gemini CLI**（`~/.gemini/settings.json` → `mcpServers`）
+  - **DeepSeek Harness (DSH)**（`~/.dsh/cordis.patch.yml` 或 `$DSH_HOME/cordis.patch.yml` → `@deepseek-ai/dsh-mcp-client`）
 
 ### 2. MCP 服务（`server.mjs` / `easy-websearch-mcp`）
 
@@ -161,6 +162,21 @@ args = ["mcp-serve"]
     }
   }
 }
+```
+
+**DeepSeek Harness / DSH（`~/.dsh/cordis.patch.yml`）：**
+
+```yaml
+- insert:
+    - id: mcp-easy-websearch
+      name: "@deepseek-ai/dsh-mcp-client"
+      config:
+        serverName: easy-websearch
+        transport: stdio
+        command: npx
+        args:
+          - "-y"
+          - "easy-websearch-mcp"
 ```
 
 快速 stdio 冒烟测试：
@@ -266,7 +282,7 @@ tests/                         离线一致性测试（10 套）+ 实网 E2E（6
 本地运行全套离线校验（无需联网；CI 已覆盖 Ubuntu 22.04 Python 3.9、Ubuntu latest、macOS、Windows）：
 
 ```bash
-bash tests/parity.sh           # 10 套离线测试：398 Node + 397 Python 单测、37/37 语料（100% 召回/精准）、22 份引擎快照
+bash tests/parity.sh           # 10 套离线测试：413 Node + 412 Python 单测、37/37 语料（100% 召回/精准）、22 份引擎快照
 bash tests/e2e.sh              # 64 项实网端到端测试
 ```
 

@@ -22,7 +22,7 @@ What it does:
      allow-list as package.json "files"). Existing installs are updated in
      place.
   3. Optionally configures MCP clients: Claude Code, Claude Desktop, Cursor,
-     Codex CLI, OpenCode and Gemini CLI.
+     Codex CLI, OpenCode, Gemini CLI and DeepSeek Harness (DSH).
   4. Runs the doctor health check from the installed copy and prints a
      summary (unless --no-doctor). MCP setups also get an offline stdio
      tools/list handshake check.
@@ -41,7 +41,7 @@ import sys
 script_dir = os.path.dirname(os.path.abspath(__file__))
 skill_root = os.path.dirname(script_dir)  # the folder to install
 NAME = "easy-websearch"
-CLIENT_IDS = ("claude-code", "claude-desktop", "cursor", "codex", "opencode", "gemini")
+CLIENT_IDS = ("claude-code", "claude-desktop", "cursor", "codex", "opencode", "gemini", "dsh")
 REQUIRED_MCP_TOOLS = ("web_search", "read_page", "deep_research", "engine_status")
 OPTIONAL_KEYS = (
     "BRAVE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "EXA_API_KEY",
@@ -66,10 +66,22 @@ def _is_file(value):
     return os.path.isfile(value)
 
 
+def _resolve_dsh_home(home, dsh_home=None):
+    raw = (dsh_home or "").strip() if isinstance(dsh_home, str) else ""
+    if not raw:
+        return os.path.join(home, ".dsh")
+    if raw == "~":
+        return home
+    if raw.startswith("~/") or raw.startswith("~\\"):
+        return os.path.join(home, raw[2:])
+    return os.path.abspath(raw)
+
+
 # ------------------------------------------------------- skill candidates ----
-def skill_candidates(home, xdg_config, cwd):
+def skill_candidates(home, xdg_config, cwd, dsh_home=None):
     xdg = xdg_config or os.path.join(home, ".config")
     root = cwd or os.getcwd()
+    dsh = _resolve_dsh_home(home, dsh_home)
     return [
         (os.path.join(home, ".claude", "skills"), "Claude Code (user)"),
         (os.path.join(home, ".agents", "skills"), "Agent Skills standard (user)"),
@@ -78,8 +90,10 @@ def skill_candidates(home, xdg_config, cwd):
         (os.path.join(xdg, "opencode", "skills"), "OpenCode (user)"),
         (os.path.join(home, ".cursor", "skills"), "Cursor (user)"),
         (os.path.join(home, ".gemini", "skills"), "Gemini CLI (user)"),
+        (os.path.join(dsh, "skills"), "DeepSeek Harness (user)"),
         (os.path.join(root, ".claude", "skills"), "Claude Code (project)"),
         (os.path.join(root, ".agents", "skills"), "Agent Skills standard (project)"),
+        (os.path.join(root, ".dsh", "skills"), "DeepSeek Harness (project)"),
     ]
 
 
@@ -99,9 +113,10 @@ def _detect_skill_dirs(candidates):
 
 
 # --------------------------------------------------------- MCP clients ----
-def mcp_client_specs(home, xdg_config, app_data, platform_name):
+def mcp_client_specs(home, xdg_config, app_data, platform_name, dsh_home=None):
     xdg = xdg_config or os.path.join(home, ".config")
     app = app_data or os.path.join(home, "AppData", "Roaming")
+    dsh = _resolve_dsh_home(home, dsh_home)
     if platform_name == "win32":
         claude_desktop = os.path.join(app, "Claude", "claude_desktop_config.json")
     elif platform_name == "darwin":
@@ -146,13 +161,19 @@ def mcp_client_specs(home, xdg_config, app_data, platform_name):
             "readyDir": os.path.join(home, ".gemini"),
             "format": "json", "rootKey": "mcpServers",
         },
+        {
+            "id": "dsh", "name": "DeepSeek Harness",
+            "path": os.path.join(dsh, "cordis.patch.yml"),
+            "readyDir": dsh,
+            "format": "dsh-yaml", "rootKey": "insert",
+        },
     ]
 
 
-def detect_mcp_clients(home, xdg_config, app_data, platform):
+def detect_mcp_clients(home, xdg_config, app_data, platform, dsh_home=None):
     """Only clients whose config file exists or whose parent dir is ready."""
     detected = []
-    for spec in mcp_client_specs(home, xdg_config, app_data, platform):
+    for spec in mcp_client_specs(home, xdg_config, app_data, platform, dsh_home=dsh_home):
         exists = _is_file(spec["path"])
         dir_ready = _is_dir(spec["readyDir"])
         if not exists and not dir_ready:
@@ -339,6 +360,212 @@ def remove_toml_mcp(raw_text, name):
     return {"changed": True, "text": text}
 
 
+# --------------------------------------------------- DSH cordis.patch.yml ----
+_DSH_MCP_PLUGIN = "@deepseek-ai/dsh-mcp-client"
+_YAML_BARE_CMD = re.compile(r"^[A-Za-z0-9._/@-]+$")
+
+
+def _yaml_quote(value):
+    escaped = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _dsh_entry_lines(name, command, args, indent=4):
+    pad = " " * indent
+    cmd_val = command if _YAML_BARE_CMD.match(command) else _yaml_quote(command)
+    lines = [
+        f"{pad}- id: mcp-{name}",
+        f"{pad}  name: {_yaml_quote(_DSH_MCP_PLUGIN)}",
+        f"{pad}  config:",
+        f"{pad}    serverName: {name}",
+        f"{pad}    transport: stdio",
+        f"{pad}    command: {cmd_val}",
+        f"{pad}    args:",
+    ]
+    for arg in args:
+        lines.append(f"{pad}      - {_yaml_quote(arg)}")
+    return lines
+
+
+def _dsh_patch_block_lines(name, command, args):
+    return ["- insert:", *_dsh_entry_lines(name, command, args, indent=4)]
+
+
+def _strip_eol(line):
+    return line.rstrip("\r\n")
+
+
+def _is_yaml_blank_or_comment(line):
+    return re.match(r"^\s*(?:#.*)?$", _strip_eol(line)) is not None
+
+
+def _is_yaml_doc_marker(line):
+    return re.match(r"^(?:---|\.\.\.)\s*(?:#.*)?$", _strip_eol(line)) is not None
+
+
+def _is_empty_yaml_list_line(line):
+    return re.match(r"^\s*\[\s*\]\s*(?:#.*)?$", _strip_eol(line)) is not None
+
+
+def _validate_dsh_patch_lines(lines):
+    empty_list_idx = -1
+    seq_count = 0
+    for idx, raw_line in enumerate(lines):
+        line = _strip_eol(raw_line)
+        if _is_yaml_blank_or_comment(line) or _is_yaml_doc_marker(line):
+            continue
+        if _is_empty_yaml_list_line(line) and seq_count == 0 and empty_list_idx < 0:
+            empty_list_idx = idx
+            continue
+        if empty_list_idx >= 0:
+            raise ValueError("invalid YAML: unexpected content after empty sequence []")
+        if re.match(r"^-(?:\s|$)", line):
+            seq_count += 1
+            continue
+        if re.match(r"^\s", line):
+            if seq_count == 0:
+                raise ValueError("invalid YAML: top-level value must be a sequence")
+            continue
+        raise ValueError("invalid YAML: top-level value must be a sequence")
+    return empty_list_idx, seq_count
+
+
+def _dsh_top_level_items(lines):
+    items = []
+    for idx, line in enumerate(lines):
+        if not re.match(r"^-(?:\s|$)", _strip_eol(line)):
+            continue
+        end = idx + 1
+        while (end < len(lines) and not re.match(r"^-(?:\s|$)", _strip_eol(lines[end]))
+               and not _is_yaml_doc_marker(lines[end])):
+            end += 1
+        body_end = end
+        while body_end > idx + 1 and _is_yaml_blank_or_comment(lines[body_end - 1]):
+            body_end -= 1
+        items.append({"start": idx, "end": end, "bodyEnd": body_end})
+    return items
+
+
+def _dsh_insert_children(lines, item):
+    if not re.match(r"^-\s+insert\s*:\s*(?:#.*)?$", _strip_eol(lines[item["start"]])):
+        return None
+    child_indent = -1
+    for idx in range(item["start"] + 1, item["bodyEnd"]):
+        if _is_yaml_blank_or_comment(lines[idx]):
+            continue
+        match = re.match(r"^(\s+)-(?:\s|$)", _strip_eol(lines[idx]))
+        if not match:
+            return None
+        child_indent = len(match.group(1))
+        break
+    if child_indent < 0:
+        return []
+    children = []
+    for idx in range(item["start"] + 1, item["bodyEnd"]):
+        match = re.match(r"^(\s+)-(?:\s|$)", _strip_eol(lines[idx]))
+        if not match or len(match.group(1)) != child_indent:
+            continue
+        end = idx + 1
+        while end < item["bodyEnd"]:
+            if not _is_yaml_blank_or_comment(lines[end]):
+                stripped = _strip_eol(lines[end])
+                ind = len(re.match(r"^(\s*)", stripped).group(1))
+                if ind < child_indent:
+                    break
+                if ind == child_indent and re.match(r"^\s+-(?:\s|$)", stripped):
+                    break
+            end += 1
+        body_end = end
+        while body_end > idx + 1 and _is_yaml_blank_or_comment(lines[body_end - 1]):
+            body_end -= 1
+        children.append({
+            "start": idx, "end": end, "bodyEnd": body_end, "indent": child_indent,
+        })
+    return children
+
+
+def _dsh_child_matches_id(lines, child, entry_id):
+    pat = re.escape(entry_id)
+    val_re = rf"(?:{pat}|\"{pat}\"|'{pat}')"
+    if re.match(rf"^\s+-\s+id\s*:\s*{val_re}\s*(?:#.*)?$", _strip_eol(lines[child["start"]])):
+        return True
+    prop_indent = child["indent"] + 2
+    prop_re = re.compile(rf"^\s{{{prop_indent}}}id\s*:\s*{val_re}\s*(?:#.*)?$")
+    for idx in range(child["start"] + 1, child["bodyEnd"]):
+        if prop_re.match(_strip_eol(lines[idx])):
+            return True
+    return False
+
+
+def _find_dsh_mcp_entry(lines, name):
+    entry_id = f"mcp-{name}"
+    for item in _dsh_top_level_items(lines):
+        children = _dsh_insert_children(lines, item)
+        if children is None:
+            continue
+        for child in children:
+            if _dsh_child_matches_id(lines, child, entry_id):
+                return {"item": item, "child": child, "siblingCount": len(children) - 1}
+    return None
+
+
+def upsert_dsh_yaml_mcp(raw_text, name, command, args):
+    text = ("" if raw_text is None else str(raw_text)).removeprefix("\ufeff")
+    lines = _split_lines(text)
+    empty_list_idx, seq_count = _validate_dsh_patch_lines(lines)
+    found = _find_dsh_mcp_entry(lines, name)
+    if found:
+        replacement = [
+            line + "\n"
+            for line in _dsh_entry_lines(name, command, args, indent=found["child"]["indent"])
+        ]
+        return "".join(
+            lines[:found["child"]["start"]]
+            + replacement
+            + lines[found["child"]["bodyEnd"]:]
+        )
+    block = [line + "\n" for line in _dsh_patch_block_lines(name, command, args)]
+    if empty_list_idx >= 0:
+        return "".join(lines[:empty_list_idx] + block + lines[empty_list_idx + 1:])
+    if seq_count == 0:
+        if not text.strip():
+            return "".join(block)
+        out = text if text.endswith("\n") else text + "\n"
+        return out + "".join(block)
+    out = text
+    if not out.endswith("\n"):
+        out += "\n"
+    if not out.endswith("\n\n"):
+        out += "\n"
+    return out + "".join(block)
+
+
+def remove_dsh_yaml_mcp(raw_text, name):
+    text = ("" if raw_text is None else str(raw_text)).removeprefix("\ufeff")
+    lines = _split_lines(text)
+    _validate_dsh_patch_lines(lines)
+    found = _find_dsh_mcp_entry(lines, name)
+    if not found:
+        return {"changed": False, "text": raw_text}
+    if found["siblingCount"] > 0:
+        next_lines = lines[:found["child"]["start"]] + lines[found["child"]["bodyEnd"]:]
+    else:
+        next_lines = lines[:found["item"]["start"]] + lines[found["item"]["bodyEnd"]:]
+        if all(_is_yaml_blank_or_comment(line) or _is_yaml_doc_marker(line)
+               for line in lines[:found["item"]["start"]]):
+            while next_lines and re.match(r"^\s*\r?\n$", next_lines[0]):
+                next_lines.pop(0)
+    out = "".join(next_lines)
+    if not _dsh_top_level_items(_split_lines(out)):
+        if not out.strip():
+            out = "[]\n"
+        else:
+            if not out.endswith("\n"):
+                out += "\n"
+            out += "[]\n"
+    return {"changed": True, "text": out}
+
+
 # ----------------------------------------------------------- env summary ----
 def _probe_version(commands):
     for cmd, cmd_args in commands:
@@ -480,6 +707,8 @@ def _configure_mcp(specs, server_path):
         try:
             if spec["format"] == "toml":
                 next_text = upsert_toml_mcp(raw, NAME, "node", [server_path])
+            elif spec["format"] == "dsh-yaml":
+                next_text = upsert_dsh_yaml_mcp(raw, NAME, "node", [server_path])
             else:
                 next_text = upsert_json_mcp(
                     raw, spec["rootKey"], NAME, _mcp_entry(spec, server_path))
@@ -514,6 +743,8 @@ def _uninstall_mcp(specs):
         try:
             if spec["format"] == "toml":
                 result = remove_toml_mcp(raw, NAME)
+            elif spec["format"] == "dsh-yaml":
+                result = remove_dsh_yaml_mcp(raw, NAME)
             else:
                 result = remove_json_mcp(raw, spec["rootKey"], NAME)
         except (ValueError, OSError, TypeError) as exc:
@@ -728,11 +959,12 @@ def main():
     home = os.path.expanduser("~")
     xdg_config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
     app_data = os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
+    dsh_home = os.environ.get("DSH_HOME") or ""
     platform_name = sys.platform
-    candidates = skill_candidates(home, xdg_config, os.getcwd())
+    candidates = skill_candidates(home, xdg_config, os.getcwd(), dsh_home=dsh_home)
     detected = _detect_skill_dirs(candidates)
-    client_specs = mcp_client_specs(home, xdg_config, app_data, platform_name)
-    mcp_detected = detect_mcp_clients(home, xdg_config, app_data, platform_name)
+    client_specs = mcp_client_specs(home, xdg_config, app_data, platform_name, dsh_home=dsh_home)
+    mcp_detected = detect_mcp_clients(home, xdg_config, app_data, platform_name, dsh_home=dsh_home)
 
     if args.list:
         _print_list(dirs, detected, client_specs, clients, mcp_detected)

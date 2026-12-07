@@ -80,8 +80,10 @@ from search import (  # noqa: E402
 from serp_fallback import generic_serp_hits  # noqa: E402
 from setup import (  # noqa: E402
     detect_mcp_clients,
+    remove_dsh_yaml_mcp,
     remove_json_mcp,
     remove_toml_mcp,
+    upsert_dsh_yaml_mcp,
     upsert_json_mcp,
     upsert_toml_mcp,
 )
@@ -1196,8 +1198,79 @@ try:
     eq("setup: detectMCP darwin Claude path", _mac[0]["path"],
        os.path.join(_mac_home, "Library", "Application Support", "Claude",
                     "claude_desktop_config.json"))
+
+    _dsh_dir = os.path.join(_detect_home, "custom-dsh")
+    os.makedirs(_dsh_dir)
+    _dsh_ready = detect_mcp_clients(
+        _mac_home, os.path.join(_mac_home, ".config"),
+        os.path.join(_mac_home, "AppData", "Roaming"), "linux",
+        dsh_home=_dsh_dir,
+    )
+    _dsh_item = next((c for c in _dsh_ready if c["id"] == "dsh"), None)
+    eq("setup: detectMCP dsh via DSH_HOME dir-ready",
+       _dsh_item["status"] if _dsh_item else None, "dir-ready")
+    eq("setup: detectMCP dsh config path",
+       _dsh_item["path"] if _dsh_item else None,
+       os.path.join(_dsh_dir, "cordis.patch.yml"))
 finally:
     shutil.rmtree(_detect_home, ignore_errors=True)
+
+# ── setup: DSH cordis.patch.yml YAML helpers (node twin above) ──
+_y0 = upsert_dsh_yaml_mcp("", "easy-websearch", "node", ["/abs/server.mjs"])
+ok("setup: DSH YAML created from empty",
+   _y0.startswith("- insert:\n    - id: mcp-easy-websearch\n")
+   and 'name: "@deepseek-ai/dsh-mcp-client"\n' in _y0
+   and "serverName: easy-websearch\n" in _y0
+   and '      - "/abs/server.mjs"\n' in _y0)
+eq("setup: DSH YAML upsert is idempotent",
+   upsert_dsh_yaml_mcp(_y0, "easy-websearch", "node", ["/abs/server.mjs"]), _y0)
+
+_y_empty_list = upsert_dsh_yaml_mcp(
+    "# user patches\n[]\n", "easy-websearch", "node", ["/abs/server.mjs"])
+ok("setup: DSH YAML replaces [] while preserving header comments",
+   _y_empty_list.startswith("# user patches\n- insert:\n") and "[]" not in _y_empty_list)
+
+_y_shared = "\n".join([
+    "- insert:",
+    "    - id: mcp-other",
+    '      name: "@deepseek-ai/dsh-mcp-client"',
+    "      config:",
+    "        serverName: other",
+    "        transport: stdio",
+    "        command: other-bin",
+    "    - id: mcp-easy-websearch",
+    '      name: "@deepseek-ai/dsh-mcp-client"',
+    "      config:",
+    "        serverName: easy-websearch",
+    "        transport: stdio",
+    "        command: node",
+    "        args:",
+    '          - "/old/server.mjs"',
+    "",
+])
+_y_updated = upsert_dsh_yaml_mcp(_y_shared, "easy-websearch", "node", ["/new/server.mjs"])
+ok("setup: DSH YAML updates entry in shared insert without touching sibling",
+   "id: mcp-other" in _y_updated
+   and '"/new/server.mjs"' in _y_updated
+   and '"/old/server.mjs"' not in _y_updated)
+
+_y_removed_shared = remove_dsh_yaml_mcp(_y_updated, "easy-websearch")
+eq("setup: DSH YAML removes only target from shared insert", _y_removed_shared["changed"], True)
+ok("setup: DSH YAML keeps sibling after shared removal",
+   "id: mcp-other" in _y_removed_shared["text"]
+   and "mcp-easy-websearch" not in _y_removed_shared["text"])
+
+_y_removed_sole = remove_dsh_yaml_mcp(_y0, "easy-websearch")
+eq("setup: DSH YAML sole removal returns valid empty sequence", _y_removed_sole["text"], "[]\n")
+eq("setup: DSH YAML removal when absent is a no-op",
+   remove_dsh_yaml_mcp("[]\n", "easy-websearch")["changed"], False)
+
+_bad_yaml_err = False
+try:
+    upsert_dsh_yaml_mcp("foo: bar\n", "easy-websearch", "node", ["/x"])
+except ValueError as _exc:
+    _bad_yaml_err = "sequence" in str(_exc).lower()
+ok("setup: DSH YAML refuses non-sequence top-level mapping", _bad_yaml_err)
 
 # ── setup: isolated temp-home end-to-end (node twin above) ──
 _e2e_home = tempfile.mkdtemp(prefix="ews-e2e-home-")
@@ -1208,18 +1281,22 @@ try:
     os.makedirs(os.path.join(_e2e_home, ".claude", "skills"))
     os.makedirs(os.path.join(_e2e_home, ".cursor"))
     os.makedirs(os.path.join(_e2e_home, ".codex"))
+    os.makedirs(os.path.join(_e2e_home, ".dsh"))
     os.makedirs(os.path.join(_e2e_xdg, "opencode"))
     os.makedirs(os.path.join(_e2e_app, "Claude"))
 
     _e2e_claude_config = os.path.join(_e2e_home, ".claude.json")
     _e2e_codex_config = os.path.join(_e2e_home, ".codex", "config.toml")
+    _e2e_dsh_config = os.path.join(_e2e_home, ".dsh", "cordis.patch.yml")
     _e2e_claude_original = json.dumps({
         "mcpServers": {"other": {"command": "other-server"}},
         "theme": "dark",
     }, indent=2) + "\n"
     _e2e_codex_original = '# keep\n[mcp_servers.other]\ncommand = "other-server"\n'
+    _e2e_dsh_original = '# dsh keep\n- id: other-plugin\n  disabled: false\n'
     for _path, _text in ((_e2e_claude_config, _e2e_claude_original),
-                         (_e2e_codex_config, _e2e_codex_original)):
+                         (_e2e_codex_config, _e2e_codex_original),
+                         (_e2e_dsh_config, _e2e_dsh_original)):
         with open(_path, "w", encoding="utf-8", newline="") as _fh:
             _fh.write(_text)
 
@@ -1230,6 +1307,7 @@ try:
         "XDG_CONFIG_HOME": _e2e_xdg,
         "APPDATA": _e2e_app,
     })
+    _e2e_env.pop("DSH_HOME", None)
     for _key in ("BRAVE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "EXA_API_KEY",
                  "FIRECRAWL_API_KEY", "BOCHA_API_KEY", "METASO_API_KEY",
                  "LINKUP_API_KEY", "OLLAMA_API_KEY"):
@@ -1293,6 +1371,18 @@ try:
     eq("setup: OpenCode local entry created", _opencode_cfg["mcp"]["easy-websearch"],
        {"type": "local", "command": ["node", _server_path], "enabled": True})
 
+    ok("setup: --all backs up pre-existing DSH cordis.patch.yml",
+       os.path.exists(_e2e_dsh_config + ".bak"))
+    with open(_e2e_dsh_config + ".bak", encoding="utf-8", newline="") as _fh:
+        eq("setup: DSH backup is the original bytes", _fh.read(), _e2e_dsh_original)
+    with open(_e2e_dsh_config, encoding="utf-8", newline="") as _fh:
+        _dsh_text = _fh.read()
+    ok("setup: DSH cordis.patch.yml inserts easy-websearch and keeps sibling",
+       "# dsh keep" in _dsh_text
+       and "- id: other-plugin" in _dsh_text
+       and "id: mcp-easy-websearch" in _dsh_text
+       and f'- "{_server_path}"' in _dsh_text)
+
     _list_env = dict(_e2e_env)
     _list_env["BRAVE_API_KEY"] = "sentinel-key-12345"
     _list_run = _run_setup(["--list"], _list_env)
@@ -1329,6 +1419,11 @@ try:
     ok("setup: --uninstall cleans Cursor/OpenCode entries",
        "easy-websearch" not in _cursor_after["mcpServers"]
        and "easy-websearch" not in _opencode_after["mcp"])
+    with open(_e2e_dsh_config, encoding="utf-8", newline="") as _fh:
+        _dsh_after = _fh.read()
+    ok("setup: --uninstall drops only DSH easy-websearch entry",
+       "mcp-easy-websearch" not in _dsh_after
+       and "# dsh keep" in _dsh_after and "- id: other-plugin" in _dsh_after)
     eq("setup: --uninstall is idempotent",
        _run_setup(["--all", "--uninstall"]).returncode, 0)
 finally:

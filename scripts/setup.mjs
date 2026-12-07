@@ -22,7 +22,7 @@
  *      allow-list as package.json "files"). Existing installs are updated in
  *      place.
  *   3. Optionally configures MCP clients: Claude Code, Claude Desktop, Cursor,
- *      Codex CLI, OpenCode and Gemini CLI.
+ *      Codex CLI, OpenCode, Gemini CLI and DeepSeek Harness (DSH).
  *   4. Runs the doctor health check from the installed copy and prints a
  *      summary (unless --no-doctor). MCP setups also get an offline stdio
  *      tools/list handshake check.
@@ -35,7 +35,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const NAME = "easy-websearch";
-const CLIENT_IDS = ["claude-code", "claude-desktop", "cursor", "codex", "opencode", "gemini"];
+const CLIENT_IDS = ["claude-code", "claude-desktop", "cursor", "codex", "opencode", "gemini", "dsh"];
 const REQUIRED_MCP_TOOLS = ["web_search", "read_page", "deep_research", "engine_status"];
 const OPTIONAL_KEYS = [
   "BRAVE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "EXA_API_KEY",
@@ -80,10 +80,19 @@ const isFile = (p) => {
   try { return fs.statSync(p).isFile(); } catch { return false; }
 };
 
+function resolveDshHome(home, dshHome) {
+  const raw = typeof dshHome === "string" ? dshHome.trim() : "";
+  if (!raw) return path.join(home, ".dsh");
+  if (raw === "~") return home;
+  if (raw.startsWith("~/") || raw.startsWith("~\\")) return path.join(home, raw.slice(2));
+  return path.resolve(raw);
+}
+
 // ------------------------------------------------------- skill candidates ----
-export function skillCandidates({ home, xdgConfig, cwd }) {
+export function skillCandidates({ home, xdgConfig, cwd, dshHome }) {
   const xdg = xdgConfig || path.join(home, ".config");
   const root = cwd || process.cwd();
+  const dsh = resolveDshHome(home, dshHome);
   return [
     { dir: path.join(home, ".claude", "skills"), who: "Claude Code (user)" },
     { dir: path.join(home, ".agents", "skills"), who: "Agent Skills standard (user)" },
@@ -92,8 +101,10 @@ export function skillCandidates({ home, xdgConfig, cwd }) {
     { dir: path.join(xdg, "opencode", "skills"), who: "OpenCode (user)" },
     { dir: path.join(home, ".cursor", "skills"), who: "Cursor (user)" },
     { dir: path.join(home, ".gemini", "skills"), who: "Gemini CLI (user)" },
+    { dir: path.join(dsh, "skills"), who: "DeepSeek Harness (user)" },
     { dir: path.join(root, ".claude", "skills"), who: "Claude Code (project)" },
     { dir: path.join(root, ".agents", "skills"), who: "Agent Skills standard (project)" },
+    { dir: path.join(root, ".dsh", "skills"), who: "DeepSeek Harness (project)" },
   ];
 }
 
@@ -111,9 +122,10 @@ function detectSkillDirs(candidates) {
 }
 
 // --------------------------------------------------------- MCP clients ----
-export function mcpClientSpecs({ home, xdgConfig, appData, platform }) {
+export function mcpClientSpecs({ home, xdgConfig, appData, platform, dshHome }) {
   const xdg = xdgConfig || path.join(home, ".config");
   const app = appData || path.join(home, "AppData", "Roaming");
+  const dsh = resolveDshHome(home, dshHome);
   const claudeDesktop = platform === "win32"
     ? path.join(app, "Claude", "claude_desktop_config.json")
     : platform === "darwin"
@@ -156,13 +168,19 @@ export function mcpClientSpecs({ home, xdgConfig, appData, platform }) {
       readyDir: path.join(home, ".gemini"),
       format: "json", rootKey: "mcpServers",
     },
+    {
+      id: "dsh", name: "DeepSeek Harness",
+      path: path.join(dsh, "cordis.patch.yml"),
+      readyDir: dsh,
+      format: "dsh-yaml", rootKey: "insert",
+    },
   ];
 }
 
 /** Only clients whose config file exists or whose parent dir is ready. */
-export function detectMcpClients({ home, xdgConfig, appData, platform }) {
+export function detectMcpClients({ home, xdgConfig, appData, platform, dshHome }) {
   const detected = [];
-  for (const spec of mcpClientSpecs({ home, xdgConfig, appData, platform })) {
+  for (const spec of mcpClientSpecs({ home, xdgConfig, appData, platform, dshHome })) {
     const exists = isFile(spec.path);
     const dirReady = isDir(spec.readyDir);
     if (!exists && !dirReady) continue;
@@ -340,6 +358,217 @@ export function removeTomlMcp(rawText, { name }) {
   return { changed: true, text };
 }
 
+// --------------------------------------------------- DSH cordis.patch.yml ----
+const DSH_MCP_PLUGIN = "@deepseek-ai/dsh-mcp-client";
+
+function yamlQuote(value) {
+  return `"${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+function dshEntryLines(name, command, args, indent = 4) {
+  const p = " ".repeat(indent);
+  const lines = [
+    `${p}- id: mcp-${name}`,
+    `${p}  name: ${yamlQuote(DSH_MCP_PLUGIN)}`,
+    `${p}  config:`,
+    `${p}    serverName: ${name}`,
+    `${p}    transport: stdio`,
+    `${p}    command: ${/^[A-Za-z0-9._/@-]+$/.test(command) ? command : yamlQuote(command)}`,
+    `${p}    args:`,
+  ];
+  for (const arg of args) lines.push(`${p}      - ${yamlQuote(arg)}`);
+  return lines;
+}
+
+function dshPatchBlockLines(name, command, args) {
+  return ["- insert:", ...dshEntryLines(name, command, args, 4)];
+}
+
+function stripEol(line) {
+  return line.replace(/\r?\n$/, "");
+}
+
+function isYamlBlankOrComment(line) {
+  return /^\s*(?:#.*)?$/.test(stripEol(line));
+}
+
+function isYamlDocMarker(line) {
+  return /^(?:---|\.\.\.)\s*(?:#.*)?$/.test(stripEol(line));
+}
+
+function isEmptyYamlListLine(line) {
+  return /^\s*\[\s*\]\s*(?:#.*)?$/.test(stripEol(line));
+}
+
+function validateDshPatchLines(lines) {
+  let emptyListIdx = -1;
+  let seqCount = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = stripEol(lines[i]);
+    if (isYamlBlankOrComment(line) || isYamlDocMarker(line)) continue;
+    if (isEmptyYamlListLine(line) && seqCount === 0 && emptyListIdx < 0) {
+      emptyListIdx = i;
+      continue;
+    }
+    if (emptyListIdx >= 0) {
+      throw new Error("invalid YAML: unexpected content after empty sequence []");
+    }
+    if (/^-(?:\s|$)/.test(line)) {
+      seqCount++;
+      continue;
+    }
+    if (/^\s/.test(line)) {
+      if (seqCount === 0) {
+        throw new Error("invalid YAML: top-level value must be a sequence");
+      }
+      continue;
+    }
+    throw new Error("invalid YAML: top-level value must be a sequence");
+  }
+  return { emptyListIdx, seqCount };
+}
+
+function dshTopLevelItems(lines) {
+  const items = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^-(?:\s|$)/.test(stripEol(lines[i]))) continue;
+    let end = i + 1;
+    while (end < lines.length && !/^-(?:\s|$)/.test(stripEol(lines[end])) && !isYamlDocMarker(lines[end])) {
+      end++;
+    }
+    let bodyEnd = end;
+    while (bodyEnd > i + 1 && isYamlBlankOrComment(lines[bodyEnd - 1])) bodyEnd--;
+    items.push({ start: i, end, bodyEnd });
+  }
+  return items;
+}
+
+function dshInsertChildren(lines, item) {
+  if (!/^-\s+insert\s*:\s*(?:#.*)?$/.test(stripEol(lines[item.start]))) return null;
+  let childIndent = -1;
+  for (let i = item.start + 1; i < item.bodyEnd; i++) {
+    if (isYamlBlankOrComment(lines[i])) continue;
+    const m = stripEol(lines[i]).match(/^(\s+)-(?:\s|$)/);
+    if (!m) return null;
+    childIndent = m[1].length;
+    break;
+  }
+  if (childIndent < 0) return [];
+  const children = [];
+  for (let i = item.start + 1; i < item.bodyEnd; i++) {
+    const m = stripEol(lines[i]).match(/^(\s+)-(?:\s|$)/);
+    if (!m || m[1].length !== childIndent) continue;
+    let end = i + 1;
+    while (end < item.bodyEnd) {
+      if (!isYamlBlankOrComment(lines[end])) {
+        const s = stripEol(lines[end]);
+        const ind = s.match(/^(\s*)/)[1].length;
+        if (ind < childIndent) break;
+        if (ind === childIndent && /^\s+-(?:\s|$)/.test(s)) break;
+      }
+      end++;
+    }
+    let bodyEnd = end;
+    while (bodyEnd > i + 1 && isYamlBlankOrComment(lines[bodyEnd - 1])) bodyEnd--;
+    children.push({ start: i, end, bodyEnd, indent: childIndent });
+  }
+  return children;
+}
+
+function dshChildMatchesId(lines, child, entryId) {
+  const pat = escapeRegExp(entryId);
+  const valRe = `(?:${pat}|"${pat}"|'${pat}')`;
+  const firstRe = new RegExp(`^\\s+-\\s+id\\s*:\\s*${valRe}\\s*(?:#.*)?$`);
+  if (firstRe.test(stripEol(lines[child.start]))) return true;
+  const propIndent = child.indent + 2;
+  const propRe = new RegExp(`^\\s{${propIndent}}id\\s*:\\s*${valRe}\\s*(?:#.*)?$`);
+  for (let i = child.start + 1; i < child.bodyEnd; i++) {
+    if (propRe.test(stripEol(lines[i]))) return true;
+  }
+  return false;
+}
+
+function findDshMcpEntry(lines, name) {
+  const entryId = `mcp-${name}`;
+  for (const item of dshTopLevelItems(lines)) {
+    const children = dshInsertChildren(lines, item);
+    if (!children) continue;
+    for (const child of children) {
+      if (dshChildMatchesId(lines, child, entryId)) {
+        return { item, child, siblingCount: children.length - 1 };
+      }
+    }
+  }
+  return null;
+}
+
+export function upsertDshYamlMcp(rawText, { name, command, args }) {
+  const text = String(rawText ?? "").replace(/^\uFEFF/, "");
+  const lines = splitLines(text);
+  const { emptyListIdx, seqCount } = validateDshPatchLines(lines);
+  const found = findDshMcpEntry(lines, name);
+  if (found) {
+    const replacement = dshEntryLines(name, command, args, found.child.indent)
+      .map((line) => line + "\n");
+    return [
+      ...lines.slice(0, found.child.start),
+      ...replacement,
+      ...lines.slice(found.child.bodyEnd),
+    ].join("");
+  }
+  const block = dshPatchBlockLines(name, command, args).map((line) => line + "\n");
+  if (emptyListIdx >= 0) {
+    return [
+      ...lines.slice(0, emptyListIdx),
+      ...block,
+      ...lines.slice(emptyListIdx + 1),
+    ].join("");
+  }
+  if (seqCount === 0) {
+    if (!text.trim()) return block.join("");
+    let out = text;
+    if (!out.endsWith("\n")) out += "\n";
+    return out + block.join("");
+  }
+  let out = text;
+  if (!out.endsWith("\n")) out += "\n";
+  if (!out.endsWith("\n\n")) out += "\n";
+  return out + block.join("");
+}
+
+export function removeDshYamlMcp(rawText, { name }) {
+  const text = String(rawText ?? "").replace(/^\uFEFF/, "");
+  const lines = splitLines(text);
+  validateDshPatchLines(lines);
+  const found = findDshMcpEntry(lines, name);
+  if (!found) return { changed: false, text: rawText };
+  let nextLines;
+  if (found.siblingCount > 0) {
+    nextLines = [
+      ...lines.slice(0, found.child.start),
+      ...lines.slice(found.child.bodyEnd),
+    ];
+  } else {
+    nextLines = [
+      ...lines.slice(0, found.item.start),
+      ...lines.slice(found.item.bodyEnd),
+    ];
+    if (lines.slice(0, found.item.start).every((l) => isYamlBlankOrComment(l) || isYamlDocMarker(l))) {
+      while (nextLines.length && /^\s*\r?\n$/.test(nextLines[0])) nextLines.shift();
+    }
+  }
+  let out = nextLines.join("");
+  if (dshTopLevelItems(splitLines(out)).length === 0) {
+    if (!out.trim()) {
+      out = "[]\n";
+    } else {
+      if (!out.endsWith("\n")) out += "\n";
+      out += "[]\n";
+    }
+  }
+  return { changed: true, text: out };
+}
+
 // ----------------------------------------------------------- env summary ----
 function probeVersion(commands) {
   for (const [cmd, args] of commands) {
@@ -472,6 +701,8 @@ function configureMcp(specs, serverPath) {
     try {
       if (spec.format === "toml") {
         next = upsertTomlMcp(raw, { name: NAME, command: "node", args: [serverPath] });
+      } else if (spec.format === "dsh-yaml") {
+        next = upsertDshYamlMcp(raw, { name: NAME, command: "node", args: [serverPath] });
       } else {
         next = upsertJsonMcp(raw, {
           rootKey: spec.rootKey,
@@ -515,7 +746,9 @@ function uninstallMcp(specs) {
     try {
       result = spec.format === "toml"
         ? removeTomlMcp(raw, { name: NAME })
-        : removeJsonMcp(raw, { rootKey: spec.rootKey, name: NAME });
+        : spec.format === "dsh-yaml"
+          ? removeDshYamlMcp(raw, { name: NAME })
+          : removeJsonMcp(raw, { rootKey: spec.rootKey, name: NAME });
     } catch (e) {
       console.error(`  ✗ ${spec.name}  ${file}  FAILED: ${e.message}`);
       failed++;
@@ -712,11 +945,12 @@ function main() {
   const home = os.homedir();
   const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
   const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+  const dshHome = process.env.DSH_HOME || "";
   const platform = process.platform;
-  const candidates = skillCandidates({ home, xdgConfig, cwd: process.cwd() });
+  const candidates = skillCandidates({ home, xdgConfig, cwd: process.cwd(), dshHome });
   const detected = detectSkillDirs(candidates);
-  const clientSpecs = mcpClientSpecs({ home, xdgConfig, appData, platform });
-  const mcpDetected = detectMcpClients({ home, xdgConfig, appData, platform });
+  const clientSpecs = mcpClientSpecs({ home, xdgConfig, appData, platform, dshHome });
+  const mcpDetected = detectMcpClients({ home, xdgConfig, appData, platform, dshHome });
 
   if (opts.list) {
     printList({ candidates, detected, dirs: opts.dirs, clientSpecs, clients: opts.clients, mcpDetected });

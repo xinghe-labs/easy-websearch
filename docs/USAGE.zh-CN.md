@@ -38,7 +38,7 @@ node scripts/setup.mjs --all        # 或 python scripts/setup.py --all
 | `easy-websearch setup --all` | **三合一部署**：安装 Skill + 注册 MCP（写入前自动生成 `.bak` 备份）+ 跑 MCP 握手与 `doctor` 自检 |
 | `easy-websearch setup` | 仅部署 Skill（兼容原行为） |
 | `easy-websearch setup --mcp` | 仅注册 MCP 到本机已安装的客户端 |
-| `easy-websearch setup --mcp --client claude-code,codex,cursor` | 仅针对指定客户端注册 MCP（可选：`claude-code`、`claude-desktop`、`cursor`、`codex`、`opencode`、`gemini`） |
+| `easy-websearch setup --mcp --client claude-code,codex,cursor` | 仅针对指定客户端注册 MCP（可选：`claude-code`、`claude-desktop`、`cursor`、`codex`、`opencode`、`gemini`、`dsh`） |
 | `easy-websearch setup --all --no-doctor` | 离线/受限网络部署（跳过联网 `doctor`，仍会做本地 MCP 4 工具握手校验） |
 | `easy-websearch setup --all --uninstall` | 一键卸载：移除 `easy-websearch` 技能目录并删除各配置里的 `easy-websearch` 节点，不动其他配置 |
 
@@ -46,7 +46,7 @@ node scripts/setup.mjs --all        # 或 python scripts/setup.py --all
 
 ## 2. 作为 Agent Skill 使用
 
-运行 `easy-websearch setup` 或 `npx skills add xinghe-labs/easy-websearch` 后，支持 Agent Skills 的客户端会自动识别本技能（覆盖 Claude Code、Codex CLI、Pi、OpenCode、Cursor、Gemini CLI 及 `~/.agents/skills` 标准目录）。
+运行 `easy-websearch setup` 或 `npx skills add xinghe-labs/easy-websearch` 后，支持 Agent Skills 的客户端会自动识别本技能（覆盖 Claude Code、Codex CLI、Pi、OpenCode、Cursor、Gemini CLI、DeepSeek Harness `~/.dsh/skills` 及 `~/.agents/skills` 标准目录）。
 
 你不需要记任何命令，直接用自然语言提问即可：
 
@@ -97,6 +97,25 @@ args = ["mcp-serve"]
   }
 }
 ```
+
+### 方式 D：DeepSeek Harness / DSH（`~/.dsh/cordis.patch.yml` 或 `$DSH_HOME/cordis.patch.yml`）
+
+运行 `easy-websearch setup --all`（或 `easy-websearch setup --mcp --client dsh`）会自动把下面的全局补丁写入 `$DSH_HOME/cordis.patch.yml`（同时对 `web` / `desktop` / `headless` / `acp` / `sdk` 等全部 profile 生效，写前自动 `.bak` 备份）。手动配置示例：
+
+```yaml
+- insert:
+    - id: mcp-easy-websearch
+      name: "@deepseek-ai/dsh-mcp-client"
+      config:
+        serverName: easy-websearch
+        transport: stdio
+        command: npx
+        args:
+          - "-y"
+          - "easy-websearch-mcp"
+```
+
+> 重启 DSH 后，模型即可直接调用 `mcp__easy-websearch__web_search`、`mcp__easy-websearch__read_page`、`mcp__easy-websearch__deep_research` 和 `mcp__easy-websearch__engine_status`。如果已全局安装 `easy-websearch`，把 `command` 改成 `easy-websearch`、`args` 改成 `["mcp-serve"]` 冷启动更快。
 
 ### MCP 提供的 4 个工具与常用参数
 

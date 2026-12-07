@@ -15,7 +15,7 @@
 **Zero-dependency multi-engine web search, Markdown page reader, and deep-research evidence collector for AI coding agents — shipped as an Agent Skill, stdio MCP server, and CLI in one package.**
 
 - **Works with zero API keys**: **74 engines** catalogued, with **9 keyless search engines** on by default (`ddg`, `bing`, `baidu`, `sogouweb`, `so360`, `mwmbl`, `degoog`, `examcp`, `parallelmcp`) plus **15 keyless vertical engines** activated automatically on matching intent (GitHub, DeepWiki, Context7, arXiv, Crossref/DOI, OpenAlex, PubMed, Semantic Scholar, Wikipedia, Stack Exchange, HN, HuggingFace, Juejin, CSDN, Bing News).
-- **One-command deploy**: auto-detects and wires **Claude Code, Claude Desktop, Cursor, Codex CLI, OpenCode, and Gemini CLI** (with `.bak` backups and `--uninstall` rollback).
+- **One-command deploy**: auto-detects and wires **Claude Code, Claude Desktop, Cursor, Codex CLI, OpenCode, Gemini CLI, and DeepSeek Harness (DSH)** (with `.bak` backups and `--uninstall` rollback).
 - **Zero npm/pip dependencies**: dual stdlib implementations in **Node ≥18** and **Python ≥3.9**, CI-tested on **Linux, macOS, and Windows**.
 
 ```text
@@ -90,12 +90,12 @@ All three shapes share the exact same 74-engine pool, filters, page cache, and c
 | Shape | Entry point | Best for |
 | --- | --- | --- |
 | **Agent Skill** | `SKILL.md` + `scripts/` | Agents invoking search/fetch/research automatically mid-conversation |
-| **MCP Server** | `server.mjs` / `easy-websearch-mcp` | Claude Desktop, Claude Code, Cursor, Codex CLI, OpenCode, Gemini CLI |
+| **MCP Server** | `server.mjs` / `easy-websearch-mcp` | Claude Desktop, Claude Code, Cursor, Codex CLI, OpenCode, Gemini CLI, DeepSeek Harness (DSH) |
 | **CLI** | `easy-websearch` / `scripts/*.mjs` / `scripts/*.py` | Terminal workflows, shell pipelines, and scripts |
 
 ### 1. One-command deploy & Agent Skill
 
-`easy-websearch setup` (also runnable as `node scripts/setup.mjs` or `python3 scripts/setup.py`) detects only what is actually installed on your machine — it never creates empty folders for uninstalled apps, creates `.bak` backups before editing existing configs, refuses to overwrite malformed JSON/TOML, and verifies the installation with a local 4-tool MCP handshake and `doctor`.
+`easy-websearch setup` (also runnable as `node scripts/setup.mjs` or `python3 scripts/setup.py`) detects only what is actually installed on your machine — it never creates empty folders for uninstalled apps, creates `.bak` backups before editing existing configs, refuses to overwrite malformed JSON/TOML/YAML, and verifies the installation with a local 4-tool MCP handshake and `doctor`.
 
 | Flag | Behavior |
 | --- | --- |
@@ -103,19 +103,20 @@ All three shapes share the exact same 74-engine pool, filters, page cache, and c
 | `setup --all` | Installs Skill into detected dirs **and** registers MCP in detected clients |
 | `setup` | Installs Skill only (default, backward-compatible) |
 | `setup --mcp` | Registers MCP only |
-| `setup --mcp --client claude-code,codex,cursor` | Targets specific clients (`claude-code`, `claude-desktop`, `cursor`, `codex`, `opencode`, `gemini`) |
+| `setup --mcp --client claude-code,codex,cursor` | Targets specific clients (`claude-code`, `claude-desktop`, `cursor`, `codex`, `opencode`, `gemini`, `dsh`) |
 | `setup --all --no-doctor` | Offline deploy (skips network doctor; still checks local MCP handshake) |
 | `setup --all --uninstall` | Removes `easy-websearch` Skill folders and MCP config entries cleanly |
 
 **Auto-detected targets:**
-- **Skill directories (9)**: `~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, `~/.pi/agent/skills`, `$XDG_CONFIG_HOME/opencode/skills`, `~/.cursor/skills`, `~/.gemini/skills`, plus project `./.claude/skills` and `./.agents/skills`.
-- **MCP clients (6)**:
+- **Skill directories (11)**: `~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, `~/.pi/agent/skills`, `$XDG_CONFIG_HOME/opencode/skills`, `~/.cursor/skills`, `~/.gemini/skills`, `$DSH_HOME/skills` (`~/.dsh/skills`), plus project `./.claude/skills`, `./.agents/skills`, and `./.dsh/skills`.
+- **MCP clients (7)**:
   - **Claude Code** (`~/.claude.json` → `mcpServers`)
   - **Claude Desktop** (OS standard `claude_desktop_config.json` → `mcpServers`)
   - **Cursor** (`~/.cursor/mcp.json` → `mcpServers`)
   - **Codex CLI** (`~/.codex/config.toml` → `[mcp_servers.easy-websearch]`)
   - **OpenCode** (`$XDG_CONFIG_HOME/opencode/opencode.json` → `mcp` with `type: "local"`)
   - **Gemini CLI** (`~/.gemini/settings.json` → `mcpServers`)
+  - **DeepSeek Harness (DSH)** (`~/.dsh/cordis.patch.yml` or `$DSH_HOME/cordis.patch.yml` → `@deepseek-ai/dsh-mcp-client`)
 
 ### 2. MCP server (`server.mjs` / `easy-websearch-mcp`)
 
@@ -163,6 +164,21 @@ args = ["mcp-serve"]
     }
   }
 }
+```
+
+**DeepSeek Harness / DSH (`~/.dsh/cordis.patch.yml`):**
+
+```yaml
+- insert:
+    - id: mcp-easy-websearch
+      name: "@deepseek-ai/dsh-mcp-client"
+      config:
+        serverName: easy-websearch
+        transport: stdio
+        command: npx
+        args:
+          - "-y"
+          - "easy-websearch-mcp"
 ```
 
 Quick stdio smoke test:
@@ -268,7 +284,7 @@ tests/                         offline parity suite (10 suites) + live e2e matri
 Run the full offline parity suite locally (no network required; runs in CI on Ubuntu 22.04 Python 3.9, Ubuntu latest, macOS, and Windows):
 
 ```bash
-bash tests/parity.sh           # 10 suites: 398 Node + 397 Python unit tests, 37/37 corpus (100% recall/precision), 22 real engine snapshots, catalog checks
+bash tests/parity.sh           # 10 suites: 413 Node + 412 Python unit tests, 37/37 corpus (100% recall/precision), 22 real engine snapshots, catalog checks
 bash tests/e2e.sh              # 64 live end-to-end checks
 ```
 

@@ -38,7 +38,7 @@ node scripts/setup.mjs --all        # or python3 scripts/setup.py --all
 | `easy-websearch setup --all` | **Full deploy**: installs Skill + registers MCP (auto-creates `.bak` backups) + runs MCP handshake & `doctor` |
 | `easy-websearch setup` | Installs Skill only (backward-compatible default) |
 | `easy-websearch setup --mcp` | Registers MCP in detected clients only |
-| `easy-websearch setup --mcp --client claude-code,codex,cursor` | Targets specific MCP clients (`claude-code`, `claude-desktop`, `cursor`, `codex`, `opencode`, `gemini`) |
+| `easy-websearch setup --mcp --client claude-code,codex,cursor` | Targets specific MCP clients (`claude-code`, `claude-desktop`, `cursor`, `codex`, `opencode`, `gemini`, `dsh`) |
 | `easy-websearch setup --all --no-doctor` | Offline deploy (skips network doctor probe; still verifies local 4-tool MCP handshake) |
 | `easy-websearch setup --all --uninstall` | Cleanly removes `easy-websearch` Skill folders and MCP config entries without touching sibling entries |
 
@@ -46,7 +46,7 @@ node scripts/setup.mjs --all        # or python3 scripts/setup.py --all
 
 ## 2. Using as an Agent Skill
 
-After `easy-websearch setup` or `npx skills add xinghe-labs/easy-websearch`, Agent-Skills-compatible agents automatically activate `SKILL.md` (Claude Code, Codex CLI, Pi, OpenCode, Cursor, Gemini CLI, and `~/.agents/skills`).
+After `easy-websearch setup` or `npx skills add xinghe-labs/easy-websearch`, Agent-Skills-compatible agents automatically activate `SKILL.md` (Claude Code, Codex CLI, Pi, OpenCode, Cursor, Gemini CLI, DeepSeek Harness `~/.dsh/skills`, and `~/.agents/skills`).
 
 Just talk to your agent naturally:
 
@@ -96,6 +96,25 @@ args = ["mcp-serve"]
   }
 }
 ```
+
+### DeepSeek Harness / DSH (`~/.dsh/cordis.patch.yml` or `$DSH_HOME/cordis.patch.yml`)
+
+`easy-websearch setup --all` (or `easy-websearch setup --mcp --client dsh`) inserts this home-level Cordis patch automatically (applied across all DSH profiles: `web`, `desktop`, `headless`, `acp`, `sdk`). Manual snippet:
+
+```yaml
+- insert:
+    - id: mcp-easy-websearch
+      name: "@deepseek-ai/dsh-mcp-client"
+      config:
+        serverName: easy-websearch
+        transport: stdio
+        command: npx
+        args:
+          - "-y"
+          - "easy-websearch-mcp"
+```
+
+> After restarting DSH, all 4 tools are exposed as `mcp__easy-websearch__web_search`, `mcp__easy-websearch__read_page`, `mcp__easy-websearch__deep_research`, and `mcp__easy-websearch__engine_status`. If installed globally (`npm install -g easy-websearch`), you can set `command: easy-websearch` with `args: ["mcp-serve"]` for faster startup.
 
 ### MCP Tools & Parameters
 
