@@ -21,7 +21,33 @@ in history. npm keeps the versions it was published under
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-07
+
 ### Added
+
+- **One-command Skill + MCP deployment (`setup --all` / `--mcp` / `--client` / `--uninstall`) and `easy-websearch-mcp` bin.**
+  `package.json` now exports `"easy-websearch-mcp": "server.mjs"` alongside
+  `easy-websearch`. `setup.mjs` and `setup.py` add `~/.cursor/skills` and
+  `~/.gemini/skills` detection plus automatic MCP registration for the top 6
+  clients (`claude-code`, `claude-desktop`, `cursor`, `codex`, `opencode`,
+  `gemini`) with `.bak` backups, corrupt-JSON protection, offline 4-tool MCP
+  handshake verification, and `--list` runtime/environment preview.
+- **Full bilingual usage tutorials.** Added `docs/USAGE.md` and
+  `docs/USAGE.zh-CN.md` covering one-command deploy, Agent Skill, MCP server
+  configurations, CLI recipes, `config.json`, optional keys, and cross-OS
+  troubleshooting.
+- **CLI & MCP feature parity.** `fetch.mjs` / `fetch.py` add `--allow-private`,
+  proper flag-before-URL parsing, `--help` (exit 0) and unknown-flag errors
+  (exit 2); `research.mjs` validates unknown flags and missing values;
+  `server.mjs` adds `no_cooldown`, `no_dedupe`, `max_per_domain`, `timeout` to
+  `web_search`, `timeout` + a trusted `[via · chars · date]` metadata header
+  outside the fence on `read_page`, `no_cache`/`excerpt_chars`/`timeout` to
+  `deep_research`, and `clear_cooldown` + `required: []` to `engine_status`.
+- **Markdown code blocks & extended date extraction.** `page.mjs` / `page.py`
+  preserve `<pre><code>` indentation, blank lines and language-tagged fenced
+  code blocks plus inline `` `code` `` with byte-for-byte Node/Python parity;
+  `extractPageDate` adds academic `citation_date` / `YYYY/MM/DD` slash dates
+  and guarded visible Chinese/English publish-date fallbacks.
 
 - **Four engines that close coverage gaps rather than add another SERP
   reseller.** `zhihu` and `zhihusite` (ZHIHU_API_KEY) reach 知乎's own index —
@@ -152,10 +178,23 @@ in history. npm keeps the versions it was published under
   Wikipedia homonyms on English queries; `query` drops excluded single-domain
   verticals; `parallelmcp` treats empty `results: []` as 0 hits instead of an
   engine failure; `fuse` deduplicates `fetched`/`dated` by normalized URL;
-  `page` rejects Exa/Parallel error bodies, preserves multiline HTML tables,
-  strips Wikipedia jump/language chrome and ARIA navigation roles, and extracts
-  reader-supplied dates; `doctor` demotes unenabled `opt-in` backup failures to
-  `WARN [backup]` in non-strict mode and detects all 60+ keyed engines in Python.
+  `page` rejects Exa/Parallel error bodies and `r.jina.ai` 404/410/5xx masks,
+  preserves multiline HTML tables, strips Wikipedia jump/language chrome and
+  ARIA navigation roles, decodes common named HTML entities (`&para;`, `&times;`,
+  `&ndash;`, `&middot;`, etc.), and extracts reader-supplied dates; `http`
+  strips raw and entity-encoded `<!-- ... -->` comments and extracts JSON
+  `error.detail` so Brave HTTP 422 invalid-key errors classify as `auth`;
+  `query` groups multiple `--site` domains with `OR`, routes bare `owner/repo`
+  slugs to `github`+`deepwiki`, and keeps full DOI `intlQuery` for direct
+  Crossref `/works/<doi>` lookup; `page.py` skips local DNS SSRF lookup when
+  tunnelling through `HTTP(S)_PROXY` (matching `page.mjs` behind Fake-IP/GFW
+  proxies); `cli.py` honors explicit `-n 10` over `config.json` and both
+  runtimes tolerate UTF-8 BOM in `config.json`/`cooldowns.json`; `search`
+  exposes `engines_skipped` and aligns `confidence` over attempted engines;
+  `research` aggregates per-engine statuses for `confidence`; `so360` filters
+  internal `ai.so.com/search` URLs; `doctor` demotes unenabled `opt-in` backup
+  failures to `WARN [backup]` in non-strict mode and detects all 60+ keyed
+  engines in Python.
 
 ### Testing
 

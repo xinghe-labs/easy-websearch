@@ -8,7 +8,7 @@
 ![Node](https://img.shields.io/badge/Node-%E2%89%A518-3C873A)
 ![Python](https://img.shields.io/badge/Python-%E2%89%A53.9-3776AB)
 
-[English](README.md) | 简体中文
+[English](README.md) | 简体中文 | [使用教程](docs/USAGE.zh-CN.md) | [Usage Guide](docs/USAGE.md)
 
 > 面向 AI 编程 agent 的多引擎网页搜索 + 网页正文读取，单文件夹即是一个
 > [Agent Skills](https://agentskills.io) 标准技能。
@@ -35,12 +35,14 @@
 
 ## 快速上手
 
-**1. 安装** —— 二选一（也可共存）：
+**1. 一键部署**（CLI + Skill + 6 大主流客户端 MCP 一次配齐）：
 
 ```bash
-npx skills add xinghe-labs/easy-websearch      # 装为 agent 技能
-npm install -g easy-websearch                  # 或装为全局命令行
+npm install -g easy-websearch && easy-websearch setup --all
 ```
+
+仅装 Agent 技能：`npx skills add xinghe-labs/easy-websearch`
+（Windows PowerShell 5.1、零写入 `--list` 预览、各客户端 MCP 配置与全场景实战示例 → 见 **[使用教程 docs/USAGE.zh-CN.md](docs/USAGE.zh-CN.md)**）。
 
 **2. 验证**（可选但推荐 —— 这一步不需要任何 API key）：
 

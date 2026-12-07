@@ -1,6 +1,6 @@
 # easy-websearch
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Usage Guide](docs/USAGE.md) | [使用教程](docs/USAGE.zh-CN.md)
 
 [![engine-probe](https://github.com/xinghe-labs/easy-websearch/actions/workflows/engine-probe.yml/badge.svg)](https://github.com/xinghe-labs/easy-websearch/actions/workflows/engine-probe.yml)
 [![Release](https://img.shields.io/github/v/release/xinghe-labs/easy-websearch)](https://github.com/xinghe-labs/easy-websearch/releases)
@@ -39,18 +39,14 @@ baselines degrade, a `doctor` self-check command, and a failure cooldown.
 
 ## Quick start
 
-**1. Install** — either as an agent skill (into Claude Code and any
-Agent-Skills agent):
+**1. One-command deploy** (CLI + Skill + MCP for Claude Code / Claude Desktop / Cursor / Codex / OpenCode / Gemini CLI):
 
 ```bash
-npx skills add xinghe-labs/easy-websearch
+npm install -g easy-websearch && easy-websearch setup --all
 ```
 
-…or as a standalone global CLI:
-
-```bash
-npm install -g easy-websearch
-```
+Or install only the Agent Skill: `npx skills add xinghe-labs/easy-websearch`
+(Windows PowerShell 5.1, offline installs, `--list` preview, and full recipes → see **[docs/USAGE.md](docs/USAGE.md)**).
 
 **2. Verify** (optional but recommended — no API key needed for this):
 

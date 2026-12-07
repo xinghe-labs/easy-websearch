@@ -14,7 +14,7 @@ the GitHub username.
 | Channel | How | Priority |
 |---|---|---|
 | [skills.sh](https://skills.sh) | Auto-lists repos installable via `npx skills add <you>/easy-websearch` — verify after push | ⭐ highest traffic |
-| [npm](https://www.npmjs.com/package/easy-websearch) | ✅ LIVE — `easy-websearch@0.2.3`, `latest` dist-tag points at it. 发版自动发布：`publish-npm` workflow 在 release published 时触发，repo secret `NPM_TOKEN` 已配置。跳过而不是报错的三种情况：tag ≠ `package.json` 版本、版本已在 npm 上、token 缺失。手动发布：`npm publish --access public --tag latest`（低于当前 latest 的新版本必须显式给 `--tag`，否则 npm 拒绝）。注意 `1.9.0` 等旧编号版本仍留在 npm 历史里，可以 `npm dist-tag add easy-websearch@<v> latest` 随时切换 | ⭐ highest traffic |
+| [npm](https://www.npmjs.com/package/easy-websearch) | ✅ LIVE — `easy-websearch@0.2.5`, `latest` dist-tag points at it. 发版自动发布：`publish-npm` workflow 在 release published 时触发，repo secret `NPM_TOKEN` 已配置。跳过而不是报错的三种情况：tag ≠ `package.json` 版本、版本已在 npm 上、token 缺失。手动发布：`npm publish --access public --tag latest`（低于当前 latest 的新版本必须显式给 `--tag`，否则 npm 拒绝）。注意 `1.9.0` 等旧编号版本仍留在 npm 历史里，可以 `npm dist-tag add easy-websearch@<v> latest` 随时切换 | ⭐ highest traffic |
 | [awesomeskill.ai](https://awesomeskill.ai) | Submit URL via site form (`/submit`) | high |
 | [ComposioHQ/awesome-claude-skills](https://github.com/ComposioHQ/awesome-claude-skills) | PR adding entry to the curated list | high |
 | [agentscli marketplace](https://marketplace.agentscli.com/submit) | Submit via form (需登录) | medium |
@@ -90,4 +90,4 @@ Suggested PR title: `Add easy-websearch (multi-engine web search skill + MCP ser
 ## 4. Post-release
 
 - [ ] Watch the first issues; engine parser breakage is the most likely kind — `references/engine-notes.md` documents each parser's assumptions
-- [ ] Verify `npx skills add xinghe-labs/easy-websearch` and `npx easy-websearch --version` after publishing the next release tag (`v0.3.0`)
+- [ ] Verify `npx skills add xinghe-labs/easy-websearch` and `npx easy-websearch --version` after publishing `v0.2.5`
