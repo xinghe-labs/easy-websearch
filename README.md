@@ -108,21 +108,37 @@ npx skills add xinghe-labs/easy-websearch
 git clone https://github.com/xinghe-labs/easy-websearch ~/.claude/skills/easy-websearch
 
 # or let the skill install itself and verify the engines
-node scripts/setup.mjs            # detects ~/.claude/skills, ~/.agents/skills, ~/.codex/skills, ~/.pi/agent/skills, ~/.config/opencode/skills, project dirs
-node scripts/setup.mjs --list     # dry run: only show what it found
+node scripts/setup.mjs            # detects ~/.claude/skills, ~/.agents/skills, ~/.codex/skills, ~/.pi/agent/skills, ~/.config/opencode/skills, ~/.cursor/skills, ~/.gemini/skills, project dirs
+node scripts/setup.mjs --list     # zero-write preview: dirs, MCP clients, runtime/env
 node scripts/setup.mjs --dir ~/.agents/skills   # explicit target (repeatable)
 node scripts/setup.mjs --no-doctor              # install without the network probe
+
+# one command: Skill + MCP for every detected client
+npx -y easy-websearch setup --all
+node scripts/setup.mjs --mcp                    # MCP only
+node scripts/setup.mjs --all --client cursor,codex   # explicit clients
+node scripts/setup.mjs --all --uninstall        # remove Skill + MCP entry
 ```
 
 `setup.mjs` installs only the publishable files (the same allow-list as
 `package.json` `files`), then runs `doctor` from the installed copy, so a broken
-install fails loudly instead of silently.
+install fails loudly instead of silently. `--all` also configures Claude Code,
+Claude Desktop, Cursor, Codex CLI, OpenCode and Gemini CLI when detected;
+existing configs get a `.bak` backup, and corrupt JSON/TOML is never
+overwritten. Valid `--client` ids: `claude-code`, `claude-desktop`, `cursor`,
+`codex`, `opencode`, `gemini` (comma-separated or repeated).
 
 ### 2. As an MCP server
 
-No install needed — point your client at `server.mjs`. It speaks JSON-RPC 2.0
-over stdio and exposes four tools: `web_search`, `read_page`, `deep_research`,
-`engine_status`.
+No install needed — point your client at `server.mjs`, or run the npm bin
+without installing:
+
+```bash
+npx -y easy-websearch-mcp
+```
+
+It speaks JSON-RPC 2.0 over stdio and exposes four tools: `web_search`,
+`read_page`, `deep_research`, `engine_status`.
 
 ```json
 {
@@ -133,6 +149,12 @@ over stdio and exposes four tools: `web_search`, `read_page`, `deep_research`,
     }
   }
 }
+```
+
+Or let the client launch the published package:
+
+```json
+{"mcpServers":{"easy-websearch":{"command":"npx","args":["-y","easy-websearch-mcp"]}}}
 ```
 
 Same tools from a terminal, for debugging:
@@ -170,6 +192,7 @@ easy-websearch fetch "https://example.com/article"
 easy-websearch research "compare local LLM deployment options" --json
 easy-websearch doctor
 easy-websearch setup --list
+easy-websearch setup --all
 easy-websearch mcp-serve
 ```
 

@@ -95,19 +95,35 @@ npx skills add xinghe-labs/easy-websearch
 git clone https://github.com/xinghe-labs/easy-websearch ~/.claude/skills/easy-websearch
 
 # 或者让技能自己安装并自检
-node scripts/setup.mjs            # 自动探测 ~/.claude/skills、~/.agents/skills、~/.codex/skills、~/.pi/agent/skills、~/.config/opencode/skills 及项目目录
-node scripts/setup.mjs --list     # 只看探测结果，不写入
+node scripts/setup.mjs            # 自动探测 ~/.claude/skills、~/.agents/skills、~/.codex/skills、~/.pi/agent/skills、~/.config/opencode/skills、~/.cursor/skills、~/.gemini/skills 及项目目录
+node scripts/setup.mjs --list     # 零写入预览：目录、MCP 客户端、运行时/环境
 node scripts/setup.mjs --dir ~/.agents/skills   # 指定目标（可重复）
 node scripts/setup.mjs --no-doctor              # 安装但不联网跑 doctor
+
+# 一条命令：技能 + 自动探测到的所有 MCP 客户端
+npx -y easy-websearch setup --all
+node scripts/setup.mjs --mcp                    # 只配 MCP
+node scripts/setup.mjs --all --client cursor,codex   # 指定客户端
+node scripts/setup.mjs --all --uninstall        # 卸载技能 + MCP 条目
 ```
 
 `setup.mjs` 只复制可发布文件（与 `package.json` 的 `files` 白名单一致），装完后
-会**从安装副本里跑一次 doctor**，装坏了会当场报错，而不是静默失效。
+会**从安装副本里跑一次 doctor**，装坏了会当场报错，而不是静默失效。`--all` 还会
+配置探测到的 Claude Code、Claude Desktop、Cursor、Codex CLI、OpenCode 和
+Gemini CLI；改动前会写 `<配置>.bak` 备份，损坏的 JSON/TOML 不会被覆盖。
+`--client` 合法值：`claude-code`、`claude-desktop`、`cursor`、`codex`、
+`opencode`、`gemini`（逗号分隔或重复传入）。
 
 ### 2. 作为 MCP 服务
 
-不用安装，让客户端指向 `server.mjs` 即可。它说 JSON-RPC 2.0（stdio），暴露四个工具：
-`web_search`、`read_page`、`deep_research`、`engine_status`。
+不用安装，让客户端指向 `server.mjs` 即可；也可以直接跑 npm bin：
+
+```bash
+npx -y easy-websearch-mcp
+```
+
+它说 JSON-RPC 2.0（stdio），暴露四个工具：`web_search`、`read_page`、
+`deep_research`、`engine_status`。
 
 ```json
 {
@@ -118,6 +134,12 @@ node scripts/setup.mjs --no-doctor              # 安装但不联网跑 doctor
     }
   }
 }
+```
+
+或让客户端直接拉起已发布包：
+
+```json
+{"mcpServers":{"easy-websearch":{"command":"npx","args":["-y","easy-websearch-mcp"]}}}
 ```
 
 终端里调试同一个服务：
@@ -153,6 +175,7 @@ easy-websearch fetch "https://example.com/article"
 easy-websearch research "compare local LLM deployment options" --json
 easy-websearch doctor
 easy-websearch setup --list
+easy-websearch setup --all
 easy-websearch mcp-serve
 ```
 

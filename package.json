@@ -17,7 +17,8 @@
     "node": ">=18"
   },
   "bin": {
-    "easy-websearch": "bin/cli.mjs"
+    "easy-websearch": "bin/cli.mjs",
+    "easy-websearch-mcp": "server.mjs"
   },
   "files": [
     "bin/",

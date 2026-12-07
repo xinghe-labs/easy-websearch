@@ -2,11 +2,39 @@
 
 One folder, three shapes. Name these accurately — do not invent commands.
 
+## 0) One command: skill + MCP
+
+```bash
+npx -y easy-websearch setup --all        # Skill + MCP for every detected client
+node scripts/setup.mjs --all             # same, from a clone
+```
+
+Detected clients are configured automatically: Claude Code (`~/.claude.json`),
+Claude Desktop, Cursor (`~/.cursor/mcp.json`), Codex CLI
+(`~/.codex/config.toml`), OpenCode (`<xdg>/opencode/opencode.json`) and
+Gemini CLI (`~/.gemini/settings.json`). An existing config is copied to
+`<config>.bak` before it is edited; invalid JSON/TOML is reported and never
+overwritten.
+
+```bash
+node scripts/setup.mjs --mcp                          # MCP only
+node scripts/setup.mjs --all --client cursor,codex    # explicit clients
+node scripts/setup.mjs --list                         # zero-write preview + env
+node scripts/setup.mjs --all --uninstall              # remove skill + MCP entry
+node scripts/setup.mjs --mcp --uninstall              # remove MCP entry only
+```
+
+`--client` accepts a comma-separated list or repeats. Valid ids:
+`claude-code`, `claude-desktop`, `cursor`, `codex`, `opencode`, `gemini`.
+An unknown id exits 2 and prints the valid list. `--no-doctor` skips the
+network doctor probe; MCP setups still run a fast offline stdio `tools/list`
+handshake against `server.mjs`.
+
 ## 1) Agent skill (SKILL.md)
 
 ```bash
 npx skills add xinghe-labs/easy-websearch          # or update in place
-node scripts/setup.mjs            # detect ~/.claude/skills, ~/.agents/skills, project dirs → install → doctor
+node scripts/setup.mjs            # detect ~/.claude/skills, ~/.agents/skills, ~/.codex/skills, ~/.pi/agent/skills, <xdg>/opencode/skills, ~/.cursor/skills, ~/.gemini/skills, project dirs → install → doctor
 node scripts/setup.mjs --list     # dry run
 node scripts/setup.mjs --dir <p>  # explicit target (repeatable)
 ```
@@ -18,6 +46,18 @@ loudly instead of silently.
 
 `server.mjs`, JSON-RPC 2.0 over stdio, four tools: `web_search`, `read_page`,
 `deep_research`, `engine_status`.
+
+Run it without installing (the `easy-websearch-mcp` npm bin):
+
+```bash
+npx -y easy-websearch-mcp
+```
+
+or let a client launch it directly:
+
+```json
+{"mcpServers":{"easy-websearch":{"command":"npx","args":["-y","easy-websearch-mcp"]}}}
+```
 
 `web_search` accepts `query`, `lang`, `n`, `engines`, `site`, `exclude_site`
 (comma-separated or repeated), `since` (same windows as the CLI), `days`,
@@ -58,6 +98,7 @@ easy-websearch fetch "https://example.com/article"
 easy-websearch research "question" --json
 easy-websearch doctor
 easy-websearch setup --list
+easy-websearch setup --all
 easy-websearch mcp-serve
 ```
 

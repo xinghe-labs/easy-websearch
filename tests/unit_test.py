@@ -78,6 +78,13 @@ from search import (  # noqa: E402
     route_auto,
 )
 from serp_fallback import generic_serp_hits  # noqa: E402
+from setup import (  # noqa: E402
+    detect_mcp_clients,
+    remove_json_mcp,
+    remove_toml_mcp,
+    upsert_json_mcp,
+    upsert_toml_mcp,
+)
 from time_range import (  # noqa: E402
     TIME_AWARE_ENGINES,
     approximate_time_range,
@@ -1025,6 +1032,308 @@ _brave422 = _http_body_error(422, json.dumps({
     "error": {"code": "SUBSCRIPTION_TOKEN_INVALID", "detail": "The provided API key is invalid", "meta": {"component": "authentication"}},
 }))
 eq("cooldown: Brave 422 invalid API key 归类为 auth", classify_failure(_brave422, 422), "auth")
+
+# ── setup: MCP config helpers (node twin above) ──
+_json_base = json.dumps({
+    "mcpServers": {"other": {"command": "other-server"}},
+    "theme": "dark",
+}, indent=2) + "\n"
+_json_added = upsert_json_mcp(
+    _json_base, "mcpServers", "easy-websearch",
+    {"command": "node", "args": ["/opt/ews/server.mjs"]})
+_json_obj = json.loads(_json_added)
+eq("setup: json upsert adds the entry", _json_obj["mcpServers"]["easy-websearch"],
+   {"command": "node", "args": ["/opt/ews/server.mjs"]})
+eq("setup: json upsert keeps sibling server", _json_obj["mcpServers"]["other"],
+   {"command": "other-server"})
+eq("setup: json upsert keeps top-level keys", _json_obj["theme"], "dark")
+
+_json_bom = upsert_json_mcp(
+    "\ufeff" + json.dumps({"mcpServers": {}}),
+    "mcpServers", "easy-websearch", {"command": "node", "args": ["/x"]})
+ok("setup: json upsert strips BOM",
+   not _json_bom.startswith("\ufeff")
+   and json.loads(_json_bom)["mcpServers"]["easy-websearch"]["args"][0] == "/x")
+
+_json_empty = upsert_json_mcp(
+    " \n\t", "mcpServers", "easy-websearch", {"command": "node", "args": []})
+eq("setup: json upsert treats blank as empty object",
+   list(json.loads(_json_empty).keys()), ["mcpServers"])
+
+_opencode_base = json.dumps(
+    {"mcp": {"other": {"type": "local"}}, "$schema": "x"}, indent=2) + "\n"
+_opencode_added = upsert_json_mcp(
+    _opencode_base, "mcp", "easy-websearch",
+    {"type": "local", "command": ["node", "/opt/ews/server.mjs"], "enabled": True})
+_opencode_obj = json.loads(_opencode_added)
+eq("setup: json upsert uses OpenCode mcp schema",
+   _opencode_obj["mcp"]["easy-websearch"],
+   {"type": "local", "command": ["node", "/opt/ews/server.mjs"], "enabled": True})
+eq("setup: json upsert keeps OpenCode sibling", _opencode_obj["mcp"]["other"],
+   {"type": "local"})
+eq("setup: json upsert keeps $schema", _opencode_obj["$schema"], "x")
+
+throws("setup: json upsert rejects corrupt JSON",
+       lambda: upsert_json_mcp(
+           "{not json", "mcpServers", "easy-websearch", {}))
+
+_json_removed = remove_json_mcp(_opencode_added, "mcp", "easy-websearch")
+eq("setup: json remove reports change", _json_removed["changed"], True)
+ok("setup: json remove drops only the target",
+   "easy-websearch" not in json.loads(_json_removed["text"])["mcp"])
+eq("setup: json remove keeps sibling", json.loads(_json_removed["text"])["mcp"]["other"],
+   {"type": "local"})
+_json_removed_again = remove_json_mcp(_json_removed["text"], "mcp", "easy-websearch")
+eq("setup: json remove is idempotent",
+   [_json_removed_again["changed"], _json_removed_again["text"]],
+   [False, _json_removed["text"]])
+
+# ── setup: TOML block replacement/removal (node twin above) ──
+_toml_base = ('# top comment\n[mcp_servers.other]\ncommand = "other-server"\n\n'
+              '# easy-websearch (mine)\n[mcp_servers.easy-websearch]\n'
+              'command = "old-node"\nargs = ["/old/server.mjs"]\n\n'
+              '[sibling]\nkey = "value"\n')
+_toml_updated = upsert_toml_mcp(
+    _toml_base, "easy-websearch", "node", ["/opt/ews/server.mjs"])
+ok("setup: toml upsert keeps top comment", "# top comment" in _toml_updated)
+ok("setup: toml upsert keeps section comment", "# easy-websearch (mine)" in _toml_updated)
+_toml_inline = ('[mcp_servers.easy-websearch]\n# inner note\n'
+                'command = "old"\nargs = []\n')
+_toml_inline_updated = upsert_toml_mcp(_toml_inline, "easy-websearch", "node", ["/x"])
+ok("setup: toml upsert keeps inner comments", "# inner note" in _toml_inline_updated)
+ok("setup: toml upsert keeps sibling section",
+   '[sibling]\nkey = "value"' in _toml_updated)
+ok("setup: toml upsert keeps sibling server",
+   '[mcp_servers.other]\ncommand = "other-server"' in _toml_updated)
+ok("setup: toml upsert replaces old args", "/old/server.mjs" not in _toml_updated)
+eq("setup: toml upsert emits one header",
+   len(re.findall(r"\[mcp_servers\.easy-websearch\]", _toml_updated)), 1)
+ok("setup: toml upsert writes command and args",
+   'command = "node"' in _toml_updated
+   and 'args = ["/opt/ews/server.mjs"]' in _toml_updated)
+eq("setup: toml upsert is idempotent",
+   upsert_toml_mcp(_toml_updated, "easy-websearch", "node", ["/opt/ews/server.mjs"]),
+   _toml_updated)
+
+_toml_quoted = '[mcp_servers."easy-websearch"]\ncommand = "old"\nargs = []\n'
+_toml_quoted_updated = upsert_toml_mcp(
+    _toml_quoted, "easy-websearch", "node", ["/x"])
+eq("setup: toml upsert replaces quoted header",
+   len(re.findall(r'mcp_servers\."?easy-websearch"?', _toml_quoted_updated)), 1)
+
+_toml_appended = upsert_toml_mcp(
+    '[other]\nkey = "v"\n', "easy-websearch", "node", ["/x"])
+ok("setup: toml upsert appends cleanly",
+   _toml_appended.startswith('[other]\nkey = "v"\n\n[mcp_servers.easy-websearch]'))
+eq("setup: toml append has one header",
+   len(re.findall(r"\[mcp_servers\.easy-websearch\]", _toml_appended)), 1)
+
+_toml_escaped = upsert_toml_mcp(
+    "", "easy-websearch", 'no"de\\x', ['C:\\a"b'])
+ok("setup: toml escapes basic strings",
+   'command = "no\\"de\\\\x"' in _toml_escaped
+   and 'args = ["C:\\\\a\\"b"]' in _toml_escaped)
+
+_toml_removed = remove_toml_mcp(_toml_base, "easy-websearch")
+eq("setup: toml remove reports change", _toml_removed["changed"], True)
+ok("setup: toml remove drops the header",
+   "[mcp_servers.easy-websearch]" not in _toml_removed["text"])
+ok("setup: toml remove keeps comments and siblings",
+   "# top comment" in _toml_removed["text"]
+   and "# easy-websearch (mine)" in _toml_removed["text"]
+   and "[mcp_servers.other]" in _toml_removed["text"]
+   and "[sibling]" in _toml_removed["text"])
+_toml_removed_again = remove_toml_mcp(_toml_removed["text"], "easy-websearch")
+eq("setup: toml remove is idempotent",
+   [_toml_removed_again["changed"], _toml_removed_again["text"]],
+   [False, _toml_removed["text"]])
+
+_toml_sub = ('[mcp_servers.easy-websearch]\ncommand = "node"\n\n'
+             '[mcp_servers.easy-websearch.env]\nA = "1"\n\n[keep]\nk = "v"\n')
+_toml_sub_removed = remove_toml_mcp(_toml_sub, "easy-websearch")
+ok("setup: toml remove drops subtables too",
+   "easy-websearch" not in _toml_sub_removed["text"]
+   and "[keep]" in _toml_sub_removed["text"])
+
+# ── setup: MCP client detection (node twin above) ──
+_detect_home = tempfile.mkdtemp(prefix="ews-detect-")
+try:
+    os.makedirs(os.path.join(_detect_home, ".cursor"))
+    os.makedirs(os.path.join(_detect_home, ".codex"))
+    with open(os.path.join(_detect_home, ".codex", "config.toml"), "w",
+              encoding="utf-8", newline=""):
+        pass
+    os.makedirs(os.path.join(_detect_home, ".gemini"))
+    _detect_xdg = os.path.join(_detect_home, ".config")
+    os.makedirs(os.path.join(_detect_xdg, "opencode"))
+    _detect_app = os.path.join(_detect_home, "AppData", "Roaming")
+    os.makedirs(os.path.join(_detect_app, "Claude"))
+
+    _found = detect_mcp_clients(_detect_home, _detect_xdg, _detect_app, "win32")
+    eq("setup: detectMCP only existing clients", [c["id"] for c in _found],
+       ["claude-desktop", "cursor", "codex", "opencode", "gemini"])
+    eq("setup: detectMCP exists vs dir-ready", [c["status"] for c in _found],
+       ["dir-ready", "dir-ready", "exists", "dir-ready", "dir-ready"])
+    eq("setup: detectMCP claude-desktop path", _found[0]["path"],
+       os.path.join(_detect_app, "Claude", "claude_desktop_config.json"))
+
+    os.makedirs(os.path.join(_detect_home, ".claude"))
+    _claude_dir = detect_mcp_clients(_detect_home, _detect_xdg, _detect_app, "win32")
+    eq("setup: detectMCP claude-code dir-ready",
+       _claude_dir[0]["id"] + ":" + _claude_dir[0]["status"], "claude-code:dir-ready")
+    with open(os.path.join(_detect_home, ".claude.json"), "w",
+              encoding="utf-8", newline="") as _fh:
+        _fh.write("{}")
+    _claude_file = detect_mcp_clients(_detect_home, _detect_xdg, _detect_app, "win32")
+    eq("setup: detectMCP claude-code exists",
+       _claude_file[0]["id"] + ":" + _claude_file[0]["status"], "claude-code:exists")
+
+    _mac_home = os.path.join(_detect_home, "mac")
+    os.makedirs(os.path.join(_mac_home, "Library", "Application Support", "Claude"))
+    _mac = detect_mcp_clients(
+        _mac_home, os.path.join(_mac_home, ".config"),
+        os.path.join(_mac_home, "AppData", "Roaming"), "darwin")
+    eq("setup: detectMCP darwin Claude path", _mac[0]["path"],
+       os.path.join(_mac_home, "Library", "Application Support", "Claude",
+                    "claude_desktop_config.json"))
+finally:
+    shutil.rmtree(_detect_home, ignore_errors=True)
+
+# ── setup: isolated temp-home end-to-end (node twin above) ──
+_e2e_home = tempfile.mkdtemp(prefix="ews-e2e-home-")
+_e2e_work = tempfile.mkdtemp(prefix="ews-e2e-work-")
+_e2e_xdg = os.path.join(_e2e_home, ".config")
+_e2e_app = os.path.join(_e2e_home, "AppData", "Roaming")
+try:
+    os.makedirs(os.path.join(_e2e_home, ".claude", "skills"))
+    os.makedirs(os.path.join(_e2e_home, ".cursor"))
+    os.makedirs(os.path.join(_e2e_home, ".codex"))
+    os.makedirs(os.path.join(_e2e_xdg, "opencode"))
+    os.makedirs(os.path.join(_e2e_app, "Claude"))
+
+    _e2e_claude_config = os.path.join(_e2e_home, ".claude.json")
+    _e2e_codex_config = os.path.join(_e2e_home, ".codex", "config.toml")
+    _e2e_claude_original = json.dumps({
+        "mcpServers": {"other": {"command": "other-server"}},
+        "theme": "dark",
+    }, indent=2) + "\n"
+    _e2e_codex_original = '# keep\n[mcp_servers.other]\ncommand = "other-server"\n'
+    for _path, _text in ((_e2e_claude_config, _e2e_claude_original),
+                         (_e2e_codex_config, _e2e_codex_original)):
+        with open(_path, "w", encoding="utf-8", newline="") as _fh:
+            _fh.write(_text)
+
+    _e2e_env = os.environ.copy()
+    _e2e_env.update({
+        "HOME": _e2e_home,
+        "USERPROFILE": _e2e_home,
+        "XDG_CONFIG_HOME": _e2e_xdg,
+        "APPDATA": _e2e_app,
+    })
+    for _key in ("BRAVE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "EXA_API_KEY",
+                 "FIRECRAWL_API_KEY", "BOCHA_API_KEY", "METASO_API_KEY",
+                 "LINKUP_API_KEY", "OLLAMA_API_KEY"):
+        _e2e_env.pop(_key, None)
+
+    _setup_script = os.path.join(_repo_root, "scripts", "setup.py")
+
+    def _run_setup(extra, env=None):
+        return subprocess.run(
+            [sys.executable, _setup_script, *extra], cwd=_e2e_work,
+            env=env or _e2e_env, capture_output=True, text=True, timeout=180,
+            encoding="utf-8", errors="replace",
+        )
+
+    _all_run = _run_setup(["--all", "--no-doctor"])
+    eq("setup: --all exits 0", _all_run.returncode, 0)
+    ok("setup: --all handshake sees 4 tools",
+       "MCP handshake: 4 tools respond" in (_all_run.stdout or ""))
+
+    _skill_dest = os.path.join(_e2e_home, ".claude", "skills", "easy-websearch")
+    ok("setup: --all installs the Skill copy",
+       os.path.exists(os.path.join(_skill_dest, "SKILL.md"))
+       and os.path.exists(os.path.join(_skill_dest, "server.mjs")))
+    ok("setup: --all backs up pre-existing JSON",
+       os.path.exists(_e2e_claude_config + ".bak"))
+    with open(_e2e_claude_config + ".bak", encoding="utf-8", newline="") as _fh:
+        eq("setup: JSON backup is the original bytes", _fh.read(), _e2e_claude_original)
+    ok("setup: --all backs up pre-existing TOML",
+       os.path.exists(_e2e_codex_config + ".bak"))
+    with open(_e2e_codex_config + ".bak", encoding="utf-8", newline="") as _fh:
+        eq("setup: TOML backup is the original bytes", _fh.read(), _e2e_codex_original)
+
+    _server_path = os.path.join(_skill_dest, "server.mjs").replace("\\", "/")
+    with open(_e2e_claude_config, encoding="utf-8", newline="") as _fh:
+        _claude_cfg = json.load(_fh)
+    eq("setup: JSON entry points at the installed copy",
+       _claude_cfg["mcpServers"]["easy-websearch"],
+       {"command": "node", "args": [_server_path]})
+    eq("setup: JSON sibling server untouched",
+       _claude_cfg["mcpServers"]["other"], {"command": "other-server"})
+    eq("setup: JSON top-level key untouched", _claude_cfg["theme"], "dark")
+
+    with open(_e2e_codex_config, encoding="utf-8", newline="") as _fh:
+        _codex_text = _fh.read()
+    ok("setup: TOML entry written with portable path",
+       "[mcp_servers.easy-websearch]" in _codex_text
+       and f'args = ["{_server_path}"]' in _codex_text)
+    ok("setup: TOML comment + sibling preserved",
+       "# keep" in _codex_text and "[mcp_servers.other]" in _codex_text)
+    eq("setup: TOML entry header is unique",
+       len(re.findall(r"\[mcp_servers\.easy-websearch\]", _codex_text)), 1)
+
+    with open(os.path.join(_e2e_home, ".cursor", "mcp.json"),
+              encoding="utf-8", newline="") as _fh:
+        _cursor_cfg = json.load(_fh)
+    eq("setup: Cursor config created", _cursor_cfg["mcpServers"]["easy-websearch"],
+       {"command": "node", "args": [_server_path]})
+    with open(os.path.join(_e2e_xdg, "opencode", "opencode.json"),
+              encoding="utf-8", newline="") as _fh:
+        _opencode_cfg = json.load(_fh)
+    eq("setup: OpenCode local entry created", _opencode_cfg["mcp"]["easy-websearch"],
+       {"type": "local", "command": ["node", _server_path], "enabled": True})
+
+    _list_env = dict(_e2e_env)
+    _list_env["BRAVE_API_KEY"] = "sentinel-key-12345"
+    _list_run = _run_setup(["--list"], _list_env)
+    eq("setup: --list exits 0", _list_run.returncode, 0)
+    ok("setup: --list shows detected clients",
+       "Detected MCP clients:" in (_list_run.stdout or ""))
+    ok("setup: --list shows runtime/env summary",
+       "Runtime & environment:" in (_list_run.stdout or "")
+       and re.search(r"Proxy active: (yes|no)", _list_run.stdout or "") is not None)
+    ok("setup: --list counts keys without printing values",
+       "Optional API keys configured: 1 / 9" in (_list_run.stdout or "")
+       and "sentinel-key-12345" not in (_list_run.stdout or ""))
+
+    _uninstall_run = _run_setup(["--all", "--uninstall"])
+    eq("setup: --all --uninstall exits 0", _uninstall_run.returncode, 0)
+    ok("setup: --uninstall removes the Skill dir", not os.path.exists(_skill_dest))
+    with open(_e2e_claude_config, encoding="utf-8", newline="") as _fh:
+        _claude_after = json.load(_fh)
+    ok("setup: --uninstall drops only the MCP entry",
+       "easy-websearch" not in _claude_after["mcpServers"]
+       and _claude_after["mcpServers"]["other"]["command"] == "other-server"
+       and _claude_after["theme"] == "dark")
+    with open(_e2e_codex_config, encoding="utf-8", newline="") as _fh:
+        _codex_after = _fh.read()
+    ok("setup: --uninstall drops only the TOML entry",
+       "easy-websearch" not in _codex_after
+       and "# keep" in _codex_after and "[mcp_servers.other]" in _codex_after)
+    with open(os.path.join(_e2e_home, ".cursor", "mcp.json"),
+              encoding="utf-8", newline="") as _fh:
+        _cursor_after = json.load(_fh)
+    with open(os.path.join(_e2e_xdg, "opencode", "opencode.json"),
+              encoding="utf-8", newline="") as _fh:
+        _opencode_after = json.load(_fh)
+    ok("setup: --uninstall cleans Cursor/OpenCode entries",
+       "easy-websearch" not in _cursor_after["mcpServers"]
+       and "easy-websearch" not in _opencode_after["mcp"])
+    eq("setup: --uninstall is idempotent",
+       _run_setup(["--all", "--uninstall"]).returncode, 0)
+finally:
+    shutil.rmtree(_e2e_home, ignore_errors=True)
+    shutil.rmtree(_e2e_work, ignore_errors=True)
 
 # ── summary ──
 print(f"\n{passed} passed, {failed} failed")

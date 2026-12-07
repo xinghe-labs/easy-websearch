@@ -9,6 +9,7 @@ import { domainOf, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQualit
 import { truncateText, estimateTokens, redactSecrets, fenceUntrusted, smartTruncate, stripForgedMarkers } from "../scripts/safe-text.mjs";
 import { parseCli, filterBySite, attachFetchResults, computeCrossHits, computeCoverage, engineStatusesFromEvidence } from "../scripts/research.mjs";
 import { stripTags } from "../scripts/http.mjs";
+import { detectMcpClients, removeJsonMcp, removeTomlMcp, upsertJsonMcp, upsertTomlMcp } from "../scripts/setup.mjs";
 import { htmlToMarkdown } from "../scripts/page.mjs";
 import { parseFetchArgs } from "../scripts/fetch.mjs";
 import { spawn, spawnSync } from "node:child_process";
@@ -876,6 +877,289 @@ try {
     error: { code: "SUBSCRIPTION_TOKEN_INVALID", detail: "The provided API key is invalid", meta: { component: "authentication" } },
   }));
   eq("cooldown: Brave 422 invalid API key 归类为 auth", classifyFailure(brave422, 422), "auth");
+}
+
+// ── setup: MCP config helpers (Python twin below) ──
+const jsonBase = JSON.stringify({
+  mcpServers: { other: { command: "other-server" } },
+  theme: "dark",
+}, null, 2) + "\n";
+const jsonAdded = upsertJsonMcp(jsonBase, {
+  rootKey: "mcpServers", name: "easy-websearch",
+  entry: { command: "node", args: ["/opt/ews/server.mjs"] },
+});
+const jsonObj = JSON.parse(jsonAdded);
+eq("setup: json upsert adds the entry", jsonObj.mcpServers["easy-websearch"],
+  { command: "node", args: ["/opt/ews/server.mjs"] });
+eq("setup: json upsert keeps sibling server", jsonObj.mcpServers.other, { command: "other-server" });
+eq("setup: json upsert keeps top-level keys", jsonObj.theme, "dark");
+
+const jsonBom = upsertJsonMcp("\uFEFF" + JSON.stringify({ mcpServers: {} }), {
+  rootKey: "mcpServers", name: "easy-websearch", entry: { command: "node", args: ["/x"] },
+});
+ok("setup: json upsert strips BOM",
+  !jsonBom.startsWith("\uFEFF") && JSON.parse(jsonBom).mcpServers["easy-websearch"].args[0] === "/x");
+
+const jsonEmpty = upsertJsonMcp(" \n\t", {
+  rootKey: "mcpServers", name: "easy-websearch", entry: { command: "node", args: [] },
+});
+eq("setup: json upsert treats blank as empty object",
+  Object.keys(JSON.parse(jsonEmpty)), ["mcpServers"]);
+
+const opencodeBase = JSON.stringify({ mcp: { other: { type: "local" } }, $schema: "x" }, null, 2) + "\n";
+const opencodeAdded = upsertJsonMcp(opencodeBase, {
+  rootKey: "mcp", name: "easy-websearch",
+  entry: { type: "local", command: ["node", "/opt/ews/server.mjs"], enabled: true },
+});
+const opencodeObj = JSON.parse(opencodeAdded);
+eq("setup: json upsert uses OpenCode mcp schema", opencodeObj.mcp["easy-websearch"],
+  { type: "local", command: ["node", "/opt/ews/server.mjs"], enabled: true });
+eq("setup: json upsert keeps OpenCode sibling", opencodeObj.mcp.other, { type: "local" });
+eq("setup: json upsert keeps $schema", opencodeObj.$schema, "x");
+
+throws("setup: json upsert rejects corrupt JSON", () => upsertJsonMcp("{not json", {
+  rootKey: "mcpServers", name: "easy-websearch", entry: {},
+}));
+
+const jsonRemoved = removeJsonMcp(opencodeAdded, { rootKey: "mcp", name: "easy-websearch" });
+eq("setup: json remove reports change", jsonRemoved.changed, true);
+ok("setup: json remove drops only the target",
+  !("easy-websearch" in JSON.parse(jsonRemoved.text).mcp));
+eq("setup: json remove keeps sibling", JSON.parse(jsonRemoved.text).mcp.other, { type: "local" });
+const jsonRemovedAgain = removeJsonMcp(jsonRemoved.text, { rootKey: "mcp", name: "easy-websearch" });
+eq("setup: json remove is idempotent",
+  [jsonRemovedAgain.changed, jsonRemovedAgain.text], [false, jsonRemoved.text]);
+
+// ── setup: TOML block replacement/removal (Python twin below) ──
+const tomlBase = `# top comment
+[mcp_servers.other]
+command = "other-server"
+
+# easy-websearch (mine)
+[mcp_servers.easy-websearch]
+command = "old-node"
+args = ["/old/server.mjs"]
+
+[sibling]
+key = "value"
+`;
+const tomlUpdated = upsertTomlMcp(tomlBase, {
+  name: "easy-websearch", command: "node", args: ["/opt/ews/server.mjs"],
+});
+ok("setup: toml upsert keeps top comment", tomlUpdated.includes("# top comment"));
+ok("setup: toml upsert keeps section comment", tomlUpdated.includes("# easy-websearch (mine)"));
+const tomlInline = '[mcp_servers.easy-websearch]\n# inner note\ncommand = "old"\nargs = []\n';
+const tomlInlineUpdated = upsertTomlMcp(tomlInline, {
+  name: "easy-websearch", command: "node", args: ["/x"],
+});
+ok("setup: toml upsert keeps inner comments", tomlInlineUpdated.includes("# inner note"));
+ok("setup: toml upsert keeps sibling section", tomlUpdated.includes("[sibling]\nkey = \"value\""));
+ok("setup: toml upsert keeps sibling server",
+  tomlUpdated.includes("[mcp_servers.other]\ncommand = \"other-server\""));
+ok("setup: toml upsert replaces old args", !tomlUpdated.includes("/old/server.mjs"));
+eq("setup: toml upsert emits one header",
+  (tomlUpdated.match(/\[mcp_servers\.easy-websearch\]/g) || []).length, 1);
+ok("setup: toml upsert writes command and args",
+  tomlUpdated.includes('command = "node"') && tomlUpdated.includes('args = ["/opt/ews/server.mjs"]'));
+eq("setup: toml upsert is idempotent", upsertTomlMcp(tomlUpdated, {
+  name: "easy-websearch", command: "node", args: ["/opt/ews/server.mjs"],
+}), tomlUpdated);
+
+const tomlQuoted = '[mcp_servers."easy-websearch"]\ncommand = "old"\nargs = []\n';
+const tomlQuotedUpdated = upsertTomlMcp(tomlQuoted, {
+  name: "easy-websearch", command: "node", args: ["/x"],
+});
+eq("setup: toml upsert replaces quoted header",
+  (tomlQuotedUpdated.match(/mcp_servers\."?easy-websearch"?/g) || []).length, 1);
+
+const tomlAppended = upsertTomlMcp('[other]\nkey = "v"\n', {
+  name: "easy-websearch", command: "node", args: ["/x"],
+});
+ok("setup: toml upsert appends cleanly",
+  tomlAppended.startsWith('[other]\nkey = "v"\n\n[mcp_servers.easy-websearch]'));
+eq("setup: toml append has one header",
+  (tomlAppended.match(/\[mcp_servers\.easy-websearch\]/g) || []).length, 1);
+
+const tomlEscaped = upsertTomlMcp("", {
+  name: "easy-websearch", command: 'no"de\\x', args: ['C:\\a"b'],
+});
+ok("setup: toml escapes basic strings",
+  tomlEscaped.includes('command = "no\\"de\\\\x"') &&
+  tomlEscaped.includes('args = ["C:\\\\a\\"b"]'));
+
+const tomlRemoved = removeTomlMcp(tomlBase, { name: "easy-websearch" });
+eq("setup: toml remove reports change", tomlRemoved.changed, true);
+ok("setup: toml remove drops the header",
+  !tomlRemoved.text.includes("[mcp_servers.easy-websearch]"));
+ok("setup: toml remove keeps comments and siblings",
+  tomlRemoved.text.includes("# top comment") &&
+  tomlRemoved.text.includes("# easy-websearch (mine)") &&
+  tomlRemoved.text.includes("[mcp_servers.other]") &&
+  tomlRemoved.text.includes("[sibling]"));
+const tomlRemovedAgain = removeTomlMcp(tomlRemoved.text, { name: "easy-websearch" });
+eq("setup: toml remove is idempotent",
+  [tomlRemovedAgain.changed, tomlRemovedAgain.text], [false, tomlRemoved.text]);
+
+const tomlSub = '[mcp_servers.easy-websearch]\ncommand = "node"\n\n'
+  + '[mcp_servers.easy-websearch.env]\nA = "1"\n\n[keep]\nk = "v"\n';
+const tomlSubRemoved = removeTomlMcp(tomlSub, { name: "easy-websearch" });
+ok("setup: toml remove drops subtables too",
+  !tomlSubRemoved.text.includes("easy-websearch") && tomlSubRemoved.text.includes("[keep]"));
+
+// ── setup: MCP client detection (Python twin below) ──
+{
+  const detectHome = fs.mkdtempSync(path.join(os.tmpdir(), "ews-detect-"));
+  try {
+    fs.mkdirSync(path.join(detectHome, ".cursor"), { recursive: true });
+    fs.mkdirSync(path.join(detectHome, ".codex"), { recursive: true });
+    fs.writeFileSync(path.join(detectHome, ".codex", "config.toml"), "");
+    fs.mkdirSync(path.join(detectHome, ".gemini"), { recursive: true });
+    const detectXdg = path.join(detectHome, ".config");
+    fs.mkdirSync(path.join(detectXdg, "opencode"), { recursive: true });
+    const detectAppData = path.join(detectHome, "AppData", "Roaming");
+    fs.mkdirSync(path.join(detectAppData, "Claude"), { recursive: true });
+
+    const found = detectMcpClients({
+      home: detectHome, xdgConfig: detectXdg, appData: detectAppData, platform: "win32",
+    });
+    eq("setup: detectMCP only existing clients", found.map((c) => c.id),
+      ["claude-desktop", "cursor", "codex", "opencode", "gemini"]);
+    eq("setup: detectMCP exists vs dir-ready", found.map((c) => c.status),
+      ["dir-ready", "dir-ready", "exists", "dir-ready", "dir-ready"]);
+    eq("setup: detectMCP claude-desktop path", found[0].path,
+      path.join(detectAppData, "Claude", "claude_desktop_config.json"));
+
+    fs.mkdirSync(path.join(detectHome, ".claude"));
+    const claudeDir = detectMcpClients({
+      home: detectHome, xdgConfig: detectXdg, appData: detectAppData, platform: "win32",
+    });
+    eq("setup: detectMCP claude-code dir-ready", claudeDir[0].id + ":" + claudeDir[0].status,
+      "claude-code:dir-ready");
+    fs.writeFileSync(path.join(detectHome, ".claude.json"), "{}");
+    const claudeFile = detectMcpClients({
+      home: detectHome, xdgConfig: detectXdg, appData: detectAppData, platform: "win32",
+    });
+    eq("setup: detectMCP claude-code exists", claudeFile[0].id + ":" + claudeFile[0].status,
+      "claude-code:exists");
+
+    const macHome = path.join(detectHome, "mac");
+    fs.mkdirSync(path.join(macHome, "Library", "Application Support", "Claude"), { recursive: true });
+    const mac = detectMcpClients({
+      home: macHome, xdgConfig: path.join(macHome, ".config"),
+      appData: path.join(macHome, "AppData", "Roaming"), platform: "darwin",
+    });
+    eq("setup: detectMCP darwin Claude path", mac[0].path,
+      path.join(macHome, "Library", "Application Support", "Claude", "claude_desktop_config.json"));
+  } finally {
+    fs.rmSync(detectHome, { recursive: true, force: true });
+  }
+}
+
+// ── setup: isolated temp-home end-to-end (Python twin below) ──
+{
+  const e2eHome = fs.mkdtempSync(path.join(os.tmpdir(), "ews-e2e-home-"));
+  const e2eWork = fs.mkdtempSync(path.join(os.tmpdir(), "ews-e2e-work-"));
+  const e2eXdg = path.join(e2eHome, ".config");
+  const e2eAppData = path.join(e2eHome, "AppData", "Roaming");
+  try {
+    fs.mkdirSync(path.join(e2eHome, ".claude", "skills"), { recursive: true });
+    fs.mkdirSync(path.join(e2eHome, ".cursor"), { recursive: true });
+    fs.mkdirSync(path.join(e2eHome, ".codex"), { recursive: true });
+    fs.mkdirSync(path.join(e2eXdg, "opencode"), { recursive: true });
+    fs.mkdirSync(path.join(e2eAppData, "Claude"), { recursive: true });
+
+    const claudeConfig = path.join(e2eHome, ".claude.json");
+    const codexConfig = path.join(e2eHome, ".codex", "config.toml");
+    const claudeOriginal = JSON.stringify({
+      mcpServers: { other: { command: "other-server" } },
+      theme: "dark",
+    }, null, 2) + "\n";
+    const codexOriginal = '# keep\n[mcp_servers.other]\ncommand = "other-server"\n';
+    fs.writeFileSync(claudeConfig, claudeOriginal);
+    fs.writeFileSync(codexConfig, codexOriginal);
+
+    const cleanEnv = {
+      ...process.env, HOME: e2eHome, USERPROFILE: e2eHome,
+      XDG_CONFIG_HOME: e2eXdg, APPDATA: e2eAppData,
+    };
+    for (const key of ["BRAVE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "EXA_API_KEY",
+      "FIRECRAWL_API_KEY", "BOCHA_API_KEY", "METASO_API_KEY", "LINKUP_API_KEY", "OLLAMA_API_KEY"]) {
+      delete cleanEnv[key];
+    }
+    const setupScript = path.join(repoRoot, "scripts", "setup.mjs");
+    const runSetup = (extra, env = cleanEnv) => spawnSync(
+      process.execPath, [setupScript, ...extra], { cwd: e2eWork, env, encoding: "utf8" });
+
+    const allRun = runSetup(["--all", "--no-doctor"]);
+    eq("setup: --all exits 0", allRun.status, 0);
+    ok("setup: --all handshake sees 4 tools",
+      /MCP handshake: 4 tools respond/.test(allRun.stdout || ""));
+
+    const skillDest = path.join(e2eHome, ".claude", "skills", "easy-websearch");
+    ok("setup: --all installs the Skill copy",
+      fs.existsSync(path.join(skillDest, "SKILL.md")) && fs.existsSync(path.join(skillDest, "server.mjs")));
+    ok("setup: --all backs up pre-existing JSON", fs.existsSync(claudeConfig + ".bak"));
+    eq("setup: JSON backup is the original bytes",
+      fs.readFileSync(claudeConfig + ".bak", "utf8"), claudeOriginal);
+    ok("setup: --all backs up pre-existing TOML", fs.existsSync(codexConfig + ".bak"));
+    eq("setup: TOML backup is the original bytes",
+      fs.readFileSync(codexConfig + ".bak", "utf8"), codexOriginal);
+
+    const serverPath = path.join(skillDest, "server.mjs").replace(/\\/g, "/");
+    const claudeCfg = JSON.parse(fs.readFileSync(claudeConfig, "utf8"));
+    eq("setup: JSON entry points at the installed copy",
+      claudeCfg.mcpServers["easy-websearch"], { command: "node", args: [serverPath] });
+    eq("setup: JSON sibling server untouched", claudeCfg.mcpServers.other,
+      { command: "other-server" });
+    eq("setup: JSON top-level key untouched", claudeCfg.theme, "dark");
+
+    const codexText = fs.readFileSync(codexConfig, "utf8");
+    ok("setup: TOML entry written with portable path",
+      codexText.includes("[mcp_servers.easy-websearch]") &&
+      codexText.includes(`args = ["${serverPath}"]`));
+    ok("setup: TOML comment + sibling preserved",
+      codexText.includes("# keep") && codexText.includes("[mcp_servers.other]"));
+    eq("setup: TOML entry header is unique",
+      (codexText.match(/\[mcp_servers\.easy-websearch\]/g) || []).length, 1);
+
+    const cursorCfg = JSON.parse(fs.readFileSync(path.join(e2eHome, ".cursor", "mcp.json"), "utf8"));
+    eq("setup: Cursor config created", cursorCfg.mcpServers["easy-websearch"],
+      { command: "node", args: [serverPath] });
+    const opencodeCfg = JSON.parse(fs.readFileSync(path.join(e2eXdg, "opencode", "opencode.json"), "utf8"));
+    eq("setup: OpenCode local entry created", opencodeCfg.mcp["easy-websearch"],
+      { type: "local", command: ["node", serverPath], enabled: true });
+
+    const listRun = runSetup(["--list"], { ...cleanEnv, BRAVE_API_KEY: "sentinel-key-12345" });
+    eq("setup: --list exits 0", listRun.status, 0);
+    ok("setup: --list shows detected clients",
+      (listRun.stdout || "").includes("Detected MCP clients:"));
+    ok("setup: --list shows runtime/env summary",
+      (listRun.stdout || "").includes("Runtime & environment:") &&
+      /Proxy active: (yes|no)/.test(listRun.stdout || ""));
+    ok("setup: --list counts keys without printing values",
+      (listRun.stdout || "").includes("Optional API keys configured: 1 / 9") &&
+      !(listRun.stdout || "").includes("sentinel-key-12345"));
+
+    const uninstallRun = runSetup(["--all", "--uninstall"]);
+    eq("setup: --all --uninstall exits 0", uninstallRun.status, 0);
+    ok("setup: --uninstall removes the Skill dir", !fs.existsSync(skillDest));
+    const claudeAfter = JSON.parse(fs.readFileSync(claudeConfig, "utf8"));
+    ok("setup: --uninstall drops only the MCP entry",
+      !("easy-websearch" in claudeAfter.mcpServers) &&
+      claudeAfter.mcpServers.other.command === "other-server" &&
+      claudeAfter.theme === "dark");
+    const codexAfter = fs.readFileSync(codexConfig, "utf8");
+    ok("setup: --uninstall drops only the TOML entry",
+      !codexAfter.includes("easy-websearch") &&
+      codexAfter.includes("# keep") && codexAfter.includes("[mcp_servers.other]"));
+    ok("setup: --uninstall cleans Cursor/OpenCode entries",
+      !("easy-websearch" in JSON.parse(fs.readFileSync(path.join(e2eHome, ".cursor", "mcp.json"), "utf8")).mcpServers) &&
+      !("easy-websearch" in JSON.parse(fs.readFileSync(path.join(e2eXdg, "opencode", "opencode.json"), "utf8")).mcp));
+    eq("setup: --uninstall is idempotent", runSetup(["--all", "--uninstall"]).status, 0);
+  } finally {
+    fs.rmSync(e2eHome, { recursive: true, force: true });
+    fs.rmSync(e2eWork, { recursive: true, force: true });
+  }
 }
 
 // ── summary ──
