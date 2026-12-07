@@ -129,8 +129,8 @@ Run scripts/doctor.mjs to check engine health.`);
 function parseArgs(argv) {
   const config = loadConfig();
   const args = {
-    query: "", n: config.n || 10, days: config.days || 0, site: [], excludeSite: [], lang: config.lang || "",
-    engines: config.engines || "", timeout: (config.timeout || 8) * 1000, json: false, noCooldown: false,
+    query: "", n: config.n ?? 10, days: config.days ?? 0, site: [], excludeSite: [], lang: config.lang || "",
+    engines: config.engines || "", timeout: (config.timeout ?? 8) * 1000, json: false, noCooldown: false,
     direct: false, help: false, noDedupe: false, maxPerDomain: config.maxPerDomain ?? 3,
   };
   const rest = [];

@@ -195,7 +195,7 @@ function httpBodyError(status, body, retryAfterMs = null) {
   try {
     const parsed = typeof body === "string" ? JSON.parse(body) : body;
     const raw = parsed && (parsed.error || parsed.message || parsed.detail || parsed.msg);
-    detail = typeof raw === "string" ? raw : raw && (raw.message || raw.msg || null);
+    detail = typeof raw === "string" ? raw : raw && (raw.message || raw.detail || raw.msg || null);
   } catch { detail = null; }
   if (detail) err.message = `HTTP ${status}: ${truncateText(oneLine(String(detail), 200), 200)}`;
   return err;

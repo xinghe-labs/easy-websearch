@@ -27,7 +27,7 @@ async function engineBrave(ctx) {
     headers: { accept: "application/json", "x-subscription-token": process.env.BRAVE_API_KEY },
     timeout: ctx.timeout,
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.web?.results || [];
   return items.map((r) => ({ title: r.title, url: r.url, snippet: r.description || "" }));
 }
@@ -41,7 +41,7 @@ async function engineTavily(ctx) {
     body: JSON.stringify(payload),
     timeout: ctx.timeout,
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.results || [];
   return items.map((r) => ({ title: r.title || r.url, url: r.url, snippet: truncateText((r.content || ""), 400) }));
 }
@@ -56,7 +56,7 @@ async function engineSerper(ctx) {
     body: JSON.stringify(payload),
     timeout: ctx.timeout,
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.organic || [];
   return items.map((r) => ({ title: r.title, url: r.link, snippet: r.snippet || "" }));
 }
@@ -78,7 +78,7 @@ async function engineParallelMcp(ctx) {
     timeout: Math.max(ctx.timeout, 20000),
   });
   if (status === 429) throw new Error("Parallel MCP rate limit (free tier) — retry later or set PARALLEL_API_KEY");
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const outer = parseJson(body);
   const text = outer?.result?.content?.[0]?.text;
   if (!text) throw new Error("no results parsed");
@@ -107,7 +107,7 @@ async function engineDegoog(ctx) {
   });
   if (status === 401) throw new Error("degoog instance protects /api/search — set DEGOOG_API_KEY or DEGOOG_URL");
   if (status === 429) throw new Error("degoog rate limit (public instance) — retry later or set DEGOOG_API_KEY");
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.results || [];
   const out = items
     .filter((r) => r.url && r.title)
@@ -130,7 +130,7 @@ async function mcpCall(url, toolName, args, timeout = 25000) {
     timeout,
   });
   if (status === 429) throw new Error("MCP rate limit (429) — retry later");
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   // Servers answer with plain JSON or with SSE frames — and a streaming server
   // may emit several frames per call, so parse each frame and keep the last one
   // that is actually JSON (joining frames would produce invalid JSON).
@@ -211,7 +211,7 @@ async function engineExaMcp(ctx) {
     timeout: Math.max(ctx.timeout, 15000),
   });
   if (status === 429) throw new Error("Exa MCP rate limit (free tier) — retry later or set EXA_API_KEY");
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   // Server-sent events: keep the last frame that actually carries a result.
   let text = "";
   for (const line of body.split("\n")) {
@@ -234,7 +234,7 @@ async function engineExa(ctx) {
     body: JSON.stringify(payload),
     timeout: ctx.timeout,
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.results || [];
   return items.map((r) => ({ title: r.title || r.url, url: r.url, snippet: truncateText((r.text || r.summary || ""), 400) }));
 }
@@ -246,7 +246,7 @@ async function engineAnysearch(ctx) {
   const { status, body, retryAfterMs } = await fetchText("https://api.anysearch.com/v1/search", {
     method: "POST", headers, body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const res = parseJson(body);
   if (res.code !== 0) throw new Error(res.message || `code ${res.code}`);
   const items = res.data?.results || [];
@@ -268,7 +268,7 @@ async function engineKeenable(ctx) {
   const { status, body, retryAfterMs } = await fetchText(`https://api.keenable.ai${path}`, {
     method: "POST", headers, body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.results || [];
   return items
     .filter((r) => r.url && !r.url.startsWith("https://cards.keenable.ai/")) // ephemeral cards
@@ -303,7 +303,7 @@ async function engineBocha(ctx) {
     headers: { "content-type": "application/json", authorization: `Bearer ${process.env.BOCHA_API_KEY}` },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.data?.webPages?.value || [];
   return items
     .filter((r) => r.url)
@@ -323,7 +323,7 @@ async function engineMetaso(ctx) {
     headers: { "content-type": "application/json", authorization: `Bearer ${process.env.METASO_API_KEY}` },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const res = parseJson(body);
   // Metaso wraps errors in HTTP 200 (e.g. {"errCode":2005,"errMsg":"API密钥无效"}).
   if (res.errCode || res.error) throw new Error(res.errMsg || res.error || `errCode ${res.errCode}`);
@@ -347,7 +347,7 @@ async function engineLinkup(ctx) {
     headers: { "content-type": "application/json", authorization: `Bearer ${process.env.LINKUP_API_KEY}` },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.results || [];
   return items
     .filter((r) => r.url)
@@ -360,7 +360,7 @@ async function engineOllama(ctx) {
     headers: { "content-type": "application/json", authorization: `Bearer ${process.env.OLLAMA_API_KEY}` },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.results || [];
   return items.slice(0, ctx.n)
     .filter((r) => r.url)
@@ -389,7 +389,7 @@ async function engineWikipedia(ctx) {
     timeout: wikiTimeout,
     headers: { accept: "application/json", "user-agent": DESCRIPTIVE_UA },
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.query?.search || [];
   return items.map((r) => ({
     title: r.title,
@@ -408,7 +408,7 @@ async function engineStackExchange(ctx) {
   const { status, body, retryAfterMs } = await retryFetch(`https://api.stackexchange.com/2.3/search/excerpts?${params}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.items || [];
   return items
     .filter((r) => r.question_id && r.title)
@@ -426,7 +426,7 @@ async function engineHn(ctx) {
   const { status, body, retryAfterMs } = await retryFetch(`https://hn.algolia.com/api/v1/search?${params}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const hits = parseJson(body)?.hits || [];
   return hits
     .filter((r) => r.title)
@@ -446,7 +446,7 @@ async function engineGithub(ctx) {
     headers: { accept: "application/vnd.github+json" },
   });
   if (status === 403) throw new Error("GitHub rate limit (10 searches/min unauthenticated) — cooldown covers");
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.items || [];
   return items.map((r) => ({
     title: `${r.full_name} ⭐${r.stargazers_count ?? 0}`,
@@ -462,7 +462,7 @@ async function engineJuejin(ctx) {
   const { status, body, retryAfterMs } = await fetchText(`https://api.juejin.cn/search_api/v1/search?${params}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const d = parseJson(body);
   if (d.err_no !== 0) throw new Error(d.err_msg || `err_no ${d.err_no}`);
   const out = [];
@@ -492,7 +492,7 @@ async function engineArxiv(ctx) {
   const { status, body, retryAfterMs } = await fetchText(`https://export.arxiv.org/api/query?${params}`, {
     timeout: ctx.timeout,
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const out = [];
   for (const m of body.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
     const entry = m[1];
@@ -508,7 +508,7 @@ async function engineMwmbl(ctx) {
   const { status, body, retryAfterMs } = await retryFetch(`https://api.mwmbl.org/api/v1/search/?s=${encodeURIComponent(ctx.query)}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body) || [];
   return items.slice(0, ctx.n)
     .filter((r) => r.url)
@@ -527,7 +527,7 @@ async function engineCSDN(ctx) {
     timeout: ctx.timeout,
     headers: { accept: "application/json", referer: "https://www.csdn.net/" },
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.result_vos || [];
   return items.slice(0, ctx.n)
     .filter((r) => r.url && r.title)
@@ -545,7 +545,7 @@ async function engineOpenAlex(ctx) {
   const { status, body, retryAfterMs } = await retryFetch(`https://api.openalex.org/works?${params}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.results || [];
   return items.map((r) => {
     const doiLink = r.doi ? `https://doi.org/${String(r.doi).replace(/^https?:\/\/doi\.org\//, "")}` : String(r.id || "");
@@ -577,7 +577,7 @@ async function engineCrossref(ctx) {
     const { status, body, retryAfterMs } = await retryFetch(`https://api.crossref.org/works?${params}`, {
       timeout: ctx.timeout, headers: { accept: "application/json" },
     });
-    if (status !== 200) throw httpStatusError(status, retryAfterMs);
+    if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
     items = parseJson(body)?.message?.items || [];
   }
   return items.map((r) => {
@@ -620,7 +620,7 @@ async function engineHuggingFace(ctx) {
   const { status, body, retryAfterMs } = await retryFetch(`https://huggingface.co/api/models?${params}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body) || [];
   return items.slice(0, ctx.n).map((r) => ({
     title: r.id || r.modelId,
@@ -666,7 +666,7 @@ async function engineSemanticScholar(ctx) {
     timeout: ctx.timeout, headers,
   });
   if (status === 429) throw new Error("Semantic Scholar rate limit (shared anonymous pool) — retry later or set S2_API_KEY (free)");
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.data || [];
   return items
     .filter((r) => r.url && r.title)
@@ -685,7 +685,7 @@ async function engineGitee(ctx) {
   const { status, body, retryAfterMs } = await fetchText(`https://gitee.com/api/v5/search/repositories?${p}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body) || [];
   return items
     .filter((r) => r.html_url && (r.full_name || r.human_name))
@@ -712,7 +712,7 @@ async function engineSearxng(ctx) {
   if (status === 403) {
     throw new Error("SearXNG rejected JSON — add 'json' to search.formats in settings.yml");
   }
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.results || [];
   return items.slice(0, ctx.n)
     .filter((r) => r.url)

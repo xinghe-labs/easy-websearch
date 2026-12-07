@@ -304,12 +304,13 @@ check "engine alias duckduckgo -> ddg" $?
 node scripts/search.mjs "test" --engine ddgx 2>&1 | grep -q 'did you mean "ddg"'
 check "unknown engine suggests closest name" $?
 
-# --- P2-6: time-window note (an engine without a time parameter must say so) ---
+# --- P2-6: time-window note (an engine without a time parameter must say so; bing supports it natively) ---
 node scripts/search.mjs "AI news" --days 7 -n 1 --json 2>/dev/null | json "
+const m = d.engines.find(e => e.name === 'mwmbl');
+if (!m) process.exit(1);
+if (m.ok && m.note !== 'time window not applied by this engine') process.exit(1);
 const b = d.engines.find(e => e.name === 'bing');
-if (!b) process.exit(1);
-if (b.ok && b.note !== 'time window not applied by this engine') process.exit(1);
-if (!b.ok && !/junk|HTTP|skipped|timeout|no results/i.test(b.error)) process.exit(1);"; check "time-window note in json" $?
+if (b && b.ok && b.note === 'time window not applied by this engine') process.exit(1);"; check "time-window note in json" $?
 
 # --- P0-2: junk detector unit test (synthetic) ---
 node --input-type=module -e "

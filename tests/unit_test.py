@@ -705,6 +705,8 @@ try:
     eq("cli: load_config 读取默认 lang", _cfg.get("lang"), "zh")
     _, _cfg_args = parse_args(["q"])
     eq("cli: parse_args 合并 config 默认值", [_cfg_args.num, _cfg_args.lang], [7, "zh"])
+    _, _override_args = parse_args(["q", "-n", "10"])
+    eq("cli: 显式 -n 10 覆盖 config.n", _override_args.num, 10)
 finally:
     if _prev_xdg is None:
         os.environ.pop("XDG_CONFIG_HOME", None)
@@ -969,6 +971,10 @@ eq("routeAuto: 普通斜杠短语不误判为仓库",
    route_auto("async/await")["engines"], [])
 eq("routeAuto: DOI 保留完整 intl_query 不截断 10.xxxx/",
    route_auto("10.1038/nature14539")["intl_query"], "10.1038/nature14539")
+_brave422 = _http_body_error(422, json.dumps({
+    "error": {"code": "SUBSCRIPTION_TOKEN_INVALID", "detail": "The provided API key is invalid", "meta": {"component": "authentication"}},
+}))
+eq("cooldown: Brave 422 invalid API key 归类为 auth", classify_failure(_brave422, 422), "auth")
 
 # ── summary ──
 print(f"\n{passed} passed, {failed} failed")

@@ -183,7 +183,7 @@ def route_engines(parser, args, ctx):
             kind = entry.get("kind") or cd.UNKNOWN
             mins = max(0, (cd.as_int(entry.get("until")) - now_ms) // 60000)
             cooldown_skipped.append({
-                "name": n, "ok": False, "count": 0, "ms": 0, "kind": kind,
+                "name": n, "ok": False, "count": 0, "ms": 0, "kind": kind, "skipped": True,
                 "error": (f"skipped (cooldown {mins}m, {cd.describe_kind(kind)}: "
                           f"{entry.get('reason', 'recent failure')})"),
             })

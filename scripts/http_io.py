@@ -110,7 +110,7 @@ def _http_body_error(status, body):
         raw = (parsed.get("error") or parsed.get("message")
                or parsed.get("detail") or parsed.get("msg"))
         if isinstance(raw, dict):
-            raw = raw.get("message") or raw.get("msg")
+            raw = raw.get("message") or raw.get("detail") or raw.get("msg")
         if isinstance(raw, str):
             detail = raw
     if detail:

@@ -111,8 +111,8 @@ class _CommaAppendAction(argparse.Action):
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="easy-websearch: multi-engine web search")
     p.add_argument("query", nargs="+")
-    p.add_argument("-n", "--num", type=int, default=10)
-    p.add_argument("--days", type=int, default=0)
+    p.add_argument("-n", "--num", type=int, default=None)
+    p.add_argument("--days", type=int, default=None)
     p.add_argument("--since", default="")
     p.add_argument("--site", action=_CommaAppendAction, default=[])
     p.add_argument("--exclude-site", dest="exclude_site", action=_CommaAppendAction, default=[])
@@ -152,8 +152,10 @@ def apply_config(args, cfg: dict | None = None):
     cfg = load_config() if cfg is None else cfg
     if not args.lang and cfg.get("lang"):
         args.lang = cfg["lang"]
-    if args.num == 10 and cfg.get("n"):
-        args.num = cfg["n"]
+    if args.num is None:
+        args.num = cfg.get("n", 10)
+    if args.days is None:
+        args.days = cfg.get("days", 0)
     if not args.direct and cfg.get("direct"):
         args.direct = True
     if not args.engine and cfg.get("engines"):

@@ -38,7 +38,7 @@ def engine_brave(ctx):
         headers={"accept": "application/json", "x-subscription-token": ctx["env"]["BRAVE_API_KEY"]},
         timeout=ctx["timeout"])
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("web", {}).get("results", [])
     return [{"title": r.get("title", r["url"]), "url": r["url"], "snippet": r.get("description", "")} for r in items]
 
@@ -53,7 +53,7 @@ def engine_tavily(ctx):
     status, body = http_text("https://api.tavily.com/search", method="POST", data=payload,
                              headers={"content-type": "application/json"}, timeout=ctx["timeout"])
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("results", [])
     return [{"title": r.get("title", r["url"]), "url": r["url"], "snippet": (r.get("content") or "")[:400]} for r in items]
 
@@ -70,7 +70,7 @@ def engine_serper(ctx):
                              headers={"content-type": "application/json", "x-api-key": ctx["env"]["SERPER_API_KEY"]},
                              timeout=ctx["timeout"])
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("organic", [])
     return [{"title": r.get("title", ""), "url": r.get("link", ""), "snippet": r.get("snippet", "")} for r in items]
 
@@ -121,7 +121,7 @@ def engine_parallel_mcp(ctx):
     if status == 429:
         raise RuntimeError("Parallel MCP rate limit (free tier) — retry later or set PARALLEL_API_KEY")
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     try:
         outer = json.loads(body)
         text = outer["result"]["content"][0]["text"]
@@ -160,7 +160,7 @@ def engine_degoog(ctx):
     if status == 429:
         raise RuntimeError("degoog rate limit (public instance) — retry later or set DEGOOG_API_KEY")
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("results", []) or []
     out = [{"title": r["title"], "url": r["url"], "snippet": str(r.get("snippet") or "")[:400]}
            for r in items if r.get("url") and r.get("title")]
@@ -187,7 +187,7 @@ def _mcp_call(url, tool_name, arguments, timeout=25):
     if status == 429:
         raise RuntimeError("MCP rate limit (429) — retry later")
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     # Servers answer with plain JSON or with SSE frames — and a streaming server
     # may emit several frames per call, so parse each frame and keep the last one
     # that is actually JSON (joining frames would produce invalid JSON).
@@ -267,7 +267,7 @@ def engine_examcp(ctx):
     if status == 429:
         raise RuntimeError("Exa MCP rate limit (free tier) — retry later or set EXA_API_KEY")
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     # Server-sent events: keep the last frame that actually carries a result.
     text = ""
     for line in body.split("\n"):
@@ -296,7 +296,7 @@ def engine_exa(ctx):
                              headers={"content-type": "application/json", "x-api-key": ctx["env"]["EXA_API_KEY"]},
                               timeout=ctx["timeout"])
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("results", [])
     return [{"title": r.get("title", r["url"]), "url": r["url"],
              "snippet": (r.get("text") or r.get("summary") or "")[:400]} for r in items]
@@ -312,7 +312,7 @@ def engine_anysearch(ctx):
                              data=json.dumps(payload).encode(), headers=headers,
                              timeout=ctx["timeout"])
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     res = parse_json(body)
     if res.get("code") != 0:
         raise RuntimeError(res.get("message") or f"code {res.get('code')}")
@@ -338,7 +338,7 @@ def engine_keenable(ctx):
                              data=json.dumps(payload).encode(), headers=headers,
                              timeout=ctx["timeout"])
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("results", [])
     # cards.keenable.ai URLs are ephemeral (valid one day) — drop them
     return [{"title": r.get("title", ""), "url": r["url"],
@@ -381,7 +381,7 @@ def engine_bocha(ctx):
                                       "authorization": f"Bearer {ctx['env']['BOCHA_API_KEY']}"},
                              timeout=ctx["timeout"])
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = ((parse_json(body).get("data") or {}).get("webPages") or {}).get("value", [])
     return [{"title": r.get("name") or r["url"], "url": r["url"],
              "snippet": (r.get("snippet") or "")[:400]} for r in items if r.get("url")]
@@ -397,7 +397,7 @@ def engine_metaso(ctx):
                                       "authorization": f"Bearer {ctx['env']['METASO_API_KEY']}"},
                              timeout=ctx["timeout"])
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     res = parse_json(body)
     # Error shapes seen in the wild: {"errCode":2005,"errMsg":"API密钥无效"}
     # (curl) and {"code":5000,"message":"系统内部错误"} (urllib) — both
@@ -436,7 +436,7 @@ def engine_linkup(ctx):
                                       "authorization": f"Bearer {ctx['env']['LINKUP_API_KEY']}"},
                              timeout=ctx["timeout"])
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("results", [])
     return [{"title": r.get("name") or r["url"], "url": r["url"],
              "snippet": (r.get("content") or "")[:400]} for r in items if r.get("url")]
@@ -450,7 +450,7 @@ def engine_ollama(ctx):
                                       "authorization": f"Bearer {ctx['env']['OLLAMA_API_KEY']}"},
                              timeout=ctx["timeout"])
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("results", [])[: ctx["n"]]
     return [{"title": r.get("title") or r["url"], "url": r["url"],
              "snippet": (r.get("content") or "")[:400]} for r in items if r.get("url")]
@@ -489,7 +489,7 @@ def engine_wikipedia(ctx):
                              headers={"accept": "application/json",
                                       "user-agent": DESCRIPTIVE_UA})
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("query", {}).get("search", [])
     return [{"title": r["title"],
              "url": f"https://{lang}.wikipedia.org/wiki/{urllib.parse.quote(str(r['title']).replace(' ', '_'))}",
@@ -503,7 +503,7 @@ def engine_stack_exchange(ctx):
     status, body = retry_http_text("https://api.stackexchange.com/2.3/search/excerpts?" + urllib.parse.urlencode(params),
                              timeout=ctx["timeout"], headers={"accept": "application/json"})
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("items", [])
     return [{"title": strip_tags(r["title"]),
              "url": f"https://stackoverflow.com/q/{r['question_id']}",
@@ -517,7 +517,7 @@ def engine_hn(ctx):
     status, body = retry_http_text("https://hn.algolia.com/api/v1/search?" + urllib.parse.urlencode(params),
                              timeout=ctx["timeout"], headers={"accept": "application/json"})
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     hits = parse_json(body).get("hits", [])
     out = []
     for r in hits:
@@ -538,7 +538,7 @@ def engine_github(ctx):
     if status == 403:
         raise RuntimeError("GitHub rate limit (10 searches/min unauthenticated) — cooldown covers")
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("items", [])
     return [{"title": f"{r['full_name']} ⭐{r.get('stargazers_count', 0)}",
              "url": r["html_url"],
@@ -552,7 +552,7 @@ def engine_juejin(ctx):
     status, body = http_text("https://api.juejin.cn/search_api/v1/search?" + urllib.parse.urlencode(params),
                              timeout=ctx["timeout"], headers={"accept": "application/json"})
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     d = parse_json(body)
     if d.get("err_no") != 0:
         raise RuntimeError(d.get("err_msg") or f"err_no {d.get('err_no')}")
@@ -584,7 +584,7 @@ def engine_arxiv(ctx):
     status, body = http_text("https://export.arxiv.org/api/query?" + urllib.parse.urlencode(params),
                              timeout=ctx["timeout"])
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     out = []
     for m in re.finditer(r"<entry>([\s\S]*?)</entry>", body):
         entry = m.group(1)
@@ -604,7 +604,7 @@ def engine_mwmbl(ctx):
     status, body = retry_http_text("https://api.mwmbl.org/api/v1/search/?s=" + urllib.parse.quote(ctx["query"]),
                              timeout=ctx["timeout"], headers={"accept": "application/json"})
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body) or []
     out = []
     for r in items[: ctx["n"]]:
@@ -662,7 +662,7 @@ def engine_semantic_scholar(ctx):
         raise RuntimeError("Semantic Scholar rate limit (shared anonymous pool) — "
                            "retry later or set S2_API_KEY (free)")
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("data", [])
     out = []
     for r in items:
@@ -685,7 +685,7 @@ def engine_gitee(ctx):
     status, body = http_text("https://gitee.com/api/v5/search/repositories?" + urllib.parse.urlencode(params),
                              timeout=ctx["timeout"], headers={"accept": "application/json"})
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body) or []
     out = []
     for r in items:
@@ -720,7 +720,7 @@ def engine_searxng(ctx):
     if status == 403:
         raise RuntimeError("SearXNG rejected JSON — add 'json' to search.formats in settings.yml")
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("results", [])[: ctx["n"]]
     return [{"title": r.get("title") or r["url"], "url": r["url"],
              "snippet": (r.get("content") or "")[:400]} for r in items if r.get("url")]
@@ -733,7 +733,7 @@ def engine_csdn(ctx):
                              timeout=ctx["timeout"], direct=True,
                              headers={"accept": "application/json", "referer": "https://www.csdn.net/"})
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("result_vos", [])
     return [{"title": strip_tags(r["title"]), "url": r["url"],
              "snippet": strip_tags(r.get("description", ""))[:300]}
@@ -753,7 +753,7 @@ def engine_openalex(ctx):
     status, body = retry_http_text("https://api.openalex.org/works?" + urllib.parse.urlencode(params),
                              timeout=ctx["timeout"], headers={"accept": "application/json"})
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body).get("results", [])
     out = []
     for r in items:
@@ -827,7 +827,7 @@ def engine_huggingface(ctx):
     status, body = retry_http_text("https://huggingface.co/api/models?" + urllib.parse.urlencode(params),
                              timeout=ctx["timeout"], headers={"accept": "application/json"})
     if status != 200:
-        raise RuntimeError(f"HTTP {status}")
+        raise _http_body_error(status, body)
     items = parse_json(body) or []
     out = []
     for r in items[: ctx["n"]]:

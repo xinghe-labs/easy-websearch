@@ -30,7 +30,13 @@ from urllib.request import (
     build_opener,
 )
 
-from netio import check_url, decode_body, private_network_allowed, should_bypass_proxy
+from netio import (
+    assert_public_resolution,
+    assert_public_url,
+    decode_body,
+    private_network_allowed,
+    should_bypass_proxy,
+)
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -127,12 +133,41 @@ def set_force_direct(on=True):
     _FORCE_DIRECT = bool(on)
 
 
+def _uses_proxy(url, direct=False):
+    """True when `url` will be tunnelled through HTTP(S)_PROXY rather than direct."""
+    if direct or _FORCE_DIRECT:
+        return False
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if should_bypass_proxy(host):
+        return False
+    return bool(
+        os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+        or os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy")
+    )
+
+
+def _guard_url(url, direct=False):
+    """Always check scheme + literal host; only resolve local DNS when direct.
+
+    Mirrors scripts/page.mjs: behind Clash fake-IP, V2Ray, or a corporate HTTP
+    proxy, local DNS often returns 127.0.0.1/198.18.x.x even though the proxy
+    resolves the public host remotely.
+    """
+    assert_public_url(url)
+    if not _uses_proxy(url, direct):
+        assert_public_resolution(url)
+
+
 class _GuardedRedirects(HTTPRedirectHandler):
     """Validate every redirect hop: a 302 to 169.254.169.254 must not slip by."""
 
+    def __init__(self, direct=False):
+        super().__init__()
+        self._direct = direct
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
         if not private_network_allowed():
-            check_url(newurl)
+            _guard_url(newurl, self._direct)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -140,7 +175,7 @@ def _opener(direct):
     # Explicit list type: pyright otherwise infers list[ProxyHandler] from the
     # first element and rejects appending the redirect/cookie handlers.
     handlers: list[BaseHandler] = [ProxyHandler({})] if direct else []
-    handlers.append(_GuardedRedirects())
+    handlers.append(_GuardedRedirects(direct))
     handlers.append(HTTPCookieProcessor(_COOKIE_JAR))
     return build_opener(*handlers)
 
@@ -167,9 +202,9 @@ def fetch_text(url, method="GET", headers=None, body=None, timeout=DEFAULT_TIMEO
     # the same check; keeping it local makes the urllib call site auditable.
     if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
         raise RuntimeError(f"disallowed URL scheme (want http/https): {url[:80]}")
-    check_url(url)
     direct = _FORCE_DIRECT or should_bypass_proxy(
         urllib.parse.urlsplit(url).hostname or "")
+    _guard_url(url, direct)
     merged = {
         "User-agent": UA,
         "Accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
@@ -669,9 +704,12 @@ def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
     if direct:
         set_force_direct(True)
     # Refuse to be a proxy into the caller's own network: `fetch
-    # http://127.0.0.1:6379/` used to be a working Redis probe.
+    # http://127.0.0.1:6379/` used to be a working Redis probe. Literal-host
+    # check runs unconditionally here (matching page.mjs); local DNS check runs
+    # inside fetch_text only when going direct so proxy fake-IP/poisoned DNS
+    # never blocks reader fallbacks.
     try:
-        check_url(url)
+        assert_public_url(url)
     except RuntimeError as e:
         return {"ok": False, "url": url, "error": str(e)}
 

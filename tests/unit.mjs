@@ -771,6 +771,8 @@ try {
     eq("cli: loadConfig 读取默认 lang", cfg.lang, "zh");
     const fromConfig = parseArgs(["q"]);
     eq("cli: parseArgs 合并 config 默认值", [fromConfig.n, fromConfig.lang], [7, "zh"]);
+    const overrideDefault = parseArgs(["q", "-n", "10"]);
+    eq("cli: 显式 -n 10 覆盖 config.n", overrideDefault.n, 10);
   } finally {
     if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
     else process.env.XDG_CONFIG_HOME = prevXdg;
@@ -818,6 +820,10 @@ try {
     routeAuto("async/await").engines, []);
   eq("routeAuto: DOI 保留完整 intlQuery 不截断 10.xxxx/",
     routeAuto("10.1038/nature14539").intlQuery, "10.1038/nature14539");
+  const brave422 = httpBodyError(422, JSON.stringify({
+    error: { code: "SUBSCRIPTION_TOKEN_INVALID", detail: "The provided API key is invalid", meta: { component: "authentication" } },
+  }));
+  eq("cooldown: Brave 422 invalid API key 归类为 auth", classifyFailure(brave422, 422), "auth");
 }
 
 // ── summary ──
