@@ -100,7 +100,7 @@ args = ["mcp-serve"]
 
 ### 方式 D：DeepSeek Harness / DSH（`~/.dsh/cordis.patch.yml` 或 `$DSH_HOME/cordis.patch.yml`）
 
-> **原生 DSH 插件（推荐）**：直接安装 **[dsh-websearch](https://github.com/xinghe-labs/dsh-websearch)**（`dsh plugin add github:xinghe-labs/dsh-websearch`），原生接入 `ctx.web`（接管内置 `web_search` / `web_fetch` + DSH 设置页可视化配置 + `deep_research`）。
+> **原生 DSH 插件（推荐）**：直接安装 **[dsh-easysearch](https://github.com/xinghe-labs/dsh-websearch)**（`dsh plugin add dsh-easysearch`），原生接入 `ctx.web`（接管内置 `web_search` / `web_fetch` + DSH 设置页可视化配置 + `deep_research`）。
 
 如需以 MCP 方式挂载，运行 `easy-websearch setup --all`（或 `easy-websearch setup --mcp --client dsh`）会自动把下面的全局补丁写入 `$DSH_HOME/cordis.patch.yml`（同时对 `web` / `desktop` / `headless` / `acp` / `sdk` 等全部 profile 生效，写前自动 `.bak` 备份）。手动配置示例：
 

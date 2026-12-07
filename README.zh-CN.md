@@ -166,7 +166,7 @@ args = ["mcp-serve"]
 
 **DeepSeek Harness / DSH（`~/.dsh/cordis.patch.yml`）：**
 
-> 推荐直接使用原生 DSH 插件 **[dsh-websearch](https://github.com/xinghe-labs/dsh-websearch)**（直接接管 `ctx.web` 的 `web_search` / `web_fetch` + 设置页可视化配置 + `deep_research`）：`dsh plugin add github:xinghe-labs/dsh-websearch`。
+> 推荐直接使用原生 DSH 插件 **[dsh-easysearch](https://github.com/xinghe-labs/dsh-websearch)**（直接接管 `ctx.web` 的 `web_search` / `web_fetch` + 设置页可视化配置 + `deep_research`）：`dsh plugin add dsh-easysearch`。
 > 如偏好 MCP 方式，可在 `cordis.patch.yml` 写入：
 
 ```yaml

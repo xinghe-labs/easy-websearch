@@ -99,7 +99,7 @@ args = ["mcp-serve"]
 
 ### DeepSeek Harness / DSH (`~/.dsh/cordis.patch.yml` or `$DSH_HOME/cordis.patch.yml`)
 
-> **Native DSH plugin (recommended)**: Install **[dsh-websearch](https://github.com/xinghe-labs/dsh-websearch)** (`dsh plugin add github:xinghe-labs/dsh-websearch`) to register directly on DSH's `ctx.web` (`web_search` / `web_fetch` takeover + Settings UI + `deep_research`).
+> **Native DSH plugin (recommended)**: Install **[dsh-easysearch](https://github.com/xinghe-labs/dsh-websearch)** (`dsh plugin add dsh-easysearch`) to register directly on DSH's `ctx.web` (`web_search` / `web_fetch` takeover + Settings UI + `deep_research`).
 
 For MCP wiring, `easy-websearch setup --all` (or `easy-websearch setup --mcp --client dsh`) inserts this home-level Cordis patch automatically (applied across all DSH profiles: `web`, `desktop`, `headless`, `acp`, `sdk`). Manual snippet:
 
