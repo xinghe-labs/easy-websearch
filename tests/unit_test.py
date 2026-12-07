@@ -27,11 +27,13 @@ from extra_engines import (  # noqa: E402
     zhihu_to_results,
 )
 from fuse import (  # noqa: E402
+    assess_confidence,
     assess_evidence_quality,
     dedupe_near_duplicates,
     diversify_by_domain,
     domain_of,
 )
+from http_io import strip_tags  # noqa: E402
 from identifiers import arxiv_identifier, doi_identifier, identify_query  # noqa: E402
 from netio import decode_body, is_public_address, parse_charset, should_bypass_proxy  # noqa: E402
 from page import (  # noqa: E402
@@ -48,6 +50,7 @@ from research import (  # noqa: E402
     build_parser as build_research_parser,
     compute_coverage,
     compute_cross_hits,
+    engine_statuses_from_evidence,
     filter_by_site,
 )
 from safe_text import (  # noqa: E402
@@ -940,6 +943,30 @@ ok("page: <p> 包裹的表格单元格保留 a | b | c",
    "特性 | Tokio | async-std" in _tbl_md and "调度 | 工作窃取 | 全局池" in _tbl_md)
 ok("page: Wikipedia Jump/60 languages 外壳被剥离",
    "Jump to content" not in _tbl_md and "60 languages" not in _tbl_md and "Afrikaans" not in _tbl_md)
+
+# 7) Multi-agent Round 1-3 regression tests
+_single_sub = [{
+    "subQuery": "SQLite WAL",
+    "engines": ["degoog", "examcp", "parallelmcp", "so360"],
+    "results": [
+        {"url": "https://sqlite.org/wal.html", "engines": ["degoog", "examcp"]},
+        {"url": "https://sqlite.org/pragma.html", "engines": ["parallelmcp", "so360"]},
+    ],
+}]
+_ev_statuses = engine_statuses_from_evidence(_single_sub)
+eq("research: 单子查询四引擎应聚合出 4 个引擎状态", len(_ev_statuses), 4)
+_ev_conf = assess_confidence(statuses=_ev_statuses, results=_single_sub[0]["results"])
+ok("research: 单子查询四引擎不误报 only 1 engine answered",
+   not any("only 1 engine" in n for n in _ev_conf["notes"]))
+eq("http: strip_tags 清除原始与实体编码 HTML 注释",
+   strip_tags("<b>Hi</b><!-- c --> &lt;!-- --&gt; World"), "Hi World")
+_ent_md = html_to_markdown("<p>A&nbsp;&ndash;&nbsp;B &times; 2 &middot; &para; &rarr; C</p>")
+ok("page: 常见命名 HTML 实体正确解码",
+   all(c in _ent_md for c in ("–", "×", "·", "¶", "→")) and "&para;" not in _ent_md)
+eq("routeAuto: 裸 owner/repo 路由到 github + deepwiki",
+   route_auto("anthropics/claude-code")["engines"], ["github", "deepwiki"])
+eq("routeAuto: 普通斜杠短语不误判为仓库",
+   route_auto("async/await")["engines"], [])
 
 # ── summary ──
 print(f"\n{passed} passed, {failed} failed")

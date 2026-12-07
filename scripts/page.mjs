@@ -210,7 +210,14 @@ let FORCE_DIRECT = process.env.EASY_WEB_SEARCH_DIRECT === "1";
 export function setForceDirect(on = true) { FORCE_DIRECT = !!on; }
 
 // -------------------------------------------------- html → markdown ----
-const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", mdash: "—", ldquo: "“", rdquo: "”", lsquo: "‘", rsquo: "’", hellip: "…", copy: "©" };
+const ENTITIES = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ",
+  mdash: "—", ndash: "–", middot: "·", bull: "•", para: "¶", sect: "§",
+  ldquo: "“", rdquo: "”", lsquo: "‘", rsquo: "’", laquo: "«", raquo: "»",
+  hellip: "…", copy: "©", reg: "®", trade: "™",
+  times: "×", divide: "÷", plusmn: "±", deg: "°", le: "≤", ge: "≥", ne: "≠", approx: "≈",
+  rarr: "→", larr: "←", uarr: "↑", darr: "↓",
+};
 function decodeEntities(s) {
   return s.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (m, e) => {
     if (ENTITIES[e]) return ENTITIES[e];
@@ -629,6 +636,12 @@ export async function fetchReadable(url, opts = {}) {
       headers: { accept: "text/plain" }, timeout: flags.timeout,
     });
     if (status === 200 && body && body.trim().length > 100) {
+      // Jina returns HTTP 200 even when the origin returned 404/410/5xx,
+      // prefixing `Warning: Target URL returned error 404: Not Found`.
+      const warn = body.slice(0, 600).match(/^Warning:\s*Target URL returned error\s+(404|410|451|5\d\d)\b[^\r\n]*/im);
+      if (warn) {
+        return { ok: false, url, error: warn[0].replace(/^Warning:\s*/i, "") };
+      }
       const rd = extractReaderDate(body);
       return {
         ok: true, via: "r.jina.ai", url, chars: body.length,

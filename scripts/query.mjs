@@ -80,7 +80,11 @@ function routeAuto(query) {
   const ident = identifyQuery(query);
   if (ident) return { engines: filterRoutedBySite(routeIdentifier(ident), query), intlQuery: extractIntlQuery(query) };
   const q = query.toLowerCase();
-  const repoQuery = /(github|gitee|开源仓库|源码|repo\b|open[- ]?source)/.test(q);
+  // An unambiguous bare `owner/repo` query (e.g. `anthropics/claude-code`,
+  // `tokio-rs/tokio`, `vercel/next.js`) — never slashes inside prose or dates.
+  const bareRepo = /^[a-z][a-z0-9-]{1,38}\/[a-z0-9_.-]{2,99}$/.test(q.trim())
+    && !/^(?:http|https|and\/or|yes\/no|true\/false|read\/write|input\/output|client\/server|async\/await|mac\/linux|win\/linux|node\/python)$/.test(q.trim());
+  const repoQuery = bareRepo || /(github|gitee|开源仓库|源码|repo\b|open[- ]?source)/.test(q);
   if (repoQuery) {
     add.push("github");
     // Gitee anonymous search is empty (engine-notes v1.9) — only route when tokened.
@@ -97,9 +101,9 @@ function routeAuto(query) {
   // "喝柠檬水能防癌".
   if (/(编程|代码|程序员|开发者|教程|报错|调试|\bbug\b|算法|面试|框架|源码|数据库|\bsql\b|docker|k8s|kubernetes|linux|\bgit\b|\bapi\b|\bsdk\b|javascript|typescript|python|\bjava\b|golang|\brust\b|\breact\b|\bvue\b|node\.?js|webpack|vite|\bcss\b|\bhtml\b|掘金|juejin|csdn|机器学习|深度学习|大模型|\bllm\b|模型部署|神经网络)/.test(q)) add.push("juejin", "csdn");
   if (/(huggingface|数据集|dataset|模型权重|safetensors)/.test(q)) add.push("huggingface");
-  // Repo Q&A: only when the query actually names an owner/repo.
-  if (/(github|仓库|源码|实现|架构|internals|architecture|codebase)/.test(q)
-      && /\b[\w.-]+\/[\w.-]+\b/.test(q)) add.push("deepwiki");
+  // Repo Q&A: when the query names an owner/repo (bare slug or with repo intent).
+  if (bareRepo || (/(github|仓库|源码|实现|架构|internals|architecture|codebase)/.test(q)
+      && /\b[\w.-]+\/[\w.-]+\b/.test(q))) add.push("deepwiki");
   // Library docs: a docs-ish ask about a library/API.
   if (/(文档|用法|怎么用|\bapi\b|\bdocs?\b|usage|教程)/.test(q)
       && /(python|javascript|typescript|rust|\bgo\b|\bjava\b|react|vue|node|tokio|npm|pip|docker|sql|redis|kafka|fastapi|django|flask|express|next\.?js)/.test(q)) add.push("context7");

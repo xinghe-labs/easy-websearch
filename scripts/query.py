@@ -104,10 +104,17 @@ def _route_keywords(query: str, env: dict | None = None) -> dict:
     """Keyword/topic routing — the path every non-identifier query takes."""
     add = []
     q = query.lower()
+    # An unambiguous bare `owner/repo` query (e.g. `anthropics/claude-code`,
+    # `tokio-rs/tokio`, `vercel/next.js`) — never slashes inside prose or dates.
+    q_stripped = q.strip()
+    bare_repo = bool(re.fullmatch(r"[a-z][a-z0-9-]{1,38}/[a-z0-9_.-]{2,99}", q_stripped)) and q_stripped not in {
+        "and/or", "yes/no", "true/false", "read/write", "input/output",
+        "client/server", "async/await", "mac/linux", "win/linux", "node/python",
+    }
     # A query naming a code host wants repos, not blog posts. "github 教程" used
     # to route juejin/csdn too and the first page was 掘金 articles about GitHub
     # instead of the repos themselves.
-    repo_query = bool(re.search(r"github|gitee|开源仓库|源码|repo\b|open[- ]?source", q))
+    repo_query = bare_repo or bool(re.search(r"github|gitee|开源仓库|源码|repo\b|open[- ]?source", q))
     if repo_query:
         add.append("github")
         # Gitee anonymous search is empty (engine-notes v1.9) — only route when tokened.
@@ -129,9 +136,9 @@ def _route_keywords(query: str, env: dict | None = None) -> dict:
         add.extend(["juejin", "csdn"])
     if re.search(r"huggingface|数据集|dataset|模型权重|safetensors", q):
         add.append("huggingface")
-    # Repo Q&A: only when the query actually names an owner/repo.
-    if re.search(r"github|仓库|源码|实现|架构|internals|architecture|codebase", q) \
-            and re.search(r"\b[\w.-]+/[\w.-]+\b", q):
+    # Repo Q&A: when the query names an owner/repo (bare slug or with repo intent).
+    if bare_repo or (re.search(r"github|仓库|源码|实现|架构|internals|architecture|codebase", q)
+                     and re.search(r"\b[\w.-]+/[\w.-]+\b", q)):
         add.append("deepwiki")
     # Library docs: a docs-ish ask about a library/API.
     if re.search(r"文档|用法|怎么用|\bapi\b|\bdocs?\b|usage|教程", q) \

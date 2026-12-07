@@ -242,7 +242,11 @@ function decodeEntities(s) {
     return m;
   });
 }
-const stripTags = (s) => decodeEntities(s.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim();
+const stripTags = (s) =>
+  decodeEntities(String(s || "").replace(/<!--[\s\S]*?-->/g, "").replace(/<[^>]*>/g, ""))
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 export {
   UA, DESCRIPTIVE_UA, DEFAULT_TIMEOUT, storeCookies, cookieHeader, proxyConnect,
   setForceDirect, shouldBypassProxyUrl, httpStatusError, httpBodyError,

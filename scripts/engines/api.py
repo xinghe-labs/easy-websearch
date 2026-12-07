@@ -767,12 +767,23 @@ def engine_openalex(ctx):
 
 def engine_crossref(ctx):
     query = ctx.get("intl_query") or ctx["query"]
-    params = {"query": query, "rows": str(min(ctx["n"], 10))}
-    status, body = retry_http_text("https://api.crossref.org/works?" + urllib.parse.urlencode(params),
-                             timeout=ctx["timeout"], headers={"accept": "application/json"})
-    if status != 200:
-        raise RuntimeError(f"HTTP {status}")
-    items = parse_json(body).get("message", {}).get("items", [])
+    ident = identify_query(query)
+    items = []
+    if ident and ident.get("kind") == "doi":
+        doi_url = f"https://api.crossref.org/works/{urllib.parse.quote(ident['id'], safe='')}"
+        status, body = retry_http_text(doi_url, timeout=ctx["timeout"],
+                                       headers={"accept": "application/json"})
+        if status == 200:
+            msg = parse_json(body).get("message")
+            if isinstance(msg, dict):
+                items = [msg]
+    if not items:
+        params = {"query": query, "rows": str(min(ctx["n"], 10))}
+        status, body = retry_http_text("https://api.crossref.org/works?" + urllib.parse.urlencode(params),
+                                       timeout=ctx["timeout"], headers={"accept": "application/json"})
+        if status != 200:
+            raise RuntimeError(f"HTTP {status}")
+        items = parse_json(body).get("message", {}).get("items", [])
     out = []
     for r in items:
         title = (r.get("title") or [""])[0]

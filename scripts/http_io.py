@@ -235,5 +235,7 @@ def http_text_final(url: str, headers: dict | None = None,
 
 
 def strip_tags(s):
-    s = re.sub(r"<[^>]*>", "", s or "")
-    return re.sub(r"\s+", " ", html.unescape(s)).strip()
+    text = re.sub(r"<!--[\s\S]*?-->", "", s or "")
+    text = re.sub(r"<[^>]*>", "", text)
+    text = re.sub(r"<!--[\s\S]*?-->", "", html.unescape(text))
+    return re.sub(r"\s+", " ", text).strip()

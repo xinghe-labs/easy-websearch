@@ -77,7 +77,7 @@ function parseStage(argv) {
     return null;
   }
   if (!args.query) {
-    console.error(USAGE_HINT + "\nRun with --help for details.");
+    console.error("Error: query is required\n" + USAGE_HINT + "\nRun with --help for details.");
     process.exit(2);
   }
   // --fast is for quick lookups: its pool is small but the scrapers rotate
@@ -330,11 +330,12 @@ function renderStage(args, ctx, statuses, allEngines) {
 
   const answered = statuses.filter((st) => st.ok);
   const failedEngines = statuses.filter((st) => !st.ok).map((st) => st.name);
+  const skippedEngines = allEngines.filter((st) => st.skipped).map((st) => st.name);
   const allFailed = answered.length === 0;
-  // How far should the caller trust this set? Cheap explainable rules over the
-  // engines that answered and the domains that survived — the tool never hides
-  // results, it just says how thin the evidence is.
-  const confidence = assessConfidence({ statuses: allEngines, results: fused });
+  // How far should the caller trust this set? Assess over engines actually
+  // attempted on this request so cooldown-skipped engines do not contradict
+  // `engines_failed` (matching search.py).
+  const confidence = assessConfidence({ statuses, results: fused });
 
   if (args.json) {
     const engines = allEngines.map(function (st) {
@@ -361,6 +362,7 @@ function renderStage(args, ctx, statuses, allEngines) {
       all_failed: allFailed,
       engines_ok: answered.map((st) => st.name),
       engines_failed: failedEngines,
+      ...(skippedEngines.length ? { engines_skipped: skippedEngines } : {}),
       // kind/reset_ms let a caller tell "quota exhausted, retry in 2m" from
       // "captcha wall, try another engine" without parsing English.
       engines: engines,

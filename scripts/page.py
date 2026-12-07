@@ -210,9 +210,14 @@ def fetch_text(url, method="GET", headers=None, body=None, timeout=DEFAULT_TIMEO
 
 # ------------------------------------------------- html -> markdown ----
 _ENTITIES = {
-    "amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'", "nbsp": " ",
-    "mdash": "—", "ldquo": "“", "rdquo": "”", "lsquo": "‘", "rsquo": "’",
-    "hellip": "…", "copy": "©",
+    "amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'",
+    "nbsp": " ", "ensp": " ", "emsp": " ", "thinsp": " ",
+    "mdash": "—", "ndash": "–", "middot": "·", "bull": "•", "para": "¶", "sect": "§",
+    "ldquo": "“", "rdquo": "”", "lsquo": "‘", "rsquo": "’", "laquo": "«", "raquo": "»",
+    "hellip": "…", "copy": "©", "reg": "®", "trade": "™",
+    "times": "×", "divide": "÷", "plusmn": "±", "deg": "°",
+    "le": "≤", "ge": "≥", "ne": "≠", "approx": "≈",
+    "rarr": "→", "larr": "←", "uarr": "↑", "darr": "↓",
 }
 
 
@@ -730,6 +735,15 @@ def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
         status, body, _ = fetch_text(f"https://r.jina.ai/{url}",
                                      headers={"accept": "text/plain"}, timeout=timeout)
         if status == 200 and body and len(body.strip()) > 100:
+            # Jina returns HTTP 200 even when the origin returned 404/410/5xx,
+            # prefixing `Warning: Target URL returned error 404: Not Found`.
+            warn = re.search(
+                r"^Warning:\s*Target URL returned error\s+(404|410|451|5\d\d)\b[^\r\n]*",
+                body[:600], re.I | re.M,
+            )
+            if warn:
+                return {"ok": False, "url": url,
+                        "error": re.sub(r"^Warning:\s*", "", warn.group(0), flags=re.I)}
             rd = _extract_reader_date(body)
             out = {"ok": True, "via": "r.jina.ai", "url": url,
                    "chars": len(body), "truncated": len(body) > max_chars,

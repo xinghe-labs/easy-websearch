@@ -418,7 +418,9 @@ async function engineSo360(ctx) {
       const tops = results.slice(0, ctx.n);
       const urls = await resolveSo360Links(tops.map((r) => r.url), ctx.timeout);
       tops.forEach((r, i) => { r.url = urls[i]; });
-      return tops;
+      // Drop 360's own AI/search redirect pages (`ai.so.com/search/...`) that
+      // are SERP chrome rather than external web pages.
+      return tops.filter((r) => !/^https?:\/\/(?:ai|www|m)\.so\.com\/(?:search|s)\b/i.test(r.url));
     } catch (e) { lastErr = e; }
   }
   throw lastErr;

@@ -150,6 +150,27 @@ def compute_coverage(evidence):
     return coverage
 
 
+def engine_statuses_from_evidence(evidence):
+    """Per-engine statuses for `assess_confidence`, aggregated across sub-queries.
+
+    Passing one entry per sub-query made `max_searches=1` claim "only 1 engine
+    answered" even when four engines corroborated the hits.
+    """
+    seen = []
+    seen_set = set()
+    for sr in evidence or []:
+        for name in (sr or {}).get("engines") or ():
+            if name not in seen_set:
+                seen_set.add(name)
+                seen.append(name)
+        for r in (sr or {}).get("results", []) or []:
+            for name in r.get("engines") or ():
+                if name not in seen_set:
+                    seen_set.add(name)
+                    seen.append(name)
+    return [{"name": name, "ok": True} for name in seen]
+
+
 # ─────────────────────────────── sub-query generation ──
 def _default_sub_queries(q):
     subs = [q]
@@ -431,7 +452,7 @@ def main(argv=None):
     quality = fuse.assess_evidence_quality(evidence=evidence, cross_hits=cross_hits,
                                            fetch_stats={"failures": budget["fetch_failures"]})
     confidence = fuse.assess_confidence(
-        statuses=[{"ok": bool(e.get("results")), "name": e.get("subQuery")} for e in evidence],
+        statuses=engine_statuses_from_evidence(evidence),
         results=[r for e in evidence for r in e.get("results", [])],
     )
 
@@ -457,19 +478,25 @@ def main(argv=None):
         print(json.dumps(evidence_pack, ensure_ascii=False, indent=2))
     else:
         notes = f" — {'；'.join(quality['notes'])}" if quality["notes"] else ""
+        sub_label = (f"{len(evidence)}/{len(sub_queries)}"
+                     if len(evidence) < len(sub_queries) else str(len(evidence)))
         print(f"═══ research: {question} ═══")
-        print(f"子查询 {len(sub_queries)} 个 · 搜索 {budget['searches']} 次 · 抓取 {budget['fetches']} 页 · "
+        print(f"子查询 {sub_label} 个 · 搜索 {budget['searches']} 次 · 抓取 {budget['fetches']} 页 · "
               f"缓存命中 {budget['cache_hits']} · 交叉命中 {len(cross_hits)} 个 URL")
         print(f"证据质量: {quality['level']}（{quality['sources']} 个来源 / {quality['domains']} 个域名 / "
               f"{quality['fetched']} 页正文）{notes}\n")
         for sr in evidence:
             print(f"── {sr['subQuery']} ──")
-            for r in sr.get("results", [])[:5]:
+            all_res = sr.get("results", [])
+            shown = all_res[:5]
+            for r in shown:
                 fetched = " 📄已抓取" if r.get("fetched") else (" ⚠抓取失败" if r.get("fetch_error") else "")
                 print(f"  {r['title']}")
                 print(f"    {r['url']}  [{', '.join(r.get('engines', []))}]{fetched}")
                 if r.get("snippet"):
                     print(f"    {safe_text.truncate_text(r['snippet'], 120)}")
+            if len(all_res) > len(shown):
+                print(f"  …（其余 {len(all_res) - len(shown)} 条略，加 --json 查看全部）")
         if cross_hits:
             print("\n── 交叉命中（多引擎共同认可）──")
             for c in cross_hits[:5]:

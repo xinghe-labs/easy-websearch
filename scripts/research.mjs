@@ -165,6 +165,22 @@ function computeCoverage(evidence) {
   return coverage;
 }
 
+/**
+ * Per-engine statuses for `assessConfidence`, aggregated across sub-queries.
+ * Passing one entry per sub-query made `max_searches: 1` claim "only 1 engine
+ * answered" even when four engines corroborated the hits.
+ */
+function engineStatusesFromEvidence(evidence) {
+  const seen = new Set();
+  for (const sr of evidence || []) {
+    for (const name of (sr && sr.engines) || []) seen.add(name);
+    for (const r of (sr && sr.results) || []) {
+      for (const name of (r && r.engines) || []) seen.add(name);
+    }
+  }
+  return [...seen].map((name) => ({ name, ok: true }));
+}
+
 
 // ────────────────────────────────────────────── CLI ──
 const USAGE = 'Usage: node scripts/research.mjs "question" [--queries "q1,q2,q3"] [--depth 2] [--lang zh] [--since 7d] [--engine ddg,bing] [--site example.com] [--exclude-site foo.com] [--max-searches 8] [--max-fetches 12] [--excerpt-chars 2000] [--no-cache] [--json]';
@@ -444,7 +460,7 @@ async function main() {
   // ─────────────────────────────────────────── output ──
   const quality = assessEvidenceQuality({ evidence, crossHits, fetchStats: { failures: budget.fetch_failures } });
   const confidence = assessConfidence({
-    statuses: evidence.map(e => ({ ok: (e.results || []).length > 0, name: e.subQuery })),
+    statuses: engineStatusesFromEvidence(evidence),
     results: evidence.flatMap(e => e.results || []),
   });
   const evidencePack = {
@@ -467,18 +483,25 @@ async function main() {
   if (flags.json) {
     console.log(JSON.stringify(evidencePack, null, 2));
   } else {
+    const subLabel = evidence.length < subQueries.length
+      ? `${evidence.length}/${subQueries.length}`
+      : `${evidence.length}`;
     console.log(`═══ research: ${question} ═══`);
-    console.log(`子查询 ${subQueries.length} 个 · 搜索 ${budget.searches} 次 · 抓取 ${budget.fetches} 页 · 缓存命中 ${budget.cache_hits} · 交叉命中 ${crossHits.length} 个 URL`);
+    console.log(`子查询 ${subLabel} 个 · 搜索 ${budget.searches} 次 · 抓取 ${budget.fetches} 页 · 缓存命中 ${budget.cache_hits} · 交叉命中 ${crossHits.length} 个 URL`);
     console.log(`证据质量: ${quality.level}（${quality.sources} 个来源 / ${quality.domains} 个域名 / ${quality.fetched} 页正文）${quality.notes.length ? ` — ${quality.notes.join("；")}` : ""}\n`);
     for (const sr of evidence) {
       console.log(`── ${sr.subQuery} ──`);
-      for (const r of (sr.results || []).slice(0, 5)) {
+      const shown = (sr.results || []).slice(0, 5);
+      for (const r of shown) {
         console.log(`  ${r.title}`);
         let fetched = "";
         if (r.fetched) fetched = " 📄已抓取";
         else if (r.fetch_error) fetched = " ⚠抓取失败";
         console.log(`    ${r.url}  [${r.engines.join(", ")}]${fetched}`);
         if (r.snippet) console.log(`    ${truncateText(r.snippet, 120)}`);
+      }
+      if ((sr.results || []).length > shown.length) {
+        console.log(`  …（其余 ${sr.results.length - shown.length} 条略，加 --json 查看全部）`);
       }
     }
     if (crossHits.length) {
@@ -502,4 +525,5 @@ if (isEntryScript(import.meta.url)) await main();
 
 export {
   parseCli, filterBySite, attachFetchResults, computeCrossHits, computeCoverage,
+  engineStatusesFromEvidence,
 };

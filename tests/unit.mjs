@@ -5,9 +5,11 @@
  * Exit 0 = all pass, 1 = any failure.
  */
 import { routeAuto, looksLikeJunk, normalizeUrl, extractIntlQuery, searxngBaseAndAuth, arxivQueryParams, httpBodyError, shouldBypassProxyUrl, ENGINES } from "../scripts/search.mjs";
-import { domainOf, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQuality } from "../scripts/fuse.mjs";
+import { domainOf, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQuality, assessConfidence } from "../scripts/fuse.mjs";
 import { truncateText, estimateTokens, redactSecrets, fenceUntrusted, smartTruncate, stripForgedMarkers } from "../scripts/safe-text.mjs";
-import { parseCli, filterBySite, attachFetchResults, computeCrossHits, computeCoverage } from "../scripts/research.mjs";
+import { parseCli, filterBySite, attachFetchResults, computeCrossHits, computeCoverage, engineStatusesFromEvidence } from "../scripts/research.mjs";
+import { stripTags } from "../scripts/http.mjs";
+import { htmlToMarkdown } from "../scripts/page.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
@@ -790,6 +792,30 @@ try {
   eq("research: --depth 0 不回退为 2", rCli.flags.depth, 0);
   eq("research: --site / --exclude-site 支持逗号分隔",
     [rCli.flags.site, rCli.flags.excludeSite], [["a.com", "b.com"], ["x.com", "y.com"]]);
+
+  // Multi-agent Round 1-3 regression tests
+  const singleSub = [{
+    subQuery: "SQLite WAL",
+    engines: ["degoog", "examcp", "parallelmcp", "so360"],
+    results: [
+      { url: "https://sqlite.org/wal.html", engines: ["degoog", "examcp"] },
+      { url: "https://sqlite.org/pragma.html", engines: ["parallelmcp", "so360"] },
+    ],
+  }];
+  const statuses = engineStatusesFromEvidence(singleSub);
+  eq("research: 单子查询四引擎应聚合出 4 个引擎状态", statuses.length, 4);
+  const conf = assessConfidence({ statuses, results: singleSub[0].results });
+  ok("research: 单子查询四引擎不误报 only 1 engine answered",
+    !conf.notes.some((n) => /only 1 engine/.test(n)));
+  eq("http: stripTags 清除原始与实体编码 HTML 注释",
+    stripTags("<b>Hi</b><!-- c --> &lt;!-- --&gt; World"), "Hi World");
+  const entMd = htmlToMarkdown("<p>A&nbsp;&ndash;&nbsp;B &times; 2 &middot; &para; &rarr; C</p>");
+  ok("page: 常见命名 HTML 实体正确解码",
+    entMd.includes("–") && entMd.includes("×") && entMd.includes("·") && entMd.includes("¶") && entMd.includes("→") && !entMd.includes("&para;"));
+  eq("routeAuto: 裸 owner/repo 路由到 github + deepwiki",
+    routeAuto("anthropics/claude-code").engines, ["github", "deepwiki"]);
+  eq("routeAuto: 普通斜杠短语不误判为仓库",
+    routeAuto("async/await").engines, []);
 }
 
 // ── summary ──

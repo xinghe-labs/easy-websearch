@@ -561,12 +561,25 @@ async function engineCrossref(ctx) {
   // Vertical engines index English — prefer the extracted ASCII run when
   // routing supplied one, but never rewrite the general-web query.
   const q = ctx.intlQuery || ctx.query;
-  const params = new URLSearchParams({ query: q, rows: String(Math.min(ctx.n, 10)) });
-  const { status, body, retryAfterMs } = await retryFetch(`https://api.crossref.org/works?${params}`, {
-    timeout: ctx.timeout, headers: { accept: "application/json" },
-  });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
-  const items = parseJson(body)?.message?.items || [];
+  const ident = identifyQuery(q);
+  let items = [];
+  if (ident && ident.kind === "doi") {
+    const { status, body } = await retryFetch(`https://api.crossref.org/works/${encodeURIComponent(ident.id)}`, {
+      timeout: ctx.timeout, headers: { accept: "application/json" },
+    });
+    if (status === 200) {
+      const msg = parseJson(body)?.message;
+      if (msg && typeof msg === "object") items = [msg];
+    }
+  }
+  if (items.length === 0) {
+    const params = new URLSearchParams({ query: q, rows: String(Math.min(ctx.n, 10)) });
+    const { status, body, retryAfterMs } = await retryFetch(`https://api.crossref.org/works?${params}`, {
+      timeout: ctx.timeout, headers: { accept: "application/json" },
+    });
+    if (status !== 200) throw httpStatusError(status, retryAfterMs);
+    items = parseJson(body)?.message?.items || [];
+  }
   return items.map((r) => {
     const title = (r.title || [])[0] || "";
     const url = r.URL || (r.DOI ? `https://doi.org/${r.DOI}` : "");

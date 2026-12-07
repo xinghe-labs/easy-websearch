@@ -368,6 +368,7 @@ def render(fused, statuses, all_engines, confidence, ctx, args):
     """Print the ranked list (or JSON) and set the exit code."""
     answered = [st for st in statuses if st["ok"]]
     failed_engines = [st["name"] for st in statuses if not st["ok"]]
+    skipped_engines = [st["name"] for st in all_engines if st.get("skipped")]
     all_failed = not answered
 
     if args.json:
@@ -381,6 +382,7 @@ def render(fused, statuses, all_engines, confidence, ctx, args):
             # results; the caller decides what a "low" is worth.
             "engines_ok": [st["name"] for st in answered],
             "engines_failed": failed_engines,
+            **({"engines_skipped": skipped_engines} if skipped_engines else {}),
             "engines": [{k: s[k] for k in ("name", "ok", "count", "ms", "error", "note", "kind") if k in s}
                         | ({"reset_ms": s["reset_ms"]} if s.get("reset_ms") else {})
                         | ({"attempts": s["attempts"]} if s.get("attempts", 0) > 1 else {})

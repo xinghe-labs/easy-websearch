@@ -489,7 +489,9 @@ def engine_so360(ctx):
             tops = results[: ctx["n"]]
             for r, u in zip(tops, _resolve_so360_links([r["url"] for r in tops], ctx["timeout"]), strict=False):
                 r["url"] = u
-            return tops
+            # Drop 360's own AI/search redirect pages (`ai.so.com/search/...`)
+            # that are SERP chrome rather than external web pages.
+            return [r for r in tops if not re.match(r"https?://(?:ai|www|m)\.so\.com/(?:search|s)\b", r["url"], re.I)]
         except (RuntimeError, urllib.error.URLError, OSError) as e:
             last_err = e
     if last_err is None:  # unreachable — the loop always runs ≥ 1 variant

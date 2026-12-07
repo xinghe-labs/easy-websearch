@@ -116,6 +116,7 @@ const TOOLS = [
         probe: { type: "boolean", description: "Live-test every engine instead of reporting configuration only" },
         direct: { type: "boolean", description: "With probe: bypass the proxy (answers \"would this work without my proxy?\")" },
       },
+      required: [],
     },
   },
 ];
