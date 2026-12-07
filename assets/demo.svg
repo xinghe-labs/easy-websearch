@@ -1,27 +1,35 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="480" viewBox="0 0 900 480" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="670" viewBox="0 0 940 670" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13">
 <rect width="100%" height="100%" rx="10" fill="#0d1117"/>
 <rect width="100%" height="36" rx="10" fill="#161b22"/>
 <rect y="26" width="100%" height="10" fill="#161b22"/>
 <circle cx="18" cy="18" r="6" fill="#ff5f57"/>
 <circle cx="40" cy="18" r="6" fill="#febc2e"/>
 <circle cx="62" cy="18" r="6" fill="#28c840"/>
-<text x="450" text-anchor="middle" y="23" fill="#8b949e">easy-websearch — real output</text>
-<text x="24" y="60" fill="#7ee787" xml:space="preserve">$ node scripts/search.mjs &quot;大模型 本地部署&quot; --lang zh -n 3</text>
-<text x="24" y="82" fill="#e6edf3" xml:space="preserve"></text>
-<text x="24" y="104" fill="#8b949e" xml:space="preserve">engines:</text>
-<text x="24" y="126" fill="#ffa198" xml:space="preserve">  ddg: FAILED (timeout) in 5417ms</text>
-<text x="24" y="148" fill="#79c0ff" xml:space="preserve">  bing: 6 results in 541ms</text>
-<text x="24" y="170" fill="#e6edf3" xml:space="preserve"></text>
-<text x="24" y="192" fill="#e6edf3" xml:space="preserve">1. 大（汉语文字）_百度百科</text>
-<text x="24" y="214" fill="#e6edf3" xml:space="preserve">   https://baike.baidu.com/item/%E5%A4%A7/34128</text>
-<text x="24" y="236" fill="#e6edf3" xml:space="preserve">   大（拼音：dà、dài、tài）是汉语一级通用规范汉字（常用字）。 此字始见于商代甲骨文及商代金文，其古字形像一个正面站立的人。 …</text>
-<text x="24" y="258" fill="#d2a8ff" xml:space="preserve">   [bing]</text>
-<text x="24" y="280" fill="#e6edf3" xml:space="preserve">2. 大 dà、dài、tài - 汉典</text>
-<text x="24" y="302" fill="#e6edf3" xml:space="preserve">   https://www.zdic.net/hans/%E5%A4%A7</text>
-<text x="24" y="324" fill="#e6edf3" xml:space="preserve">   书证 大，天大地大人亦大，故大象人形。 古文大也，籀文介，改古文亦象人形。 凡大人、大夫、太子、太君，皆尊词 —— 《说文》 …</text>
-<text x="24" y="346" fill="#d2a8ff" xml:space="preserve">   [bing]</text>
-<text x="24" y="368" fill="#e6edf3" xml:space="preserve">3. 大的意思,大的解释,大的拼音,大的部首,大的笔顺-汉语国学</text>
-<text x="24" y="390" fill="#e6edf3" xml:space="preserve">   https://www.hanyuguoxue.com/zidian/zi-22823</text>
-<text x="24" y="412" fill="#e6edf3" xml:space="preserve">   大是多音字，拼音是dà、dài、tài，大字共3画，部首是大部，本页介绍大字的意思，大的详细解释，大的读音、笔顺，还包括大的翻译 …</text>
-<text x="24" y="434" fill="#d2a8ff" xml:space="preserve">   [bing]</text>
+<text x="470" text-anchor="middle" y="23" fill="#8b949e">easy-websearch v0.2.5 — real output (zero API keys)</text>
+<text x="24" y="62" fill="#7ee787" xml:space="preserve">$ easy-websearch search &quot;大模型 本地部署&quot; --lang zh -n 3</text>
+<text x="24" y="92" fill="#8b949e" xml:space="preserve">engines:</text>
+<text x="24" y="114" fill="#ffa198" xml:space="preserve">  baidu: FAILED (baidu anti-bot page (security verification)) in 1179ms</text>
+<text x="24" y="136" fill="#79c0ff" xml:space="preserve">  bing: 6 results in 1788ms</text>
+<text x="24" y="158" fill="#79c0ff" xml:space="preserve">  ddg: 6 results in 1254ms</text>
+<text x="24" y="180" fill="#79c0ff" xml:space="preserve">  degoog: 3 results in 2465ms</text>
+<text x="24" y="202" fill="#79c0ff" xml:space="preserve">  examcp: 3 results in 694ms</text>
+<text x="24" y="224" fill="#8b949e" xml:space="preserve">  mwmbl: 0 results in 1173ms [reachable, no hits for this query]</text>
+<text x="24" y="246" fill="#79c0ff" xml:space="preserve">  parallelmcp: 3 results in 1261ms</text>
+<text x="24" y="268" fill="#79c0ff" xml:space="preserve">  so360: 3 results in 1186ms</text>
+<text x="24" y="290" fill="#ffa198" xml:space="preserve">  sogouweb: FAILED (sogou anti-bot page (captcha) — retry later) in 328ms</text>
+<text x="24" y="312" fill="#79c0ff" xml:space="preserve">  juejin: 3 results in 391ms</text>
+<text x="24" y="334" fill="#79c0ff" xml:space="preserve">  csdn: 3 results in 875ms</text>
+<text x="24" y="364" fill="#e3b341" xml:space="preserve">confidence: high — 2 engines failed (blocked); 3/3 hits confirmed by 2+ engines</text>
+<text x="24" y="396" fill="#f0f6fc" font-weight="600" xml:space="preserve">1. 大模型本地部署完全指南：2026 工具选型、优缺点对比与实操流程 - 掘金</text>
+<text x="24" y="418" fill="#58a6ff" xml:space="preserve">   https://juejin.cn/post/7688988203790614528</text>
+<text x="24" y="440" fill="#8b949e" xml:space="preserve">   把大模型装到自己电脑里 2026 年了，大模型不再是云端的&quot;黑盒&quot;——你完全可以在自己的笔记本或台式机上跑 …</text>
+<text x="24" y="460" fill="#d2a8ff" xml:space="preserve">   [bing, ddg, degoog]</text>
+<text x="24" y="488" fill="#f0f6fc" font-weight="600" xml:space="preserve">2. 大模型本地部署保姆级教程!三种方法教会你如何部署~-csdn博客</text>
+<text x="24" y="510" fill="#58a6ff" xml:space="preserve">   https://blog.csdn.net/2401_85373898/article/details/142737208</text>
+<text x="24" y="532" fill="#8b949e" xml:space="preserve">   本文分享大模型本地部署基础知识，介绍按推理和使用方式的分类，如CPU与GPU部署、源码与应用部署 …</text>
+<text x="24" y="552" fill="#d2a8ff" xml:space="preserve">   [bing, ddg, degoog]</text>
+<text x="24" y="580" fill="#f0f6fc" font-weight="600" xml:space="preserve">3. 本地部署大模型完全指南：从 Ollama 到 vLLM - Ashark&apos;s Blogs</text>
+<text x="24" y="602" fill="#58a6ff" xml:space="preserve">   https://asharca.github.io/deploy-local-llm</text>
+<text x="24" y="624" fill="#8b949e" xml:space="preserve">   把大模型跑在自己机器上，好处是隐私、离线、零 API 成本、可深度定制。难点在于：选哪个工具、需要什么硬件 …</text>
+<text x="24" y="644" fill="#d2a8ff" xml:space="preserve">   [bing, ddg, parallelmcp]</text>
 </svg>
