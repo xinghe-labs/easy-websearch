@@ -5,6 +5,7 @@ Keep the assertion matrix in lockstep with the node file: the same 55 checks
 must pass in both runtimes (see tests/parity.sh). Network-free.
 Run: python3 tests/unit_test.py
 """
+import argparse
 import json
 import os
 import re
@@ -66,6 +67,7 @@ from search import (  # noqa: E402
     _looks_like_junk,
     _searxng_base_and_auth,
     build_key_pools,
+    build_query,
     load_config,
     normalize_url,
     parse_args,
@@ -711,6 +713,13 @@ _, _site_args = parse_args(["q", "--site", "a.com,b.com", "--site", " c.com ",
                             "--exclude-site", "x.com,y.com"])
 eq("cli: --site 逗号 + 重复参数", _site_args.site, ["a.com", "b.com", "c.com"])
 eq("cli: --exclude-site 逗号 + 重复参数", _site_args.exclude_site, ["x.com", "y.com"])
+eq("query: 单 --site 保持裸 site:",
+   build_query(argparse.Namespace(query="q", site=["a.com"], exclude_site=[])), "q site:a.com")
+eq("query: 多 --site 使用 OR 分组",
+   build_query(argparse.Namespace(query="q", site=["nextjs.org", "react.dev"], exclude_site=["spam.com"])),
+   "q (site:nextjs.org OR site:react.dev) -site:spam.com")
+_r_or = route_auto("rust github 教程 (site:github.com OR site:juejin.cn)")["engines"]
+ok("routeAuto: 括号内多 site: OR 保留匹配垂直源", "github" in _r_or and "csdn" not in _r_or)
 _r_args = build_research_parser().parse_args(
     ["q", "--max-fetches", "0", "--depth", "0", "--site", "a.com,b.com",
      "--exclude-site", "x.com,y.com"]

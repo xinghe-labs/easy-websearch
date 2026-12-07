@@ -12,9 +12,12 @@ from identifiers import identify_query
 
 def build_query(args):
     q = " ".join(args.query) if isinstance(args.query, list) else args.query
-    for s in args.site:
-        q += f" site:{s}"
-    for s in args.exclude_site:
+    sites = [s for s in (args.site or []) if s]
+    if len(sites) == 1:
+        q += f" site:{sites[0]}"
+    elif len(sites) > 1:
+        q += " (" + " OR ".join(f"site:{s}" for s in sites) + ")"
+    for s in args.exclude_site or []:
         q += f" -site:{s}"
     return q.strip()
 
@@ -62,7 +65,7 @@ def _domain_overlaps(a: str, b: str) -> bool:
 
 def _filter_routed_by_site(engines: list[str], query: str) -> list[str]:
     sites, excluded = [], []
-    for m in re.finditer(r"(?:^|\s)(-?)site:([^\s]+)", str(query or ""), re.I):
+    for m in re.finditer(r"(?:^|[\s(])(-?)site:([^\s)]+)", str(query or ""), re.I):
         d = _norm_domain(m.group(2))
         if not d:
             continue

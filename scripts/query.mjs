@@ -7,8 +7,10 @@ import{  identifyQuery } from "./identifiers.mjs";
 
 function buildQuery(args) {
   let q = args.query;
-  for (const s of args.site) q += ` site:${s}`;
-  for (const s of args.excludeSite) q += ` -site:${s}`;
+  const sites = (args.site || []).filter(Boolean);
+  if (sites.length === 1) q += ` site:${sites[0]}`;
+  else if (sites.length > 1) q += ` (${sites.map((s) => `site:${s}`).join(" OR ")})`;
+  for (const s of args.excludeSite || []) q += ` -site:${s}`;
   return q.trim();
 }
 function extractIntlQuery(query) {
@@ -55,7 +57,7 @@ function domainOverlaps(a, b) {
 function filterRoutedBySite(engines, query) {
   const sites = [];
   const excluded = [];
-  for (const m of String(query || "").matchAll(/(?:^|\s)(-?)site:([^\s]+)/gi)) {
+  for (const m of String(query || "").matchAll(/(?:^|[\s(])(-?)site:([^\s)]+)/gi)) {
     const d = normDomain(m[2]);
     if (!d) continue;
     (m[1] ? excluded : sites).push(d);

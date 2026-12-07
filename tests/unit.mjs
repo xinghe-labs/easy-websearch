@@ -14,6 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { arxivIdentifier, doiIdentifier, identifyQuery } from "../scripts/identifiers.mjs";
+import { buildQuery } from "../scripts/query.mjs";
 import { loadConfig, parseArgs } from "../scripts/cli.mjs";
 import { classifyFailure, parseResetDelay, parseKeyList } from "../scripts/cooldown.mjs";
 import { decodeBody, isPublicAddress, parseCharset, shouldBypassProxy } from "../scripts/netio.mjs";
@@ -777,6 +778,12 @@ try {
     "--exclude-site", "x.com,y.com"]);
   eq("cli: --site 逗号 + 重复参数", siteArgs.site, ["a.com", "b.com", "c.com"]);
   eq("cli: --exclude-site 逗号 + 重复参数", siteArgs.excludeSite, ["x.com", "y.com"]);
+  eq("query: 单 --site 保持裸 site:", buildQuery({ query: "q", site: ["a.com"], excludeSite: [] }), "q site:a.com");
+  eq("query: 多 --site 使用 OR 分组", buildQuery({ query: "q", site: ["nextjs.org", "react.dev"], excludeSite: ["spam.com"] }),
+    "q (site:nextjs.org OR site:react.dev) -site:spam.com");
+  ok("routeAuto: 括号内多 site: OR 保留匹配垂直源",
+    routeAuto("rust github 教程 (site:github.com OR site:juejin.cn)").engines.includes("github") &&
+    !routeAuto("rust github 教程 (site:github.com OR site:juejin.cn)").engines.includes("csdn"));
   const rCli = parseCli(["q", "--max-fetches", "0", "--depth", "0", "--site", "a.com,b.com",
     "--exclude-site", "x.com,y.com"]);
   eq("research: --max-fetches 0 不回退为 12", rCli.flags.maxFetches, 0);
