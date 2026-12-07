@@ -26,6 +26,7 @@ from extra_engines import (  # noqa: E402
     zhihu_filter,
     zhihu_to_results,
 )
+from fetch import build_parser as build_fetch_parser  # noqa: E402
 from fuse import (  # noqa: E402
     assess_confidence,
     assess_evidence_quality,
@@ -675,10 +676,18 @@ if _node:
     for _t in next(m["result"]["tools"] for m in _msgs if m.get("id") == 2):
         _tools[_t["name"]] = _t
     _dr = _tools["deep_research"]["inputSchema"]["properties"]
-    for _key in ("since", "max_searches", "max_fetches", "engines", "site", "exclude_site", "direct"):
+    for _key in ("since", "max_searches", "max_fetches", "engines", "site", "exclude_site", "direct",
+                 "no_cache", "excerpt_chars", "timeout"):
         ok("mcp: deep_research schema has " + _key, _key in _dr)
-    ok("mcp: read_page schema has direct",
-       "direct" in _tools["read_page"]["inputSchema"]["properties"])
+    _ws = _tools["web_search"]["inputSchema"]["properties"]
+    for _key in ("no_cooldown", "no_dedupe", "max_per_domain", "timeout"):
+        ok("mcp: web_search schema has " + _key, _key in _ws)
+    _rp = _tools["read_page"]["inputSchema"]["properties"]
+    ok("mcp: read_page schema has direct", "direct" in _rp)
+    ok("mcp: read_page schema has timeout", "timeout" in _rp)
+    _es = _tools["engine_status"]["inputSchema"]
+    ok("mcp: engine_status schema has clear_cooldown", "clear_cooldown" in _es["properties"])
+    eq("mcp: engine_status required is empty", _es["required"], [])
     # A missing required argument must be a tool error (isError), not a normal
     # "successful" text result the client will render as an answer.
     _miss = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
@@ -688,6 +697,27 @@ if _node:
     _msg2 = [json.loads(_line) for _line in _proc2.stdout.splitlines() if _line.strip()]
     _res2 = next(m["result"] for m in _msg2 if m.get("id") == 9)
     ok("mcp: web_search missing query → isError", _res2.get("isError") is True)
+
+# ── fetch/research CLI: URL after flags, help, and typo rejection ──
+_scripts_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
+_fetch_args = build_fetch_parser().parse_args(
+    ["--timeout", "10", "--allow-private", "https://example.com"])
+eq("fetch: flag before URL keeps the URL", _fetch_args.url, "https://example.com")
+eq("fetch: --timeout seconds", _fetch_args.timeout, 10)
+eq("fetch: --allow-private parsed", _fetch_args.allow_private, True)
+_fetch_help = subprocess.run(
+    [sys.executable, os.path.join(_scripts_dir, "fetch.py"), "--help"],
+    capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+eq("fetch: --help exits 0", _fetch_help.returncode, 0)
+ok("fetch: --help prints usage", "usage:" in (_fetch_help.stdout or "").lower())
+_fetch_bogus = subprocess.run(
+    [sys.executable, os.path.join(_scripts_dir, "fetch.py"), "--bogus"],
+    capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+eq("fetch: unknown flag exits 2", _fetch_bogus.returncode, 2)
+_research_bogus = subprocess.run(
+    [sys.executable, os.path.join(_scripts_dir, "research.py"), "q", "--bogus-flag"],
+    capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+eq("research: unknown flag exits 2", _research_bogus.returncode, 2)
 
 # ── cli.py: config file defaults + comma-separated site filters ──
 import tempfile  # noqa: E402

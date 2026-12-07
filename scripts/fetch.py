@@ -4,7 +4,7 @@
 Zero dependencies (stdlib only). Python >= 3.9. Mirrors scripts/fetch.mjs.
 
 Usage:
-  python3 fetch.py <url> [--json] [--timeout 15] [--max-chars 20000] [--direct]
+  python3 fetch.py <url> [--json] [--timeout 15] [--max-chars 20000] [--direct] [--allow-private]
 
 Strategy (reliability-first), implemented in page.py so research.py shares
 exactly the same chain:
@@ -16,14 +16,15 @@ Always exits 0 with --json and reports {"ok": false} instead of crashing.
 """
 import argparse
 import json
+import os
 import sys
 
 import page
 from safe_text import ensure_utf8_stdio, fence_untrusted
 
 
-def main() -> None:
-    ensure_utf8_stdio()
+def build_parser() -> argparse.ArgumentParser:
+    """Import-safe parser: importing this module must never parse a foreign argv."""
     p = argparse.ArgumentParser(description="easy-websearch fetch: URL → Markdown")
     p.add_argument("url")
     p.add_argument("--json", action="store_true")
@@ -31,7 +32,18 @@ def main() -> None:
     p.add_argument("--max-chars", type=int, default=20000)
     p.add_argument("--direct", action="store_true",
                    help="ignore HTTP(S)_PROXY for this request")
-    args = p.parse_args()
+    p.add_argument("--allow-private", action="store_true",
+                   help="allow localhost/private addresses (SSRF guard off for this request)")
+    return p
+
+
+def main() -> None:
+    ensure_utf8_stdio()
+    args = build_parser().parse_args()
+    # The SSRF guard reads this env var at call time; setting it here keeps the
+    # flag scoped to this process.
+    if args.allow_private:
+        os.environ["EASY_WEB_SEARCH_ALLOW_PRIVATE"] = "1"
 
     out = page.fetch_readable(args.url, timeout=args.timeout,
                               max_chars=args.max_chars, direct=args.direct)

@@ -60,6 +60,10 @@ const TOOLS = [
         days: { type: "number", description: "Time window in days (same as since, legacy form)" },
         fast: { type: "boolean", description: "Small pool, short timeout — for quick lookups" },
         direct: { type: "boolean", description: "Bypass proxy for all engines" },
+        no_cooldown: { type: "boolean", description: "Ignore the failure cooldown for this run" },
+        no_dedupe: { type: "boolean", description: "Keep near-duplicate hits that would be collapsed" },
+        max_per_domain: { type: "number", description: "Cap hits per site in the head of the list (default 3, 0 = off)", minimum: 0, maximum: 50, default: 3 },
+        timeout: { type: "number", description: "Per-engine timeout in seconds (default 8)", minimum: 1, maximum: 60 },
       },
       required: ["query"],
     },
@@ -76,6 +80,7 @@ const TOOLS = [
         url: { type: "string", description: "The URL to read" },
         max_chars: { type: "number", description: "Max content length (default 8000)", default: 8000 },
         direct: { type: "boolean", description: "Bypass proxy for page fetch" },
+        timeout: { type: "number", description: "Page fetch timeout in seconds (default 15)", minimum: 1, maximum: 60 },
       },
       required: ["url"],
     },
@@ -100,6 +105,9 @@ const TOOLS = [
         direct: { type: "boolean", description: "Bypass proxy for all requests" },
         max_searches: { type: "number", description: "Search budget (default 8)", default: 8 },
         max_fetches: { type: "number", description: "Page-fetch budget (default 12)", default: 12 },
+        no_cache: { type: "boolean", description: "Ignore the page cache for this run" },
+        excerpt_chars: { type: "number", description: "Characters of page text kept per fetched page (default 2000)", minimum: 200, maximum: 20000, default: 2000 },
+        timeout: { type: "number", description: "Per-engine timeout in seconds (default 8)", minimum: 1, maximum: 60 },
       },
       required: ["question"],
     },
@@ -115,6 +123,7 @@ const TOOLS = [
       properties: {
         probe: { type: "boolean", description: "Live-test every engine instead of reporting configuration only" },
         direct: { type: "boolean", description: "With probe: bypass the proxy (answers \"would this work without my proxy?\")" },
+        clear_cooldown: { type: "boolean", description: "Clear the failure-cooldown state before reporting (runs doctor --clear-cooldown)" },
       },
       required: [],
     },
@@ -169,7 +178,8 @@ function pushSites(cliArgs, flag, value) {
 
 async function toolWebSearch(args) {
   const { query, lang, n = 10, engines: engineFilter, days = 0, direct = false,
-    site, exclude_site: excludeSite, since, fast } = args;
+    site, exclude_site: excludeSite, since, fast,
+    no_cooldown: noCooldown, no_dedupe: noDedupe, max_per_domain: maxPerDomain, timeout } = args;
   if (!query || typeof query !== "string") return errorResult("Error: `query` is required");
 
   const cliArgs = [query, "--json", "-n", String(Math.min(Math.max(Number(n) || 10, 1), 50))];
@@ -181,6 +191,15 @@ async function toolWebSearch(args) {
   pushFlag(cliArgs, "--engine", engineFilter);
   if (fast) cliArgs.push("--fast");
   if (direct) cliArgs.push("--direct");
+  if (noCooldown) cliArgs.push("--no-cooldown");
+  if (noDedupe) cliArgs.push("--no-dedupe");
+  // 0 is a real value here ("off"), not "unset".
+  if (maxPerDomain !== undefined && maxPerDomain !== null) {
+    cliArgs.push("--max-per-domain", String(Math.min(Math.max(Number(maxPerDomain) || 0, 0), 50)));
+  }
+  if (timeout !== undefined && timeout !== null) {
+    cliArgs.push("--timeout", String(Math.min(Math.max(Number(timeout) || 1, 1), 60)));
+  }
 
   const { code, stdout, stderr, timedOut } = await runCli("search.mjs", cliArgs);
   if (timedOut) return errorResult("Error: search timed out after 90s");
@@ -194,24 +213,32 @@ async function toolWebSearch(args) {
 }
 
 async function toolReadPage(args) {
-  const { url, max_chars = 8000, direct = false } = args;
+  const { url, max_chars = 8000, direct = false, timeout } = args;
   if (!url || typeof url !== "string") return errorResult("Error: `url` is required");
   const cap = Math.min(Math.max(Number(max_chars) || 8000, 500), 60_000);
   const cliArgs = [url, "--json", "--max-chars", String(cap)];
   if (direct) cliArgs.push("--direct");
+  if (timeout !== undefined && timeout !== null) {
+    cliArgs.push("--timeout", String(Math.min(Math.max(Number(timeout) || 1, 1), 60)));
+  }
   const { stdout, timedOut } = await runCli("fetch.mjs", cliArgs);
   if (timedOut) return errorResult("Error: page fetch timed out after 90s");
   let payload;
   try { payload = JSON.parse(stdout); } catch { return errorResult("Error: page fetch produced no output"); }
   if (!payload.ok) return errorResult(`Failed: ${payload.error || "unknown error"}`);
   // `content` is already fenced by fetch.mjs — the caller sees where the
-  // page's words begin and end.
-  return textResult(payload.content);
+  // page's words begin and end. The one-line metadata header sits OUTSIDE that
+  // fence, so provenance stays trusted while the page body does not.
+  const header = `[via ${payload.via} · ${payload.chars} chars` +
+    `${payload.truncated ? ` (truncated to ${cap})` : ""}` +
+    `${payload.date ? ` · ${payload.date_kind || "dated"} ${payload.date}` : ""}]\n`;
+  return textResult(header + payload.content);
 }
 
 async function toolDeepResearch(args) {
   const { question, queries, depth = 2, lang, since, engines: engineFilter, site,
-    exclude_site: excludeSite, direct = false, max_searches: maxSearches, max_fetches: maxFetches } = args;
+    exclude_site: excludeSite, direct = false, max_searches: maxSearches, max_fetches: maxFetches,
+    no_cache: noCache, excerpt_chars: excerptChars, timeout } = args;
   if (!question || typeof question !== "string") return errorResult("Error: `question` is required");
   const cliArgs = [question, "--json", "--depth", String(Math.min(Math.max(Number(depth) || 2, 1), 5))];
   pushFlag(cliArgs, "--queries", queries);
@@ -225,6 +252,13 @@ async function toolDeepResearch(args) {
   // 0 is a real budget (search-only, no page fetches), not "unset".
   if (maxFetches !== undefined && maxFetches !== null) {
     cliArgs.push("--max-fetches", String(Math.min(Math.max(Number(maxFetches) || 0, 0), 30)));
+  }
+  if (noCache) cliArgs.push("--no-cache");
+  if (excerptChars !== undefined && excerptChars !== null) {
+    cliArgs.push("--excerpt-chars", String(Math.min(Math.max(Number(excerptChars) || 200, 200), 20000)));
+  }
+  if (timeout !== undefined && timeout !== null) {
+    cliArgs.push("--timeout", String(Math.min(Math.max(Number(timeout) || 1, 1), 60)));
   }
 
   const { code, stdout, stderr, timedOut } = await runCli("research.mjs", cliArgs, { timeoutMs: 300_000 });
@@ -268,6 +302,14 @@ function staticEngineInventory() {
 }
 
 async function toolEngineStatus(args = {}) {
+  if (args.clear_cooldown) {
+    const { stdout } = await runCli("doctor.mjs", ["--clear-cooldown"]);
+    // Clearing without a probe is the cheap "unstick a benched engine" path.
+    if (!args.probe) {
+      return textResult(JSON.stringify(
+        { cleared: true, message: stdout.trim(), ...staticEngineInventory() }, null, 2));
+    }
+  }
   if (!args.probe) {
     return textResult(JSON.stringify(staticEngineInventory(), null, 2));
   }

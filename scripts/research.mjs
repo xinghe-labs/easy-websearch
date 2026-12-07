@@ -183,7 +183,12 @@ function engineStatusesFromEvidence(evidence) {
 
 
 // ────────────────────────────────────────────── CLI ──
-const USAGE = 'Usage: node scripts/research.mjs "question" [--queries "q1,q2,q3"] [--depth 2] [--lang zh] [--since 7d] [--engine ddg,bing] [--site example.com] [--exclude-site foo.com] [--max-searches 8] [--max-fetches 12] [--excerpt-chars 2000] [--no-cache] [--json]';
+const USAGE = 'Usage: node scripts/research.mjs "question" [--queries "q1,q2,q3"] [--depth 2] [--lang zh] [--since 7d] [--engine ddg,bing] [--site example.com] [--exclude-site foo.com] [--max-searches 8] [--max-fetches 12] [--timeout 8] [--excerpt-chars 2000] [--no-cache] [--json] [--direct]';
+const VALUE_FLAGS = new Set([
+  "--queries", "--depth", "--lang", "--since", "--engine", "--site", "--exclude-site",
+  "--max-searches", "--max-fetches", "--timeout", "--excerpt-chars",
+]);
+const KNOWN_FLAGS = new Set([...VALUE_FLAGS, "--no-cache", "--json", "--direct", "--help", "-h"]);
 
 function newFlags() {
   return {
@@ -219,6 +224,16 @@ function parseCli(argv) {
     // --help must never be treated as a question: it would launch a full
     // research run against the literal word "--help".
     if (a === "--help" || a === "-h") { console.log(USAGE); return null; }
+    // Same validation contract as `search`: reject a typo before any network
+    // call, and never let a value flag swallow the next flag as its value.
+    if (a.startsWith("-") && a !== "-" && !KNOWN_FLAGS.has(a)) {
+      console.error(`Unknown option: ${a}\n${USAGE}\nRun with --help for details.`);
+      process.exit(2);
+    }
+    if (VALUE_FLAGS.has(a) && (i + 1 >= argv.length || argv[i + 1].startsWith("-"))) {
+      console.error(`Missing value for option: ${a}\n${USAGE}`);
+      process.exit(2);
+    }
     if (a === "--queries") flags.queries = argv[++i] || "";
     else if (a === "--depth") flags.depth = parseNonNegInt(argv[++i], 2);
     else if (a === "--lang") flags.lang = argv[++i] || "";
@@ -280,7 +295,7 @@ async function main() {
   if (!parsed) return;
   const { flags, question } = parsed;
   if (!question) {
-    console.error(USAGE);
+    console.error(`Error: question is required\n${USAGE}`);
     process.exit(2);
   }
 

@@ -10,6 +10,7 @@ import { truncateText, estimateTokens, redactSecrets, fenceUntrusted, smartTrunc
 import { parseCli, filterBySite, attachFetchResults, computeCrossHits, computeCoverage, engineStatusesFromEvidence } from "../scripts/research.mjs";
 import { stripTags } from "../scripts/http.mjs";
 import { htmlToMarkdown } from "../scripts/page.mjs";
+import { parseFetchArgs } from "../scripts/fetch.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
@@ -571,10 +572,20 @@ const mcpTools = await mcpToolsList();
 const toolByName = {};
 for (const tool of mcpTools) toolByName[tool.name] = tool;
 const drProps = toolByName.deep_research.inputSchema.properties;
-for (const key of ["since", "max_searches", "max_fetches", "engines", "site", "exclude_site", "direct"]) {
+for (const key of ["since", "max_searches", "max_fetches", "engines", "site", "exclude_site", "direct",
+  "no_cache", "excerpt_chars", "timeout"]) {
   ok(`mcp: deep_research schema has ${key}`, key in drProps);
 }
-ok("mcp: read_page schema has direct", "direct" in toolByName.read_page.inputSchema.properties);
+const wsProps = toolByName.web_search.inputSchema.properties;
+for (const key of ["no_cooldown", "no_dedupe", "max_per_domain", "timeout"]) {
+  ok(`mcp: web_search schema has ${key}`, key in wsProps);
+}
+const rpProps = toolByName.read_page.inputSchema.properties;
+ok("mcp: read_page schema has direct", "direct" in rpProps);
+ok("mcp: read_page schema has timeout", "timeout" in rpProps);
+const esSchema = toolByName.engine_status.inputSchema;
+ok("mcp: engine_status schema has clear_cooldown", "clear_cooldown" in esSchema.properties);
+eq("mcp: engine_status required is empty", esSchema.required, []);
 
 // A missing required argument must be a tool error (isError), not a normal
 // "successful" text result the client will happily render as an answer.
@@ -670,6 +681,26 @@ try {
     !installedFiles.some((f) => /__pycache__|\.ruff_cache|\.(pyc|pyo)$/.test(f)));
 } finally {
   fs.rmSync(setupTmp, { recursive: true, force: true });
+}
+
+// ── fetch/research CLI: URL after flags, help, and typo rejection ──
+{
+  const fetchParsed = parseFetchArgs(["--timeout", "10", "--allow-private", "https://example.com"]);
+  eq("fetch: flag before URL keeps the URL", fetchParsed.url, "https://example.com");
+  eq("fetch: --timeout converts seconds to ms", fetchParsed.timeout, 10000);
+  eq("fetch: --allow-private parsed", fetchParsed.allowPrivate, true);
+  const fetchHelp = spawnSync(process.execPath,
+    [path.join(repoRoot, "scripts", "fetch.mjs"), "--help"], { encoding: "utf8" });
+  eq("fetch: --help exits 0", fetchHelp.status, 0);
+  ok("fetch: --help prints Usage", /Usage:/.test(fetchHelp.stdout || ""));
+  const fetchBogus = spawnSync(process.execPath,
+    [path.join(repoRoot, "scripts", "fetch.mjs"), "--bogus"], { encoding: "utf8" });
+  eq("fetch: unknown flag exits 2", fetchBogus.status, 2);
+  ok("fetch: unknown flag names the option", /Unknown option: --bogus/.test(fetchBogus.stderr || ""));
+  const researchBogus = spawnSync(process.execPath,
+    [path.join(repoRoot, "scripts", "research.mjs"), "q", "--bogus-flag"], { encoding: "utf8" });
+  eq("research: unknown flag exits 2", researchBogus.status, 2);
+  ok("research: unknown flag names the option", /Unknown option: --bogus-flag/.test(researchBogus.stderr || ""));
 }
 
 // ── dogfooding regressions (Node/Python parity) ──

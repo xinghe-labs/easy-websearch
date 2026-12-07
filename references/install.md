@@ -21,13 +21,20 @@ loudly instead of silently.
 
 `web_search` accepts `query`, `lang`, `n`, `engines`, `site`, `exclude_site`
 (comma-separated or repeated), `since` (same windows as the CLI), `days`,
-`fast`, `direct`. `read_page` accepts `url`, `max_chars`, `direct`.
-`deep_research` accepts `question`, `queries`, `depth`, `lang`, `since`,
-`engines`, `site`, `exclude_site`, `direct`, `max_searches`, `max_fetches`
-(`0` = search only, no page fetches). `engine_status` is a static inventory of
-keys and cooldowns;
+`fast`, `direct`, `no_cooldown`, `no_dedupe`, `max_per_domain` (`0` = off), and
+`timeout` (seconds, 1–60). `read_page` accepts `url`, `max_chars`, `direct`,
+and `timeout` (seconds, 1–60). On success, the fenced page text is preceded by
+a one-line metadata header outside the fence, e.g.
+`[via direct · 8123 chars · published 2026-01-15]` (the `truncated to <n>` part
+appears only when `max_chars` cut the page). `deep_research` accepts `question`,
+`queries`, `depth`, `lang`, `since`, `engines`, `site`, `exclude_site`, `direct`,
+`max_searches`, `max_fetches` (`0` = search only, no page fetches), `no_cache`,
+`excerpt_chars` (200–20000), and `timeout` (seconds, 1–60).
+`engine_status` is a static inventory of keys and cooldowns;
 pass `probe: true` to run a live check of every engine (add `direct: true` to
-answer "would this work without my proxy?").
+answer "would this work without my proxy?"), or `clear_cooldown: true` to reset
+the failure-cooldown state first (with `probe: true` the probe runs after the
+clear).
 
 ```json
 {"mcpServers":{"easy-websearch":{"command":"node","args":["<path>/server.mjs"]}}}
