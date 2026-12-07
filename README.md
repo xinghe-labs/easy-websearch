@@ -8,6 +8,7 @@
 [![npm](https://img.shields.io/npm/v/easy-websearch)](https://www.npmjs.com/package/easy-websearch)
 [![npm downloads](https://img.shields.io/npm/dw/easy-websearch)](https://www.npmjs.com/package/easy-websearch)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2F9E4F.svg)](LICENSE)
+[![LINUX DO](https://img.shields.io/badge/LINUX_DO-Community-1F2937)](https://linux.do/)
 ![Node](https://img.shields.io/badge/Node-%E2%89%A518-3C873A)
 ![Python](https://img.shields.io/badge/Python-%E2%89%A53.9-3776AB)
 
@@ -290,6 +291,10 @@ easy-websearch doctor --direct          # test without HTTP(S)_PROXY
 - **Runtime**: **Node ≥ 18** (`scripts/*.mjs`, MCP server, global CLI) or **Python ≥ 3.9** (`scripts/*.py`) — zero third-party packages.
 - **Time windows (`--since` / `--days`)**: Applied natively by 17 engines (including `bing`, `ddg`, `baidu`, `sogouweb`, `so360`, `brave`, `tavily`, `serper`, `exa`, `bocha`, `searxng`, `zhihu`, `yandex`, etc.); engines without a native time parameter still run and explicitly report `time window not applied by this engine`.
 - **Scraped engines**: HTML scrapers (`ddg`, `bing`, `baidu`, `sogouweb`, `so360`) can encounter anti-bot challenges on datacenter IPs; they fail soft and other engines cover automatically.
+
+## Community
+
+This project recognizes and supports the open-source sharing spirit of the [LINUX DO](https://linux.do/) community. Feedback, bug reports, and contributions are welcome via GitHub Issues or on [LINUX DO](https://linux.do/).
 
 ## License
 

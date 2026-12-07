@@ -8,6 +8,7 @@
 [![npm](https://img.shields.io/npm/v/easy-websearch)](https://www.npmjs.com/package/easy-websearch)
 [![npm downloads](https://img.shields.io/npm/dw/easy-websearch)](https://www.npmjs.com/package/easy-websearch)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2F9E4F.svg)](LICENSE)
+[![LINUX DO](https://img.shields.io/badge/LINUX_DO-Community-1F2937)](https://linux.do/)
 ![Node](https://img.shields.io/badge/Node-%E2%89%A518-3C873A)
 ![Python](https://img.shields.io/badge/Python-%E2%89%A53.9-3776AB)
 
@@ -283,6 +284,10 @@ easy-websearch doctor --direct          # 测试脱离代理直连是否可达
 - **代理环境**：自动读取 `HTTPS_PROXY` / `HTTP_PROXY`（Node 内置 HTTP CONNECT 隧道），同时国内引擎（百度/搜狗/360/CSDN）与局域网自建 SearXNG 自动绕过代理直连；加 `--direct` 强制全直连。
 - **Windows 说明**：若 `python3` 触发微软商店空壳请使用 `python`；全部 Python 脚本已自动强制 UTF-8 输出，并兼容带 UTF-8 BOM 的 `config.json` 与 `cooldowns.json`。
 - **时间窗口说明**：`--since` / `--days` 由 17 个引擎原生执行（含 `bing`、`ddg`、`baidu`、`sogouweb`、`so360`、`brave`、`tavily`、`serper`、`exa`、`bocha`、`searxng`、`zhihu`、`yandex` 等）；其余无时间参数的引擎照常运行并在 `note` 中如实注明 `time window not applied by this engine`。
+
+## 社区致谢
+
+本项目认可并支持 [LINUX DO](https://linux.do/) 社区的开源分享精神，感谢社区提供的技术交流与项目展示平台。欢迎在 GitHub Issues 或 [LINUX DO](https://linux.do/) 交流使用体验与改进建议。
 
 ## 许可证
 
