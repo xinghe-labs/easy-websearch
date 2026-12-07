@@ -11,14 +11,27 @@ name: unit-parity
 
 on:
   push:
-    paths: ["scripts/**", "tests/**"]
+    paths: ["scripts/**", "tests/**", "bin/**", "server.mjs", "package.json", ".github/workflows/unit-parity.yml"]
   pull_request:
-    paths: ["scripts/**", "tests/**"]
+    paths: ["scripts/**", "tests/**", "bin/**", "server.mjs", "package.json", ".github/workflows/unit-parity.yml"]
   workflow_dispatch: {}
 
 jobs:
   parity:
-    runs-on: ubuntu-latest
+    name: parity (${{ matrix.os }}, py ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.9"
+          - os: ubuntu-latest
+            python: "3.12"
+          - os: macos-latest
+            python: "3.12"
+          - os: windows-latest
+            python: "3.12"
     permissions:
       contents: read
     steps:
@@ -30,6 +43,7 @@ jobs:
           node-version: 20
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Run parity matrix (both runtimes)
+        shell: bash
         run: bash tests/parity.sh

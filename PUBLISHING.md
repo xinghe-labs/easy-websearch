@@ -43,49 +43,112 @@ the GitHub username.
 ### ComposioHQ/awesome-claude-skills PR entry
 
 > - [easy-websearch](https://github.com/xinghe-labs/easy-websearch) —
->   Multi-engine web search, URL-to-Markdown page reader, and deep-research
->   evidence pack skill + MCP server + CLI. Zero API keys required (9 keyless
->   engines out of the box, 74 engines total with optional keys and intent
->   routing), RRF fusion, failure cooldowns, and zero dependencies (Node ≥18 or
->   Python ≥3.9 stdlib). Cross-OS (macOS / Linux / Windows / WSL) and Chinese-source
->   optimized.
+>   Zero-dependency multi-engine web search, code-preserving URL-to-Markdown
+>   reader, and deep-research evidence pack (Agent Skill + MCP server + CLI).
+>   Works with zero API keys (9 keyless engines out of the box, 74 total with
+>   optional keys & intent routing), RRF fusion, failure cooldowns, and
+>   one-command deployment (`npm i -g easy-websearch && easy-websearch setup --all`)
+>   for Claude Code, Claude Desktop, Cursor, Codex, OpenCode, and Gemini CLI.
 
-Suggested PR title: `Add easy-websearch (multi-engine web search skill + MCP server)`
+Suggested PR title: `Add easy-websearch (multi-engine web search skill + MCP server + CLI)`
 
-### Announcement post — r/ClaudeAI / X (EN)
+### Announcement post — r/ClaudeAI / r/LocalLLaMA (EN)
 
-> **I built a zero-dependency web-search skill + MCP server for AI coding agents — 9 keyless engines out of the box, 74 total**
+> **I built a zero-dependency web search + page reader + deep research tool for AI coding agents — 9 keyless engines out of the box, one-command Skill + MCP deploy**
 >
-> Most search skills bind to one engine and one API key, then die the moment
-> that endpoint rate-limits or blocks them. `easy-websearch` runs 9 keyless
-> engines by default (DuckDuckGo, Bing, Baidu, Exa MCP, Parallel MCP, and more),
-> automatically routes technical/academic queries to vertical engines (GitHub,
-> arXiv, npm, PyPI, StackExchange, DeepWiki, Context7), fuses results with
-> Reciprocal Rank Fusion, and benches failing engines on a typed cooldown so
-> one bad provider never kills a search.
+> Most search skills or MCP servers bind to one provider and one paid API key,
+> then break the moment they hit a rate limit or anti-bot wall.
 >
-> - **One package, three shapes**: Agent Skill (`npx skills add xinghe-labs/easy-websearch`), stdio MCP server (`server.mjs` with `web_search` / `read_page` / `deep_research` / `engine_status`), or global CLI (`npm i -g easy-websearch`)
-> - **Multi-agent**: works in Claude Code, Codex CLI, Pi, OpenCode, Cursor, Gemini CLI (`setup.mjs` auto-detects all of them)
-> - **Zero deps, cross-OS**: Node ≥18 or Python ≥3.9 stdlib only — tested on macOS, Linux, Windows (PowerShell/Git Bash/WSL), and minimal containers
-> - **URL → clean Markdown + deep research**: multi-fallback page reader (direct + reader fallbacks, 5 MB cap, prompt-injection fencing) and multi-round evidence packs with cross-hit & quality gating
-> - **Optional keys scale it to 74 engines** (Brave, Tavily, Serper, Exa, Firecrawl, Bocha, Metaso, SearXNG, multi-key rotation)
+> `easy-websearch` (`v0.2.5`) is MIT-licensed, zero-dependency (Node ≥18 or
+> Python ≥3.9 stdlib only), and gives your coding agent **74 catalogued
+> engines** with **9 keyless engines working out of the box** (DuckDuckGo,
+> Bing, Baidu, Sogou, 360, Mwmbl, Degoog, Exa MCP, Parallel MCP) plus automatic
+> intent routing for GitHub, DeepWiki, arXiv, Crossref/DOI, OpenAlex, Wikipedia,
+> Hacker News, etc.
+>
+> **30-second one-command deploy (Skill + MCP + CLI):**
+> ```bash
+> npm install -g easy-websearch && easy-websearch setup --all
+> ```
+> Or preview without writing a single file first: `easy-websearch setup --list`
+>
+> What `setup --all` does:
+> - Auto-detects installed Skill dirs & MCP configs for **Claude Code, Claude Desktop, Cursor, Codex CLI, OpenCode, and Gemini CLI**
+> - Auto-creates `.bak` backups before updating JSON/TOML (never touches other servers or corrupt configs; `--uninstall` cleans up cleanly)
+> - Runs an offline 4-tool MCP handshake (`web_search`, `read_page`, `deep_research`, `engine_status`) + engine health check
+>
+> Highlights:
+> - **RRF fusion + typed cooldowns**: every hit is attributed to its engines; failing providers cool down independently without killing the search
+> - **Code-preserving page reader (`read_page` / `fetch`)**: 5-step fallback chain (direct → Exa MCP → Parallel MCP → Firecrawl → Jina), preserves `<pre><code>` fences & indentation, 5 MB cap, SSRF guard, and prompt-injection fencing
+> - **Deep research (`deep_research` / `research`)**: multi-round sub-queries, 6h page cache, cross-hit corroboration, and quality gating
+> - **Cross-OS**: tested in CI on Linux, macOS, and Windows (PowerShell / Git Bash / WSL)
+>
+> Repo: https://github.com/xinghe-labs/easy-websearch
+> Usage guide: https://github.com/xinghe-labs/easy-websearch/blob/main/docs/USAGE.md
+
+### Short post — X / Twitter (EN)
+
+> Shipped `easy-websearch` v0.2.5 — a zero-dependency web search + Markdown reader + deep research tool for Claude Code, Cursor, Codex, OpenCode & Gemini CLI.
+>
+> One command sets up CLI + Skill + MCP (with `.bak` backups):
+> `npm i -g easy-websearch && easy-websearch setup --all`
+>
+> - 9 keyless engines out of the box (74 total w/ optional keys)
+> - RRF fusion + per-engine attribution + failure cooldowns
+> - Preserves `<pre><code>` blocks & tables, SSRF + prompt-injection fenced
+> - Node ≥18 or Python ≥3.9 stdlib only
 >
 > https://github.com/xinghe-labs/easy-websearch
 
-### 宣传帖 — 掘金 / V2EX（中文）
+### 宣传帖 — V2EX（分享创造）/ Linux.do（中文）
 
-> **给 AI 编程 agent 做了个零依赖、免 key 开箱即用的多引擎搜索 + 网页读取 + 深度研究工具（Skill / MCP / CLI 三合一）**
+> **标题：开源了一个零依赖 AI 搜索工具 easy-websearch：9 个免 Key 引擎开箱即用，一条命令自动配齐 Claude / Codex / Cursor / OpenCode / Gemini 的 Skill + MCP**
 >
-> 市面上的搜索 skill 大多绑死一个引擎、要配一个付费 key，被限流或反爬就全灭。
-> `easy-websearch` 内置 74 个引擎，默认 **9 个免 Key 引擎开箱即用**（DuckDuckGo、Bing、百度、搜狗、360、Exa MCP、Parallel MCP 等），还会按查询意图自动路由 GitHub / arXiv / npm / PyPI / 掘金 / CSDN 等垂直源；多源结果用 RRF 融合排序、标注来源与交叉印证，单引擎故障自动分级冷却降级。
+> 平时用 Claude Code / Codex / Cursor / OpenCode 写代码时，内置搜索要么限流、要么搜不到中文技术资料，市面上的搜索 MCP/Skill 又大多绑死一个付费 API Key。
 >
-> - **一包三形态**：支持 Agent Skill（`npx skills add xinghe-labs/easy-websearch`）、标准 stdio MCP 服务（`web_search` / `read_page` / `deep_research` / `engine_status`）、全局 CLI（`npm i -g easy-websearch`）
-> - **多 Agent 与多系统兼容**：Claude Code / Codex CLI / Pi / OpenCode / Cursor / Gemini CLI 通用；macOS / Linux / Windows（PowerShell / Git Bash / WSL）/ 容器均可用
-> - **零第三方依赖**：纯 Node ≥18 或 Python ≥3.9 标准库双实现，不装任何 npm/pip 包
-> - **网页正文抓取 + 深度研究**：多链路抓取转 Markdown（带 5 MB 体积上限、表格保留、防注入围栏）与多轮证据包质量门控
-> - **中文与网络环境优化**：`cn-zh` / `zh-CN` 区域调优，国内直连可用，有代理自动走 `HTTPS_PROXY`（Node 内置 CONNECT 隧道）
+> 于是做了 **easy-websearch**（MIT 开源，刚发 `v0.2.5`），特点是**零第三方依赖、免 Key 开箱可用、一包三形态（Skill + MCP + CLI）**：
 >
-> https://github.com/xinghe-labs/easy-websearch
+> **30 秒一键部署（macOS / Linux / Git Bash / PowerShell 7+）：**
+> ```bash
+> npm install -g easy-websearch && easy-websearch setup --all
+> ```
+> （Windows 自带 PowerShell 5.1 分两行跑：`npm.cmd install -g easy-websearch` → `easy-websearch.cmd setup --list` 预览后跑 `--all`）
+>
+> **这条命令会自动做什么：**
+> - 自动探测本机已安装的 **Claude Code、Claude Desktop、Cursor、Codex CLI、OpenCode、Gemini CLI**（没装的软件跳过，绝不乱建目录）
+> - 一键装好 Skill 目录 + 自动按对应格式（JSON / Codex TOML / OpenCode schema）写入 MCP 配置；修改前自动备份 `.bak`，不动原有其他 MCP 服务，支持 `--uninstall` 一键清理
+> - 装完自动做本地 4 工具 MCP 握手 + 引擎体检
+>
+> **核心能力：**
+> 1. **74 个引擎、9 个免 Key 默认开箱**：DuckDuckGo / Bing / 百度 / 搜狗 / 360 / Mwmbl / Degoog / Exa MCP / Parallel MCP；按意图自动路由 GitHub / DeepWiki / arXiv / DOI / 掘金 / CSDN / 维基等垂直源
+> 2. **RRF 多源融合 + 分级冷却**：单引擎被反爬或限流自动冷却降级，不拖垮整体；支持多站点 `OR`（`--site nextjs.org,react.dev`）、时间窗 `--since 7d`、DOI/arXiv/`owner/repo` 直查
+> 3. **代码友好的网页阅读器（`read_page` / `fetch`）**：直连 → Exa MCP → Parallel MCP → Firecrawl → Jina 五级回退，保留 `<pre><code>` 缩进与语言围栏、多行表格、防提示注入围栏、SSRF 保护（支持 `--allow-private` 抓本地服务）
+> 4. **多轮深度调研（`deep_research` / `research`）**：自动拆子查询 + 6 小时页面缓存 + 交叉印证 + 质量门控
+> 5. **国内与跨平台友好**：纯 Node ≥18 / Python ≥3.9 双实现，自动走 `HTTPS_PROXY` 且国内引擎/局域网自建 SearXNG 自动直连；已过 Linux / macOS / Windows 三系统 CI
+>
+> GitHub：https://github.com/xinghe-labs/easy-websearch
+> 中文完整使用教程：https://github.com/xinghe-labs/easy-websearch/blob/main/docs/USAGE.zh-CN.md
+>
+> 欢迎试用拍砖，特别是不同代理环境和各类客户端的适配反馈！
+
+### 宣传帖 — 掘金（偏技术实战风格）
+
+> **标题：给 AI 编程助手装个“永不掉线”的多引擎搜索：零依赖、免 Key 开箱、一条命令打通 Skill + MCP + CLI**
+>
+> 很多同学给 Claude Code / Cursor / Codex 配联网搜索时都会踩三个坑：
+> 1. 绑单个搜索引擎，一遇到反爬/限流就全挂；
+> 2. 抓回来的技术文档把代码块缩进全压扁了，或者混进满屏侧边栏和登录墙；
+> 3. 每个客户端（Claude JSON、Codex TOML、OpenCode schema）MCP 配置格式都不一样，配起来太折腾。
+>
+> 最近把开源项目 **easy-websearch** 升级到了 `v0.2.5`，把这三个痛点一次性解掉了：
+>
+> - **一键三端部署**：`npm install -g easy-websearch && easy-websearch setup --all`（先用 `--list` 可零写入预览），自动识别本机已装的 Claude Code / Claude Desktop / Cursor / Codex / OpenCode / Gemini CLI，写前自动 `.bak` 备份并做 MCP 握手校验；
+> - **9 个免 Key 引擎开箱 + 74 引擎可扩展**：RRF 倒数排名融合，每条结果标明来源引擎与交叉印证次数；单引擎故障自动按类型分级冷却，配置 Brave / Tavily / 博查 / 秘塔 / SearXNG 等可选 Key 后自动加入池子；
+> - **专为写代码优化的网页抓取**：五级回退链 + `<pre><code>` 围栏缩进保留 + 表格保留 + 5 MB 流式上限 + 不可信内容围栏，实测抽取语料 100% 召回 / 100% 精确；
+> - **零第三方依赖双运行时**：Node ≥18 与 Python ≥3.9 标准库双实现，跨 Windows / macOS / Linux / WSL 均可用。
+>
+> 仓库地址：https://github.com/xinghe-labs/easy-websearch
+> 30 秒上手教程：https://github.com/xinghe-labs/easy-websearch/blob/main/docs/USAGE.zh-CN.md
 
 ## 4. Post-release
 
