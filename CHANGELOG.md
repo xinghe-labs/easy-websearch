@@ -421,7 +421,7 @@ Port of the hardening set proven in `dsh-free-search`, both runtimes (parity):
 
 ## [0.1.7] — 2026-11-07
 
-UX review v2 落地（[`docs/ux-review-2026-11-07-v2.md`](docs/ux-review-2026-11-07-v2.md)）：
+UX review v2 落地：
 
 - **`--direct` / `EASY_WEB_SEARCH_DIRECT=1`**（P1-1+P2-3）：强制所有引擎绕过
   代理 —— 解决"挂代理的国内用户 4 个基线引擎被数据中心出口反爬集体拦截"
@@ -469,7 +469,7 @@ UX review v2 落地（[`docs/ux-review-2026-11-07-v2.md`](docs/ux-review-2026-11
 
 ## [0.1.3] — 2026-11-07
 
-UX-review fixes (see [`docs/ux-review-2026-11-07.md`](docs/ux-review-2026-11-07.md)):
+UX-review fixes:
 
 - `--help`/`-h`; unknown flags and missing values now error instead of being
   searched as query terms
