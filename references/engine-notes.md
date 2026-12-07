@@ -1,8 +1,7 @@
 # Engine Feasibility Notes (v1 baseline)
 
-Verified 2026-11-07 from a mainland-China network with a local proxy
-(`HTTPS_PROXY=http://127.0.0.1:10808`). Probe scripts live in `sandbox/`
-(gitignored).
+Verified 2026-11-07 from a mainland-China network with a local HTTP proxy
+(`HTTPS_PROXY=http://127.0.0.1:<port>`).
 
 ## Baseline engines (no API key)
 

@@ -289,7 +289,7 @@ in history. npm keeps the versions it was published under
   field when wrapping engines in the key guard, which is what made the tier
   unreachable for `ninerouter`.
 
-Port of the hardening set proven in `dsh-free-search`, both runtimes (parity):
+Dual-runtime hardening set (Node + Python parity):
 
 - **Charset truth**: `fetch` decodes by `Content-Type`, then by a `<meta
   charset>` sniff of the first 2 KB. GBK/Shift_JIS/Big5 pages no longer come
