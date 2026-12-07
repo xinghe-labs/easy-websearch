@@ -967,6 +967,8 @@ eq("routeAuto: 裸 owner/repo 路由到 github + deepwiki",
    route_auto("anthropics/claude-code")["engines"], ["github", "deepwiki"])
 eq("routeAuto: 普通斜杠短语不误判为仓库",
    route_auto("async/await")["engines"], [])
+eq("routeAuto: DOI 保留完整 intl_query 不截断 10.xxxx/",
+   route_auto("10.1038/nature14539")["intl_query"], "10.1038/nature14539")
 
 # ── summary ──
 print(f"\n{passed} passed, {failed} failed")

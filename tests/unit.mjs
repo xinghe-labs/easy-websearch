@@ -816,6 +816,8 @@ try {
     routeAuto("anthropics/claude-code").engines, ["github", "deepwiki"]);
   eq("routeAuto: 普通斜杠短语不误判为仓库",
     routeAuto("async/await").engines, []);
+  eq("routeAuto: DOI 保留完整 intlQuery 不截断 10.xxxx/",
+    routeAuto("10.1038/nature14539").intlQuery, "10.1038/nature14539");
 }
 
 // ── summary ──

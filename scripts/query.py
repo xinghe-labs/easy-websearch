@@ -92,9 +92,11 @@ def route_auto(query: str, env: dict | None = None) -> dict:
     # that can answer it exactly and skip keyword routing, which would otherwise
     # fire on words inside the id or on the topic of the paper.
     ident = identify_query(query)
+    # Keep the full identifier intact: `_extract_intl_query` starts on an ASCII
+    # letter and would strip `10.1038/` off a DOI before Crossref/OpenAlex see it.
     if ident:
         return {"engines": _filter_routed_by_site(route_identifier(ident), query),
-                "intl_query": _extract_intl_query(query)}
+                "intl_query": query.strip()}
     routed = _route_keywords(query, env)
     routed["engines"] = _filter_routed_by_site(routed["engines"], query)
     return routed

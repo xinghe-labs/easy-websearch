@@ -770,7 +770,7 @@ def engine_crossref(ctx):
     ident = identify_query(query)
     items = []
     if ident and ident.get("kind") == "doi":
-        doi_url = f"https://api.crossref.org/works/{urllib.parse.quote(ident['id'], safe='')}"
+        doi_url = f"https://api.crossref.org/works/{urllib.parse.quote(ident['value'], safe='')}"
         status, body = retry_http_text(doi_url, timeout=ctx["timeout"],
                                        headers={"accept": "application/json"})
         if status == 200:

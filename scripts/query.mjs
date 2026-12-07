@@ -78,7 +78,9 @@ function routeAuto(query) {
   // that can answer it exactly and skip keyword routing, which would otherwise
   // fire on words inside the id or on the topic of the paper.
   const ident = identifyQuery(query);
-  if (ident) return { engines: filterRoutedBySite(routeIdentifier(ident), query), intlQuery: extractIntlQuery(query) };
+  // Keep the full identifier intact: `extractIntlQuery` starts on an ASCII
+  // letter and would strip `10.1038/` off a DOI before Crossref/OpenAlex see it.
+  if (ident) return { engines: filterRoutedBySite(routeIdentifier(ident), query), intlQuery: query.trim() };
   const q = query.toLowerCase();
   // An unambiguous bare `owner/repo` query (e.g. `anthropics/claude-code`,
   // `tokio-rs/tokio`, `vercel/next.js`) — never slashes inside prose or dates.

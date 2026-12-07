@@ -564,7 +564,7 @@ async function engineCrossref(ctx) {
   const ident = identifyQuery(q);
   let items = [];
   if (ident && ident.kind === "doi") {
-    const { status, body } = await retryFetch(`https://api.crossref.org/works/${encodeURIComponent(ident.id)}`, {
+    const { status, body } = await retryFetch(`https://api.crossref.org/works/${encodeURIComponent(ident.value)}`, {
       timeout: ctx.timeout, headers: { accept: "application/json" },
     });
     if (status === 200) {
