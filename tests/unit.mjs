@@ -349,6 +349,27 @@ eq("bypassHost: example.com → 走代理", shouldBypassProxy("example.com"), fa
   eq("page: 默认响应体上限 5MB", pg.MAX_BODY_BYTES, 5 * 1024 * 1024);
 }
 
+// ── page: <pre> 代码块与内联 <code> 保真（Python 孪生逐项同名）──
+{
+  const pg = await import("../scripts/page.mjs");
+  const codeMd = pg.htmlToMarkdown('<p>Build:</p><pre><code class="language-rust">fn main() {\n    println!("hi");\n}</code></pre>');
+  ok("page: <pre> 保留 ```rust 围栏",
+    codeMd.includes("```rust\nfn main() {\n    println!(\"hi\");\n}\n```"));
+  ok("page: <pre> 保留代码缩进", codeMd.includes('    println!("hi");'));
+  const inlineMd = pg.htmlToMarkdown("<p>Run <code>cargo test</code> now.</p>");
+  ok("page: 内联 <code> 渲染为反引号", inlineMd.includes("`cargo test`"));
+  eq("date: citation_date 斜杠日期",
+    pg.extractPageDate('<meta name="citation_date" content="2023/05/17">'),
+    { date: "2023-05-17", date_kind: "published" });
+  eq("date: 中文可见发布时间",
+    pg.extractPageDate("<p>发布时间：2026-12-02 13:59</p>"),
+    { date: "2026-12-02", date_kind: "published" });
+  eq("date: 单位数月日补零",
+    pg.extractPageDate('<meta name="citation_date" content="2026-3-5">').date, "2026-03-05");
+  eq("date: 可见更新时间标为 modified",
+    pg.extractPageDate("<p>Updated on 2026-03-05</p>").date_kind, "modified");
+}
+
 // ── page: 响应体上限与二进制早退（本地环回，离线）──
 {
   const http = await import("node:http");

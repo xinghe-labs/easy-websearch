@@ -437,6 +437,71 @@ def _drop_boilerplate(html):
     return "".join(out)
 
 
+# ------------------------------------------------- code blocks ----
+# <pre> is extracted into a placeholder before tag stripping, so its
+# indentation and internal blank lines never pass through the whitespace
+# collapser. The fence itself is restored after normalization for the same
+# reason. Inline <code> is rendered as `code` while it is still a tag.
+_PRE_BLOCK_RE = re.compile(
+    r"<pre\b((?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>([\s\S]*?)</pre>", re.I)
+_INLINE_CODE_RE = re.compile(
+    r"<code\b((?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>([\s\S]*?)</code>", re.I)
+_PRE_INNER_CODE_RE = re.compile(
+    r"<code\b((?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>([\s\S]*?)</code>", re.I)
+_CLASS_ATTR_RE = re.compile(r"class\s*=\s*[\"']([^\"']*)[\"']", re.I)
+_LANG_HINT_RE = re.compile(r"\b(?:language|lang)-([a-z0-9_+#.-]+)", re.I)
+_LANG_SANITIZE_RE = re.compile(r"[^a-z0-9_+#.-]")
+_LEADING_BLANK_LINES_RE = re.compile(r"^(?:[ \t]*\n)+")
+_TRAILING_BLANK_LINES_RE = re.compile(r"(?:\n[ \t]*)+$")
+_BR_RE = re.compile(r"<br\s*/?>", re.I)
+
+
+def _language_hint(attrs):
+    cls = _CLASS_ATTR_RE.search(attrs or "")
+    if not cls:
+        return ""
+    hint = _LANG_HINT_RE.search(cls.group(1))
+    if not hint:
+        return ""
+    return _LANG_SANITIZE_RE.sub("", hint.group(1).lower())
+
+
+def _render_pre_block(attrs, body):
+    inner = _PRE_INNER_CODE_RE.search(body)
+    lang = _language_hint(attrs) or (_language_hint(inner.group(1)) if inner else "")
+    code = _BR_RE.sub("\n", body)
+    code = _TAG_STRIP_RE.sub("", code)
+    code = _decode_entities(code).replace("\r\n", "\n")
+    # Blank lines at the edges only: internal newlines and indentation are the
+    # code, and the whole point of the placeholder is to keep them verbatim.
+    code = _LEADING_BLANK_LINES_RE.sub("", code)
+    code = _TRAILING_BLANK_LINES_RE.sub("", code)
+    if not code.strip():
+        return ""
+    fence = "````" if "```" in code else "```"
+    return f"\n\n{fence}{lang}\n{code}\n{fence}\n\n"
+
+
+def _render_inline_code(body):
+    text = re.sub(r"[ \t]+", " ", _TAG_STRIP_RE.sub("", body)).strip()
+    # A multi-line <code> is a mislabelled block, not an inline span: leave the
+    # tag to the normal stripper instead of inventing a broken backtick run.
+    if not text or "\n" in text:
+        return None
+    return f"`` {text} ``" if "`" in text else f"`{text}`"
+
+
+def _restore_code_blocks(text, blocks):
+    for i, block in enumerate(blocks):
+        token = f"\u0000CODEBLOCK{i}\u0000"
+        if not block:
+            text = text.replace(token, "")
+            continue
+        # Function replacer: a code block may legitimately contain `\1`.
+        text = re.sub(r"\n*" + re.escape(token) + r"\n*", lambda _m, b=block: b, text)
+    return text.strip()
+
+
 def html_to_markdown(html):
     """Extraction tuned for article pages, not a general HTML parser."""
     # <head> holds no article text, but its <title>/<meta> text would land in
@@ -446,6 +511,21 @@ def html_to_markdown(html):
                 r"<noscript[\s\S]*?</noscript>", r"<!--[\s\S]*?-->"):
         h = re.sub(pat, "", h, flags=re.I)
     h = _drop_boilerplate(h)
+    # Code first: a placeholder survives every later whitespace pass untouched.
+    code_blocks = []
+
+    def _pre_repl(m):
+        token = f"\u0000CODEBLOCK{len(code_blocks)}\u0000"
+        code_blocks.append(_render_pre_block(m.group(1), m.group(2)))
+        return f"\n\n{token}\n\n"
+
+    h = _PRE_BLOCK_RE.sub(_pre_repl, h)
+
+    def _inline_repl(m):
+        rendered = _render_inline_code(m.group(2))
+        return rendered if rendered is not None else m.group(0)
+
+    h = _INLINE_CODE_RE.sub(_inline_repl, h)
     title_match = re.search(r"<title[^>]*>([\s\S]*?)</title>", h, re.I)
     title = title_match.group(1) if title_match else ""
     desc_match = re.search(r"<meta[^>]+name=[\"']description[\"'][^>]+content=[\"']([^\"']+)[\"']", h, re.I)
@@ -479,6 +559,8 @@ def html_to_markdown(html):
     # Drop the separator we just added at the end of a row.
     text = re.sub(r"[ \t]*(?:\|[ \t]*)+$", "", text, flags=re.M)
     text = text.strip()
+    # Restore last: the row cleanup above would eat a code line ending in `|`.
+    text = _restore_code_blocks(text, code_blocks)
     # A CMS emits the same headline twice: <title> and the article's own <h1>.
     title_line = f"# {_inline(title)}" if title and title.strip() else ""
     if title_line and text.startswith(title_line + "\n"):
@@ -568,7 +650,9 @@ def _parallel_fetch(url, max_chars, timeout):
 
 # ---------------------------------------------------------------- dates ----
 _PUBLISHED_META = (
-    "article:published_time", "datePublished", "datepublished", "pubdate",
+    "article:published_time", "citation_publication_date", "citation_date",
+    "citation_online_date", "weibo:article:create_at", "og:release_date",
+    "datePublished", "datepublished", "pubdate",
     "publishdate", "parsely-pub-date", "sailthru.date", "dc.date",
     "dc.date.issued", "article:published", "date",
 )
@@ -656,7 +740,34 @@ def extract_page_date(html):
     ld_modified = _to_day(_jsonld_date(head, "modified"))
     if ld_modified:
         return {"date": ld_modified, "date_kind": "modified"}
+    # Last resort: a visible dateline. Academic pages and Chinese CMSes often
+    # publish the date only as article text ("发布时间：2026-12-02 13:59").
+    visible = _visible_page_date(head)
+    if visible:
+        return visible
     return {"date": None, "date_kind": None}
+
+
+# Explicit publish/update labels only: a bare date in body text is usually a
+# link target, a release number, or a copyright year, not this page's date.
+_VISIBLE_DATE_RE = re.compile(
+    r"(?:发布时间|发表于|更新时间|Published(?:\s+on)?|Updated(?:\s+on)?)\s*[:：]?\s*"
+    r"(\d{4}\s*[-/年]\s*\d{1,2}\s*[-/月]\s*\d{1,2}日?)", re.I)
+
+
+def _visible_page_date(html):
+    scope = str(html or "")[:25000]
+    scope = re.sub(r"<head\b[^>]*>[\s\S]*?</head>", " ", scope, flags=re.I)
+    scope = re.sub(r"<script[\s\S]*?</script>", " ", scope, flags=re.I)
+    scope = re.sub(r"<style[\s\S]*?</style>", " ", scope, flags=re.I)
+    m = _VISIBLE_DATE_RE.search(_TAG_STRIP_RE.sub(" ", scope))
+    if not m:
+        return None
+    day = _to_day(m.group(1))
+    if not day:
+        return None
+    kind = "modified" if re.search(r"更新|updated", m.group(0), re.I) else "published"
+    return {"date": day, "date_kind": kind}
 
 
 def _to_day(raw):
@@ -671,9 +782,14 @@ def _to_day(raw):
         return _iso_day(int(text))
     if re.fullmatch(r"\d{13}", text):
         return _iso_day(int(text) // 1000)
-    ymd = re.match(r"(\d{4})-(\d{2})-(\d{2})", text)
+    # arXiv and Chinese CMSes write `2023/05/17`; a single-digit month/day
+    # (`2026-3-5`) is common too and email.utils is not portable about it.
+    slash = re.match(r"(\d{4})/(\d{1,2})/(\d{1,2})(?!\d)", text)
+    if slash:
+        return f"{slash.group(1)}-{int(slash.group(2)):02d}-{int(slash.group(3)):02d}"
+    ymd = re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)", text)
     if ymd:
-        return f"{ymd.group(1)}-{ymd.group(2)}-{ymd.group(3)}"
+        return f"{ymd.group(1)}-{int(ymd.group(2)):02d}-{int(ymd.group(3)):02d}"
     # A real date string carries a four-digit year or a month name; anything else
     # is a stray number ("0" would otherwise parse as a date).
     if not re.search(r"\d{4}|[A-Za-z]{3}", text):

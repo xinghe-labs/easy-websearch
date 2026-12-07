@@ -399,6 +399,26 @@ ok("page: hidden 布尔属性三种写法都剥离",
 ok("page: data-hidden/aria-hidden 不误伤", "DATAKEPT" in _hidden_md and "ARIAKEPT" in _hidden_md)
 eq("page: 默认响应体上限 5MB", MAX_BODY_BYTES, 5 * 1024 * 1024)
 
+# ── page: <pre> 代码块与内联 <code> 保真（node 孪生逐项同名）──
+_code_md = html_to_markdown(
+    '<p>Build:</p><pre><code class="language-rust">fn main() {\n'
+    '    println!("hi");\n}</code></pre>')
+ok("page: <pre> 保留 ```rust 围栏",
+   "```rust\nfn main() {\n    println!(\"hi\");\n}\n```" in _code_md)
+ok("page: <pre> 保留代码缩进", '    println!("hi");' in _code_md)
+_inline_md = html_to_markdown("<p>Run <code>cargo test</code> now.</p>")
+ok("page: 内联 <code> 渲染为反引号", "`cargo test`" in _inline_md)
+eq("date: citation_date 斜杠日期",
+   extract_page_date('<meta name="citation_date" content="2023/05/17">'),
+   {"date": "2023-05-17", "date_kind": "published"})
+eq("date: 中文可见发布时间",
+   extract_page_date("<p>发布时间：2026-12-02 13:59</p>"),
+   {"date": "2026-12-02", "date_kind": "published"})
+eq("date: 单位数月日补零",
+   extract_page_date('<meta name="citation_date" content="2026-3-5">')["date"], "2026-03-05")
+eq("date: 可见更新时间标为 modified",
+   extract_page_date("<p>Updated on 2026-03-05</p>")["date_kind"], "modified")
+
 # ── page: 响应体上限与二进制早退（本地环回，离线）──
 import http.server  # noqa: E402
 import threading  # noqa: E402

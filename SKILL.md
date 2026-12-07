@@ -2,17 +2,21 @@
 name: easy-websearch
 description: |
   Multi-engine web search with reliability-first failover and Chinese source
-  optimization. Zero-config: works without any API key (DuckDuckGo + Bing);
-  automatically upgrades when any of BRAVE_API_KEY, TAVILY_API_KEY,
-  SERPER_API_KEY, EXA_API_KEY, FIRECRAWL_API_KEY, BOCHA_API_KEY,
-  METASO_API_KEY, LINKUP_API_KEY, or OLLAMA_API_KEY is set. Fuses results with
-  Reciprocal Rank Fusion, decodes tracking redirects, cools down failing
-  engines, and never fails silently — each engine reports its own status.
-  Includes a URL-to-Markdown page reader and a doctor self-check command.
+  optimization. 74 engines; 9 work keyless out of the box (DuckDuckGo, Bing,
+  Baidu, Sogou, 360, Mwmbl, Degoog, Exa MCP, Parallel MCP). Automatically
+  upgrades when any of BRAVE_API_KEY, TAVILY_API_KEY, SERPER_API_KEY,
+  EXA_API_KEY, FIRECRAWL_API_KEY, BOCHA_API_KEY, METASO_API_KEY,
+  LINKUP_API_KEY, or OLLAMA_API_KEY is set. Fuses results with Reciprocal
+  Rank Fusion, decodes tracking redirects, cools down failing engines, and
+  never fails silently — each engine reports its own status. Includes a
+  URL-to-Markdown page reader, a deep research mode that builds multi-round
+  evidence packs, and a doctor self-check command.
   Use whenever the user wants to search the web, look something up, find
-  current information, research a topic, check the latest news, or read a
-  webpage's content: e.g. "search for", "look up", "find articles about",
-  "what's the latest on", "查一下", "搜一下", "帮我查", "最新消息".
+  current information, research a topic, compare options ("compare A vs B",
+  "A vs B", "对比"), run deep research ("deep research", "深度研究", "调研"),
+  check the latest news, or read a webpage's content: e.g. "search for",
+  "look up", "find articles about", "what's the latest on", "查一下",
+  "搜一下", "帮我查", "最新消息".
   Runs offline via bundled zero-dependency scripts (Node or Python).
 ---
 
@@ -302,8 +306,8 @@ report. Reading a doctor table correctly is in `references/interpreting.md`.
 ## Fetch page content
 
 ```bash
-node scripts/fetch.mjs "https://example.com/article" [--json] [--max-chars 20000] [--timeout 20] [--direct]
-python3 scripts/fetch.py "https://example.com/article" [--json] [--timeout 20] [--direct]
+node scripts/fetch.mjs "https://example.com/article" [--json] [--max-chars 20000] [--timeout 20] [--direct] [--allow-private]
+python3 scripts/fetch.py "https://example.com/article" [--json] [--timeout 20] [--direct] [--allow-private]
 ```
 
 Extracts readable content as Markdown (title + meta description + body).
@@ -326,9 +330,10 @@ report it as a failure when `ok` is true.
   page. Absent when the page states nothing.
 - **SSRF guard**: `fetch` refuses loopback/private/link-local/metadata addresses
   (`127.0.0.1`, `10.0.0.0/8`, `169.254.169.254`, `::1`, `fc00::/7`, …) and
-  re-checks after **every** redirect.
-  `EASY_WEB_SEARCH_ALLOW_PRIVATE=1` is the deliberate escape hatch for a local
-  dev server.
+  re-checks after **every** redirect. `--allow-private` (or
+  `EASY_WEB_SEARCH_ALLOW_PRIVATE=1`) is the deliberate escape hatch for reading
+  localhost / private-network dev URLs such as `http://127.0.0.1:3000/` or
+  `http://192.168.1.20:8080/docs`; use it only for targets you control.
 - **What gets stripped**: `<head>`, `<script>/<style>/<noscript>`, `nav`,
   `footer`, `aside`, `form`, and blocks whose class/id names them chrome.
   An article's own `<header>` is kept when it holds the `<h1>` and no `<nav>`,

@@ -353,6 +353,63 @@ function dropBoilerplate(html) {
   return out + html.slice(last);
 }
 
+// ------------------------------------------------- code blocks ----
+// <pre> is extracted into a placeholder before tag stripping, so its
+// indentation and internal blank lines never pass through the whitespace
+// collapser. The fence itself is restored after normalization for the same
+// reason. Inline <code> is rendered as `code` while it is still a tag.
+const PRE_BLOCK_RE = /<pre\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/pre>/gi;
+const INLINE_CODE_RE = /<code\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/code>/gi;
+const PRE_INNER_CODE_RE = /<code\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/code>/i;
+const CLASS_ATTR_RE = /class\s*=\s*["']([^"']*)["']/i;
+const LANG_HINT_RE = /\b(?:language|lang)-([a-z0-9_+#.-]+)/i;
+const LANG_SANITIZE_RE = /[^a-z0-9_+#.-]/g;
+const LEADING_BLANK_LINES_RE = /^(?:[ \t]*\n)+/;
+const TRAILING_BLANK_LINES_RE = /(?:\n[ \t]*)+$/;
+
+function languageHint(attrs) {
+  const cls = CLASS_ATTR_RE.exec(attrs || "");
+  if (!cls) return "";
+  const hint = LANG_HINT_RE.exec(cls[1]);
+  return hint ? hint[1].toLowerCase().replace(LANG_SANITIZE_RE, "") : "";
+}
+
+function renderPreBlock(attrs, body) {
+  const innerCode = PRE_INNER_CODE_RE.exec(body);
+  const lang = languageHint(attrs) || (innerCode ? languageHint(innerCode[1]) : "");
+  let code = body.replace(/<br\s*\/?>/gi, "\n");
+  code = code.replace(TAG_STRIP_RE, "");
+  code = decodeEntities(code).replace(/\r\n/g, "\n");
+  // Blank lines at the edges only: internal newlines and indentation are the
+  // code, and the whole point of the placeholder is to keep them verbatim.
+  code = code.replace(LEADING_BLANK_LINES_RE, "").replace(TRAILING_BLANK_LINES_RE, "");
+  if (!code.trim()) return "";
+  const fence = code.includes("```") ? "````" : "```";
+  return `\n\n${fence}${lang}\n${code}\n${fence}\n\n`;
+}
+
+function renderInlineCode(body) {
+  const text = body.replace(TAG_STRIP_RE, "").replace(/[ \t]+/g, " ").trim();
+  // A multi-line <code> is a mislabelled block, not an inline span: leave the
+  // tag to the normal stripper instead of inventing a broken backtick run.
+  if (!text || text.includes("\n")) return null;
+  return text.includes("`") ? `\`\` ${text} \`\`` : `\`${text}\``;
+}
+
+function restoreCodeBlocks(text, blocks) {
+  for (let i = 0; i < blocks.length; i++) {
+    const token = `\u0000CODEBLOCK${i}\u0000`;
+    const block = blocks[i];
+    if (!block) {
+      text = text.split(token).join("");
+      continue;
+    }
+    // Function replacer: a code block may legitimately contain `$&` or `$'`.
+    text = text.replace(new RegExp(`\\n*${token}\\n*`), () => block);
+  }
+  return text.trim();
+}
+
 export function htmlToMarkdown(html) {
   let h = html
     // <head> holds no article text, but its <title>/<meta> text would land in
@@ -363,6 +420,14 @@ export function htmlToMarkdown(html) {
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, "")
     .replace(/<!--[\s\S]*?-->/g, "");
   h = dropBoilerplate(h);
+  // Code first: a placeholder survives every later whitespace pass untouched.
+  const codeBlocks = [];
+  h = h.replace(PRE_BLOCK_RE, (_, attrs, body) => {
+    const token = `\u0000CODEBLOCK${codeBlocks.length}\u0000`;
+    codeBlocks.push(renderPreBlock(attrs, body));
+    return `\n\n${token}\n\n`;
+  });
+  h = h.replace(INLINE_CODE_RE, (m, attrs, body) => renderInlineCode(body) || m);
   const title = (h.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1];
   const desc = (h.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i) ||
                 h.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']description["']/i) || [])[1];
@@ -391,6 +456,8 @@ export function htmlToMarkdown(html) {
     // Drop the separator we just added at the end of a row.
     .replace(/[ \t]*(\|[ \t]*)+$/gm, "")
     .trim();
+  // Restore last: the row cleanup above would eat a code line ending in `|`.
+  text = restoreCodeBlocks(text, codeBlocks);
   // A CMS emits the same headline twice: <title> and the article's own <h1>.
   const titleLine = title && title.trim() ? `# ${inline(title)}` : "";
   if (titleLine && text.startsWith(`${titleLine}\n`)) {
@@ -414,7 +481,9 @@ export function htmlToMarkdown(html) {
  * Cheap regex pass over the head of the document — no DOM, no dependency.
  */
 const PUBLISHED_META = [
-  "article:published_time", "datePublished", "datepublished", "pubdate",
+  "article:published_time", "citation_publication_date", "citation_date",
+  "citation_online_date", "weibo:article:create_at", "og:release_date",
+  "datePublished", "datepublished", "pubdate",
   "publishdate", "parsely-pub-date", "sailthru.date", "dc.date",
   "dc.date.issued", "article:published", "date",
 ];
@@ -479,7 +548,27 @@ export function extractPageDate(html) {
   if (published) return { date: published, date_kind: "published" };
   const ldModified = toDay(jsonLdDate(head, "modified"));
   if (ldModified) return { date: ldModified, date_kind: "modified" };
+  // Last resort: a visible dateline. Academic pages and Chinese CMSes often
+  // publish the date only as article text ("发布时间：2026-12-02 13:59").
+  const visible = visiblePageDate(head);
+  if (visible) return visible;
   return { date: null, date_kind: null };
+}
+
+// Explicit publish/update labels only: a bare date in body text is usually a
+// link target, a release number, or a copyright year, not this page's date.
+const VISIBLE_DATE_RE = /(?:发布时间|发表于|更新时间|Published(?:\s+on)?|Updated(?:\s+on)?)\s*[:：]?\s*(\d{4}\s*[-/年]\s*\d{1,2}\s*[-/月]\s*\d{1,2}日?)/i;
+
+function visiblePageDate(html) {
+  const scope = String(html || "").slice(0, 25000)
+    .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ");
+  const m = VISIBLE_DATE_RE.exec(scope.replace(TAG_STRIP_RE, " "));
+  if (!m) return null;
+  const day = toDay(m[1]);
+  if (!day) return null;
+  return { date: day, date_kind: /更新|updated/i.test(m[0]) ? "modified" : "published" };
 }
 
 const pad2 = (n) => String(n).padStart(2, "0");
@@ -492,8 +581,12 @@ function toDay(raw) {
   if (cjk) return `${cjk[1]}-${pad2(cjk[2])}-${pad2(cjk[3])}`;
   if (/^\d{10}$/.test(s)) return isoDay(Number(s) * 1000);
   if (/^\d{13}$/.test(s)) return isoDay(Number(s));
-  const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
-  if (ymd) return `${ymd[1]}-${ymd[2]}-${ymd[3]}`;
+  // arXiv and Chinese CMSes write `2023/05/17`; a single-digit month/day
+  // (`2026-3-5`) is common too and Date.parse is not portable about it.
+  const slash = /^(\d{4})\/(\d{1,2})\/(\d{1,2})(?!\d)/.exec(s);
+  if (slash) return `${slash[1]}-${pad2(slash[2])}-${pad2(slash[3])}`;
+  const ymd = /^(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/.exec(s);
+  if (ymd) return `${ymd[1]}-${pad2(ymd[2])}-${pad2(ymd[3])}`;
   // `Date.parse` accepts bare counters ("0" → 2000-01-01). A real date string
   // carries a four-digit year or a month name; anything else is a stray number.
   if (!/\d{4}|[A-Za-z]{3}/.test(s)) return null;
