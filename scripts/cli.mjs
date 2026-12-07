@@ -24,7 +24,7 @@ function applyKeyAliases(env = process.env) {
 function loadConfig() {
   const base = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
   const p = path.join(base, "easy-websearch", "config.json");
-  try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return {}; }
+  try { return JSON.parse(fs.readFileSync(p, "utf8").replace(/^\uFEFF/, "")); } catch { return {}; }
 }
 const USAGE = 'Usage: node search.mjs "query" [-n 10] [--days 7] [--since 7d|2026-01-01] [--site d] [--exclude-site d] [--lang zh] [--engine ddg,bing] [--timeout 8] [--no-cooldown] [--direct] [--json]';
 const VALUE_FLAGS = new Set(["-n", "--num", "--days", "--since", "--site", "--exclude-site", "--lang", "--engine", "--timeout", "--max-per-domain"]);

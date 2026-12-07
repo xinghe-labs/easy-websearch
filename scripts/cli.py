@@ -140,7 +140,7 @@ def load_config() -> dict:
         "easy-websearch", "config.json")
     try:
         # path is derived from XDG_CONFIG_HOME, never user input.
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             cfg = json.load(f)
         return cfg if isinstance(cfg, dict) else {}
     except (OSError, ValueError):

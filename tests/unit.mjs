@@ -764,10 +764,10 @@ try {
   try {
     fs.mkdirSync(path.join(cfgTmp, "easy-websearch"), { recursive: true });
     fs.writeFileSync(path.join(cfgTmp, "easy-websearch", "config.json"),
-      JSON.stringify({ n: 7, lang: "zh" }));
+      "\uFEFF" + JSON.stringify({ n: 7, lang: "zh" }));
     process.env.XDG_CONFIG_HOME = cfgTmp;
     const cfg = loadConfig();
-    eq("cli: loadConfig 读取默认 n", cfg.n, 7);
+    eq("cli: loadConfig 读取带 UTF-8 BOM 的默认 n", cfg.n, 7);
     eq("cli: loadConfig 读取默认 lang", cfg.lang, "zh");
     const fromConfig = parseArgs(["q"]);
     eq("cli: parseArgs 合并 config 默认值", [fromConfig.n, fromConfig.lang], [7, "zh"]);

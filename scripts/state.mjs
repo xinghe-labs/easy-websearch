@@ -22,7 +22,7 @@ function cooldownPath() {
 }
 function loadCooldowns() {
   try {
-    const state = JSON.parse(fs.readFileSync(cooldownPath(), "utf8"));
+    const state = JSON.parse(fs.readFileSync(cooldownPath(), "utf8").replace(/^\uFEFF/, ""));
     return state && typeof state === "object" ? state : {};
   } catch { return {}; }
 }

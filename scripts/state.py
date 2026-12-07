@@ -55,7 +55,7 @@ def _load_cooldowns() -> dict:
     try:
         # _cooldown_path() derives from XDG_CACHE_HOME, never user input —
         # nothing for the traversal heuristic to bite on.
-        with open(_cooldown_path(), encoding="utf-8") as f:
+        with open(_cooldown_path(), encoding="utf-8-sig") as f:
             state = json.load(f)
             return state if isinstance(state, dict) else {}
     except (OSError, ValueError):

@@ -697,11 +697,11 @@ _prev_xdg = os.environ.get("XDG_CONFIG_HOME")
 try:
     os.makedirs(os.path.join(_cfg_tmp, "easy-websearch"))
     with open(os.path.join(_cfg_tmp, "easy-websearch", "config.json"),
-              "w", encoding="utf-8") as _cfg_file:
+              "w", encoding="utf-8-sig") as _cfg_file:
         json.dump({"n": 7, "lang": "zh"}, _cfg_file)
     os.environ["XDG_CONFIG_HOME"] = _cfg_tmp
     _cfg = load_config()
-    eq("cli: load_config 读取默认 n", _cfg.get("n"), 7)
+    eq("cli: load_config 读取带 UTF-8 BOM 的默认 n", _cfg.get("n"), 7)
     eq("cli: load_config 读取默认 lang", _cfg.get("lang"), "zh")
     _, _cfg_args = parse_args(["q"])
     eq("cli: parse_args 合并 config 默认值", [_cfg_args.num, _cfg_args.lang], [7, "zh"])
