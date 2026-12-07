@@ -168,6 +168,9 @@ args = ["mcp-serve"]
 
 **DeepSeek Harness / DSH (`~/.dsh/cordis.patch.yml`):**
 
+> Want native `ctx.web` integration (`web_search` / `web_fetch` takeover + Settings UI + `deep_research`)? Install the companion DSH plugin **[dsh-websearch](https://github.com/xinghe-labs/dsh-websearch)**: `dsh plugin add github:xinghe-labs/dsh-websearch`.
+> Or wire via MCP in `cordis.patch.yml`:
+
 ```yaml
 - insert:
     - id: mcp-easy-websearch
