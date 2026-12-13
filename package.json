@@ -1,6 +1,6 @@
 {
   "name": "easy-websearch",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Zero-config multi-engine web search skill for AI agents — 84 engines, 9 free without API keys + 25 keyless intent verticals, RRF fusion, Chinese-source optimized. Node or Python, zero deps.",
   "license": "MIT",
   "author": "xinghe-labs",

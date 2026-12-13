@@ -21,6 +21,34 @@ in history. npm keeps the versions it was published under
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-13
+
+### Added
+
+- **10 new keyless `auto` vertical engines (74 → 84 total, 15 → 25 keyless intent verticals).**
+  Added dual-runtime (Node + Python) implementations, intent routing, `VERTICAL_DOMAINS`
+  mappings, and recorded engine snapshots for:
+  - **Developer, docs & advisories**: `mdn` (MDN Web Docs, zh-CN/en-US), `osv` (OSV.dev CVE/GHSA
+    direct lookup + package vulnerability queries), `npm` (npm Registry), `crates` (crates.io
+    with descriptive `User-Agent`), `dockerhub` (Docker Hub), `devto` (Dev.to).
+  - **News, open science & archives**: `googlenews` (Google News RSS, zh-CN/en-US, complementing
+    `bingnews`), `doaj` (DOAJ open-access journals), `zenodo` (Zenodo datasets & preprints),
+    `archive` (Internet Archive).
+- **DeepSeek Harness (DSH) setup support.** `setup.mjs` / `setup.py` now detect and wire
+  DeepSeek Harness (`cordis.patch.yml` + skills), bringing auto-configured clients to 7.
+- **34-engine keyless probe notes.** Documented live availability evidence for 29 initial + 5
+  follow-up keyless candidates and Yahoo regional domains in `references/engine-notes.md`.
+
+### Changed
+
+- **Shared routing table (`scripts/routing.json`).** Extracted `bareRepoPattern`,
+  `bareRepoStopwords`, `identifierRoutes`, `verticalDomains`, and all 17 intent-routing rules
+  from `scripts/query.mjs` and `scripts/query.py` into a single source of truth, eliminating
+  duplicate regex maintenance across runtimes.
+- **Docs & CI polish.** Refreshed `README.md`, `README.zh-CN.md`, `SKILL.md`, `docs/USAGE*.md`,
+  `references/providers.md`, and `references/interpreting.md` for 84 engines; updated demo SVG
+  and Python 3.9 CI matrix leg (`ubuntu-22.04`).
+
 ## [0.2.5] - 2026-12-07
 
 ### Added
