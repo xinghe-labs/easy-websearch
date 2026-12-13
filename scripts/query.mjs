@@ -3,7 +3,27 @@
  * engine names they should wake up — no network, no registry, so this stays
  * testable without a fixture.
  */
-import{  identifyQuery } from "./identifiers.mjs";
+import { readFileSync } from "node:fs";
+import { identifyQuery } from "./identifiers.mjs";
+
+const ROUTING_URL = new URL("./routing.json", import.meta.url);
+let ROUTING;
+try {
+  ROUTING = JSON.parse(readFileSync(ROUTING_URL, "utf8"));
+} catch (err) {
+  throw new Error(
+    "routing table unreadable at " + ROUTING_URL.pathname + " (" + err.message + "). " +
+    "Reinstall the package, or restore scripts/routing.json from git.",
+  );
+}
+
+const BARE_REPO_RE = new RegExp(ROUTING.bareRepoPattern);
+const BARE_REPO_STOPWORDS = new Set(ROUTING.bareRepoStopwords);
+const VERTICAL_DOMAINS = ROUTING.verticalDomains;
+const COMPILED_RULES = ROUTING.rules.map((rule) => ({
+  ...rule,
+  patterns: rule.all.map((p) => new RegExp(p)),
+}));
 
 function buildQuery(args) {
   let q = args.query;
@@ -27,36 +47,8 @@ function rotationExpired(deadline) {
   return Date.now() >= deadline;
 }
 function routeIdentifier(ident) {
-  return ident.kind === "arxiv"
-    ? ["arxiv", "semanticscholar", "openalex"]
-    : ["crossref", "openalex", "semanticscholar"];
+  return [...(ROUTING.identifierRoutes[ident.kind] || ROUTING.identifierRoutes.default)];
 }
-const VERTICAL_DOMAINS = {
-  github: ["github.com"],
-  gitee: ["gitee.com"],
-  stackexchange: ["stackoverflow.com", "stackexchange.com", "superuser.com", "serverfault.com"],
-  arxiv: ["arxiv.org"],
-  pubmed: ["pubmed.ncbi.nlm.nih.gov", "ncbi.nlm.nih.gov"],
-  wikipedia: ["wikipedia.org"],
-  hn: ["news.ycombinator.com"],
-  juejin: ["juejin.cn"],
-  csdn: ["csdn.net"],
-  huggingface: ["huggingface.co"],
-  deepwiki: ["deepwiki.com"],
-  context7: ["context7.com"],
-  // Keyless vertical APIs — mapped so `site:` filtering can drop a vertical
-  // whose index cannot be on the requested domain (e.g. site:crates.io).
-  mdn: ["developer.mozilla.org"],
-  npm: ["npmjs.com", "npmjs.org"],
-  crates: ["crates.io"],
-  dockerhub: ["hub.docker.com", "docker.com"],
-  devto: ["dev.to"],
-  zenodo: ["zenodo.org"],
-  doaj: ["doaj.org"],
-  osv: ["osv.dev"],
-  archive: ["archive.org"],
-  googlenews: ["news.google.com"],
-};
 
 function normDomain(d) {
   return String(d || "").toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
@@ -94,51 +86,21 @@ function routeAuto(query) {
   // letter and would strip `10.1038/` off a DOI before Crossref/OpenAlex see it.
   if (ident) return { engines: filterRoutedBySite(routeIdentifier(ident), query), intlQuery: query.trim() };
   const q = query.toLowerCase();
-  // An unambiguous bare `owner/repo` query (e.g. `anthropics/claude-code`,
-  // `tokio-rs/tokio`, `vercel/next.js`) — never slashes inside prose or dates.
-  const bareRepo = /^[a-z][a-z0-9-]{1,38}\/[a-z0-9_.-]{2,99}$/.test(q.trim())
-    && !/^(?:http|https|and\/or|yes\/no|true\/false|read\/write|input\/output|client\/server|async\/await|mac\/linux|win\/linux|node\/python)$/.test(q.trim());
-  const repoQuery = bareRepo || /(github|gitee|开源仓库|源码|repo\b|open[- ]?source)/.test(q);
-  if (repoQuery) {
-    add.push("github");
-    // Gitee anonymous search is empty (engine-notes v1.9) — only route when tokened.
-    if (process.env.GITEE_TOKEN) add.push("gitee");
+  const qTrim = q.trim();
+  const bareRepo = BARE_REPO_RE.test(qTrim) && !BARE_REPO_STOPWORDS.has(qTrim);
+  for (const rule of COMPILED_RULES) {
+    const matched = (rule.bareRepo && bareRepo) || rule.patterns.every((re) => re.test(q));
+    if (!matched) continue;
+    add.push(...rule.engines);
+    if (rule.envEngines) {
+      for (const [envVar, extra] of Object.entries(rule.envEngines)) {
+        if (process.env[envVar]) add.push(...extra);
+      }
+    }
   }
-  if (/(stackoverflow|stack\s?exchange|报错|exception|traceback|怎么解决|how to (fix|debug))/.test(q)) add.push("stackexchange");
-  if (/(论文|文献|arxiv|学术|research paper|preprint)/.test(q)) add.push("arxiv", "openalex", "crossref", "pubmed", "semanticscholar", "doaj", "zenodo");
-  if (/(新闻|快讯|资讯|breaking news|latest news)/.test(q)) add.push("bingnews", "googlenews");
-  if (/(什么是|是什么|啥是|是啥|什么意思|百科|维基百科|wikipedia|是谁|who is|history of)/.test(q)) add.push("wikipedia");
-  if (/(hacker\s?news|show\s?hn|tech news|科技新闻)/.test(q)) add.push("hn");
-  // Tech-vertical engines: only useful for technical questions, and actively
-  // harmful elsewhere (a medical query returned "React 面试题" and "鸿蒙 Next"
-  // from juejin). Broad but concrete — must fire for "python 虚拟环境", not for
-  // "喝柠檬水能防癌".
-  if (/(编程|代码|程序员|开发者|教程|报错|调试|\bbug\b|算法|面试|框架|源码|数据库|\bsql\b|docker|k8s|kubernetes|linux|\bgit\b|\bapi\b|\bsdk\b|javascript|typescript|python|\bjava\b|golang|\brust\b|\breact\b|\bvue\b|node\.?js|webpack|vite|\bcss\b|\bhtml\b|掘金|juejin|csdn|机器学习|深度学习|大模型|\bllm\b|模型部署|神经网络)/.test(q)) add.push("juejin", "csdn");
-  if (/(huggingface|数据集|dataset|模型权重|safetensors)/.test(q)) add.push("huggingface", "zenodo");
-  // Repo Q&A: when the query names an owner/repo (bare slug or with repo intent).
-  if (bareRepo || (/(github|仓库|源码|实现|架构|internals|architecture|codebase)/.test(q)
-      && /\b[\w.-]+\/[\w.-]+\b/.test(q))) add.push("deepwiki");
-  // Library docs: a docs-ish ask about a library/API.
-  if (/(文档|用法|怎么用|\bapi\b|\bdocs?\b|usage|教程)/.test(q)
-      && /(python|javascript|typescript|rust|\bgo\b|\bjava\b|react|vue|node|tokio|npm|pip|docker|sql|redis|kafka|fastapi|django|flask|express|next\.?js)/.test(q)) add.push("context7");
-  // Vulnerability / CVE lookups: OSV is the canonical advisory database.
-  // The explicit id forms (`CVE-2024-1234`, `GHSA-xxxx-...`) are the strongest
-  // signal; the words alone still mean "vuln", not "web search".
-  if (/\bcve-\d{4}-\d{4,}\b|\bghsa-[a-z0-9-]+\b|漏洞|vulnerability|advisory/.test(q)) add.push("osv");
-  // MDN / Web-platform docs: only when the query also asks for documentation
-  // or names MDN outright, so "css 布局" alone does not wake a docs index.
-  if (/\bmdn\b|web\s?api|fetch\s?api|css\s|html\s|dom\s/.test(q)
-      && /\bmdn\b|文档|用法|属性|docs?|usage|reference/.test(q)) add.push("mdn");
-  // Package/registry intents. Each names its registry explicitly — a bare
-  // "docker" or "rust" is a tech topic, not a package-manager lookup.
-  if (/\bnpm\b|npmjs|npm\s*包/.test(q)) add.push("npm");
-  if (/crates\.io|\bcargo\b|rust\s*crate|rust\s*包/.test(q)) add.push("crates");
-  if (/docker\s?hub|docker\s?image|docker\s*镜像|容器镜像/.test(q)) add.push("dockerhub");
-  if (/dev\.to|devto/.test(q)) add.push("devto");
-  if (/archive\.org|internet\s?archive|历史档案|public\s?domain/.test(q)) add.push("archive");
   return { engines: filterRoutedBySite(add, query), intlQuery: extractIntlQuery(query) };
 }
 export {
-  buildQuery, extractIntlQuery, rotationDeadline, rotationExpired,
+  ROUTING, buildQuery, extractIntlQuery, rotationDeadline, rotationExpired,
   routeIdentifier, routeAuto,
 };

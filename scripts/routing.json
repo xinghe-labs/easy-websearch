@@ -1,0 +1,144 @@
+{
+  "bareRepoPattern": "^[a-z][a-z0-9-]{1,38}/[a-z0-9_.-]{2,99}$",
+  "bareRepoStopwords": [
+    "and/or",
+    "yes/no",
+    "true/false",
+    "read/write",
+    "input/output",
+    "client/server",
+    "async/await",
+    "mac/linux",
+    "win/linux",
+    "node/python"
+  ],
+  "identifierRoutes": {
+    "arxiv": ["arxiv", "semanticscholar", "openalex"],
+    "default": ["crossref", "openalex", "semanticscholar"]
+  },
+  "verticalDomains": {
+    "archive": ["archive.org"],
+    "arxiv": ["arxiv.org"],
+    "context7": ["context7.com"],
+    "crates": ["crates.io"],
+    "csdn": ["csdn.net"],
+    "deepwiki": ["deepwiki.com"],
+    "devto": ["dev.to"],
+    "doaj": ["doaj.org"],
+    "dockerhub": ["hub.docker.com", "docker.com"],
+    "gitee": ["gitee.com"],
+    "github": ["github.com"],
+    "googlenews": ["news.google.com"],
+    "hn": ["news.ycombinator.com"],
+    "huggingface": ["huggingface.co"],
+    "juejin": ["juejin.cn"],
+    "mdn": ["developer.mozilla.org"],
+    "npm": ["npmjs.com", "npmjs.org"],
+    "osv": ["osv.dev"],
+    "pubmed": ["pubmed.ncbi.nlm.nih.gov", "ncbi.nlm.nih.gov"],
+    "stackexchange": ["stackoverflow.com", "stackexchange.com", "superuser.com", "serverfault.com"],
+    "wikipedia": ["wikipedia.org"],
+    "zenodo": ["zenodo.org"]
+  },
+  "rules": [
+    {
+      "id": "repo",
+      "bareRepo": true,
+      "all": ["github|gitee|开源仓库|源码|repo\\b|open[- ]?source"],
+      "engines": ["github"],
+      "envEngines": {
+        "GITEE_TOKEN": ["gitee"]
+      }
+    },
+    {
+      "id": "stackexchange",
+      "all": ["stackoverflow|stack\\s?exchange|报错|exception|traceback|怎么解决|how to (fix|debug)"],
+      "engines": ["stackexchange"]
+    },
+    {
+      "id": "academic",
+      "all": ["论文|文献|arxiv|学术|research paper|preprint"],
+      "engines": ["arxiv", "openalex", "crossref", "pubmed", "semanticscholar", "doaj", "zenodo"]
+    },
+    {
+      "id": "news",
+      "all": ["新闻|快讯|资讯|breaking news|latest news"],
+      "engines": ["bingnews", "googlenews"]
+    },
+    {
+      "id": "wikipedia",
+      "all": ["什么是|是什么|啥是|是啥|什么意思|百科|维基百科|wikipedia|是谁|who is|history of"],
+      "engines": ["wikipedia"]
+    },
+    {
+      "id": "hn",
+      "all": ["hacker\\s?news|show\\s?hn|tech news|科技新闻"],
+      "engines": ["hn"]
+    },
+    {
+      "id": "cn-tech",
+      "all": ["编程|代码|程序员|开发者|教程|报错|调试|\\bbug\\b|算法|面试|框架|源码|数据库|\\bsql\\b|docker|k8s|kubernetes|linux|\\bgit\\b|\\bapi\\b|\\bsdk\\b|javascript|typescript|python|\\bjava\\b|golang|\\brust\\b|\\breact\\b|\\bvue\\b|node\\.?js|webpack|vite|\\bcss\\b|\\bhtml\\b|掘金|juejin|csdn|机器学习|深度学习|大模型|\\bllm\\b|模型部署|神经网络"],
+      "engines": ["juejin", "csdn"]
+    },
+    {
+      "id": "dataset",
+      "all": ["huggingface|数据集|dataset|模型权重|safetensors"],
+      "engines": ["huggingface", "zenodo"]
+    },
+    {
+      "id": "deepwiki",
+      "bareRepo": true,
+      "all": [
+        "github|仓库|源码|实现|架构|internals|architecture|codebase",
+        "\\b[\\w.-]+/[\\w.-]+\\b"
+      ],
+      "engines": ["deepwiki"]
+    },
+    {
+      "id": "context7",
+      "all": [
+        "文档|用法|怎么用|\\bapi\\b|\\bdocs?\\b|usage|教程",
+        "python|javascript|typescript|rust|\\bgo\\b|\\bjava\\b|react|vue|node|tokio|npm|pip|docker|sql|redis|kafka|fastapi|django|flask|express|next\\.?js"
+      ],
+      "engines": ["context7"]
+    },
+    {
+      "id": "osv",
+      "all": ["\\bcve-\\d{4}-\\d{4,}\\b|\\bghsa-[a-z0-9-]+\\b|漏洞|vulnerability|advisory"],
+      "engines": ["osv"]
+    },
+    {
+      "id": "mdn",
+      "all": [
+        "\\bmdn\\b|web\\s?api|fetch\\s?api|css\\s|html\\s|dom\\s",
+        "\\bmdn\\b|文档|用法|属性|docs?|usage|reference"
+      ],
+      "engines": ["mdn"]
+    },
+    {
+      "id": "npm",
+      "all": ["\\bnpm\\b|npmjs|npm\\s*包"],
+      "engines": ["npm"]
+    },
+    {
+      "id": "crates",
+      "all": ["crates\\.io|\\bcargo\\b|rust\\s*crate|rust\\s*包"],
+      "engines": ["crates"]
+    },
+    {
+      "id": "dockerhub",
+      "all": ["docker\\s?hub|docker\\s?image|docker\\s*镜像|容器镜像"],
+      "engines": ["dockerhub"]
+    },
+    {
+      "id": "devto",
+      "all": ["dev\\.to|devto"],
+      "engines": ["devto"]
+    },
+    {
+      "id": "archive",
+      "all": ["archive\\.org|internet\\s?archive|历史档案|public\\s?domain"],
+      "engines": ["archive"]
+    }
+  ]
+}
