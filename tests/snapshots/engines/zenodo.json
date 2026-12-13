@@ -1,0 +1,12 @@
+{
+ "engine": "zenodo",
+ "query": "typescript satisfies operator",
+ "exchanges": [
+  {
+   "url": "https://zenodo.org/api/records?q=typescript+satisfies+operator&size=10",
+   "status": 200,
+   "body": "{\"hits\":{\"hits\":[{\"id\":\"1234567\",\"metadata\":{\"title\":\"TypeScript Type-Level Programming: A Reproducible Study\",\"creators\":[{\"name\":\"Doe, John\"},{\"name\":\"Lee, Kai\"}],\"doi\":\"10.5281/zenodo.1234567\",\"description\":\"<p>A dataset and analysis of type-level operators in TypeScript.</p>\"},\"links\":{\"self_html\":\"https://zenodo.org/records/1234567\"}},{\"id\":\"7654321\",\"metadata\":{\"title\":\"Satisfies Operator Benchmarks\",\"creators\":[{\"name\":\"Roe, Jane\"}],\"doi\":\"10.5281/zenodo.7654321\",\"description\":\"<p>Benchmark harness for the satisfies operator.</p>\"},\"links\":{\"self_html\":\"https://zenodo.org/records/7654321\"}}]}}"
+  }
+ ],
+ "hits": 2
+}

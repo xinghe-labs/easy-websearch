@@ -1,0 +1,12 @@
+{
+ "engine": "googlenews",
+ "query": "typescript satisfies operator",
+ "exchanges": [
+  {
+   "url": "https://news.google.com/rss/search?q=typescript+satisfies+operator&hl=en-US&gl=US&ceid=US%3Aen",
+   "status": 200,
+   "body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\"><channel><title>typescript satisfies operator - Google News</title>\n<item><title>TypeScript 5.9 refines the satisfies operator - Example News</title>\n<link>https://news.google.com/rss/articles/CBMiabc123?oc=5</link>\n<pubDate>Mon, 12 May 2025 10:00:00 GMT</pubDate>\n<description><![CDATA[<p>The compiler now narrows object literals more aggressively.</p>]]></description>\n<source url=\"https://example.com\">Example News</source></item>\n<item><title>Satisfies operator adoption grows - Daily Dev</title>\n<link>https://news.google.com/rss/articles/CBMidef456?oc=5</link>\n<pubDate>Tue, 13 May 2025 08:30:00 GMT</pubDate>\n<description>Teams report fewer type assertions after migrating.</description>\n<source url=\"https://dailydev.example.com\">Daily Dev</source></item>\n</channel></rss>"
+  }
+ ],
+ "hits": 2
+}

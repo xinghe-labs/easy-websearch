@@ -52,13 +52,15 @@ from cli import (  # noqa: F401
 )
 from engines.api import (  # noqa: F401
     CONTEXT7_MCP, DEEPWIKI_MCP, EXA_MCP_URL, PARALLEL_MCP_URL, _arxiv_query_params, _mcp_call,
-    _parse_exa_mcp_text, _searxng_base_and_auth, _work_venue, engine_anysearch, engine_arxiv,
-    engine_bocha, engine_brave, engine_context7, engine_crossref, engine_csdn, engine_deepwiki,
-    engine_degoog, engine_exa, engine_examcp, engine_firecrawl, engine_gitee, engine_github,
+    _parse_exa_mcp_text, _searxng_base_and_auth, _work_venue, engine_anysearch, engine_archive,
+    engine_arxiv, engine_bocha, engine_brave, engine_context7, engine_crates, engine_crossref,
+    engine_csdn, engine_deepwiki, engine_degoog, engine_devto, engine_dockerhub, engine_doaj,
+    engine_exa, engine_examcp, engine_firecrawl, engine_gitee, engine_github,
     engine_google_cse, engine_hn, engine_huggingface, engine_juejin, engine_keenable,
-    engine_linkup, engine_metaso, engine_mwmbl, engine_ollama, engine_openalex,
-    engine_parallel_mcp, engine_pubmed, engine_searxng, engine_semantic_scholar, engine_serper,
-    engine_stack_exchange, engine_tavily, engine_wikipedia,
+    engine_linkup, engine_mdn, engine_metaso, engine_mwmbl, engine_npm, engine_ollama,
+    engine_openalex, engine_osv, engine_parallel_mcp, engine_pubmed, engine_searxng,
+    engine_semantic_scholar, engine_serper, engine_stack_exchange, engine_tavily,
+    engine_wikipedia, engine_zenodo,
 )
 from engines.registry import (  # noqa: F401
     BACKUP_ENGINES_ENV, CATALOG, ENGINES, ENGINE_EXTRA_KEYS, _CATALOG_PATH, _ENGINE_FNS,
@@ -71,7 +73,7 @@ from engines.scrape import (  # noqa: F401
     _parse_bing_results, _parse_bing_rss, _parse_ddg_html, _parse_ddg_lite,
     _parse_so360_desktop, _parse_so360_mobile, _resolve_redirect, _resolve_so360_links,
     _resolve_sogou_links, _snippet_after, engine_baidu, engine_bing, engine_bing_news,
-    engine_ddg, engine_so360, engine_sogou_web, engine_sogou_weixin,
+    engine_ddg, engine_google_news, engine_so360, engine_sogou_web, engine_sogou_weixin,
 )
 from http_io import (  # noqa: F401
     COOKIE_JAR, DESCRIPTIVE_UA, UA, _DIRECT_HOSTS, _HeaderInjector, _RETRYABLE_HTTP,

@@ -143,14 +143,42 @@ def ok(name, cond):
 # 教程 is a tech signal: the CN tutorial sites join github on purpose (v1.7 contract).
 eq("routeAuto: github + 教程", route_auto("github 教程")["engines"], ["github", "juejin", "csdn"])
 eq("routeAuto: github 无教程信号", route_auto("github trending")["engines"], ["github"])
-eq("routeAuto: 学术五件套", route_auto("论文 写作")["engines"], ["arxiv", "openalex", "crossref", "pubmed", "semanticscholar"])
+eq("routeAuto: 学术七件套", route_auto("论文 写作")["engines"], ["arxiv", "openalex", "crossref", "pubmed", "semanticscholar", "doaj", "zenodo"])
 eq("routeAuto: 什么是→wikipedia", route_auto("什么是 webgpu")["engines"], ["wikipedia"])
 eq("routeAuto: 掘金+csdn", route_auto("掘金 教程")["engines"], ["juejin", "csdn"])
-eq("routeAuto: huggingface", route_auto("数据集 下载")["engines"], ["huggingface"])
-eq("routeAuto: 新闻→bingnews", route_auto("AI 最新新闻")["engines"], ["bingnews"])
+eq("routeAuto: huggingface + zenodo", route_auto("数据集 下载")["engines"], ["huggingface", "zenodo"])
+eq("routeAuto: 新闻→bingnews + googlenews", route_auto("AI 最新新闻")["engines"], ["bingnews", "googlenews"])
 eq("routeAuto: gitee 无 token 不路由", route_auto("开源仓库 推荐", {})["engines"], ["github"])
 eq("routeAuto: 无匹配→空", route_auto("今天天气")["engines"], [])
 eq("routeAuto: 空查询→空", route_auto("")["engines"], [])
+# ── route_auto: keyless vertical APIs (auto tier) ──
+# Explicit registry names are the strongest signal: no guesswork, no topic
+# words. Each assertion is scoped to the engine under test so an unrelated
+# tech signal (juejin/csdn) cannot make the case pass by accident.
+def _includes_all(q, want):
+    got = route_auto(q)["engines"]
+    return all(e in got for e in want)
+
+
+eq("routeAuto: CVE id → osv", _includes_all("CVE-2024-3094 xz backdoor", ["osv"]), True)
+eq("routeAuto: GHSA id → osv", _includes_all("GHSA-1234-abcd-wxyz", ["osv"]), True)
+eq("routeAuto: 漏洞 → osv", _includes_all("lodash 漏洞", ["osv"]), True)
+eq("routeAuto: mdn 直含 → mdn", _includes_all("mdn fetch api", ["mdn"]), True)
+eq("routeAuto: web api + 文档 → mdn", _includes_all("web API 属性 文档", ["mdn"]), True)
+eq("routeAuto: mdn 不误触 css 布局", "mdn" in route_auto("css 布局")["engines"], False)
+eq("routeAuto: npm → npm", _includes_all("npm 包 推荐", ["npm"]), True)
+eq("routeAuto: crates.io → crates", _includes_all("crates.io 下载", ["crates"]), True)
+eq("routeAuto: cargo → crates", _includes_all("cargo 依赖 冲突", ["crates"]), True)
+eq("routeAuto: docker hub → dockerhub", _includes_all("docker hub 镜像", ["dockerhub"]), True)
+eq("routeAuto: dev.to → devto", _includes_all("dev.to 文章", ["devto"]), True)
+eq("routeAuto: archive.org → archive", _includes_all("archive.org 公共领域", ["archive"]), True)
+eq("routeAuto: zenodo 学术", _includes_all("学术 预印本", ["zenodo"]), True)
+eq("routeAuto: doaj 学术", _includes_all("开放获取 文献", ["doaj"]), True)
+eq("routeAuto: googlenews 新闻", _includes_all("科技新闻 快讯", ["bingnews", "googlenews"]), True)
+# False-positive guards: a bare topic word must not drag in a registry engine.
+eq("routeAuto: 裸 docker 不触发 dockerhub", "dockerhub" in route_auto("docker 教程")["engines"], False)
+eq("routeAuto: 裸 rust 不触发 crates", "crates" in route_auto("rust 教程")["engines"], False)
+eq("routeAuto: 无新闻信号不触发 googlenews", "googlenews" in route_auto("今天天气")["engines"], False)
 
 # ── _looks_like_junk ──
 junk = [

@@ -488,10 +488,42 @@ async function engineBingNews(ctx) {
   if (status !== 200) throw httpStatusError(status, retryAfterMs);
   return parseBingNewsRss(ctx, body);
 }
+function parseGoogleNewsRss(ctx, body) {
+  const results = [];
+  const itemRe = /<item>([\s\S]*?)<\/item>/g;
+  for (const m of body.matchAll(itemRe)) {
+    if (results.length >= ctx.n) break;
+    const item = m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
+    const title = stripTags((item.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || "");
+    const link = decodeEntities((item.match(/<link>([\s\S]*?)<\/link>/) || [])[1] || "").trim();
+    const source = stripTags((item.match(/<source[^>]*>([\s\S]*?)<\/source>/) || [])[1] || "");
+    const date = stripTags((item.match(/<pubDate>([\s\S]*?)<\/pubDate>/) || [])[1] || "");
+    const desc = stripTags((item.match(/<description>([\s\S]*?)<\/description>/) || [])[1] || "");
+    if (!/^https?:\/\//.test(link) || !title) continue;
+    results.push({ title, url: link, snippet: truncateText([source, date, desc].filter(Boolean).join(" · "), 400) });
+  }
+  if (results.length === 0) throw new Error("no results parsed");
+  return results;
+}
+async function engineGoogleNews(ctx) {
+  // Google News RSS: the locale triple must agree, otherwise the feed answers
+  // in the wrong language (hl/gl pick UI+edition, ceid picks the edition id).
+  const cjk = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(String(ctx.query || ""));
+  const zh = ctx.lang === "zh" || cjk;
+  const p = new URLSearchParams({ q: ctx.query });
+  if (zh) { p.set("hl", "zh-CN"); p.set("gl", "CN"); p.set("ceid", "CN:zh-Hans"); }
+  else { p.set("hl", "en-US"); p.set("gl", "US"); p.set("ceid", "US:en"); }
+  const { status, body, retryAfterMs } = await fetchText(`https://news.google.com/rss/search?${p}`, {
+    timeout: ctx.timeout,
+    headers: { accept: "application/rss+xml,application/xml;q=0.9,*/*;q=0.8" },
+  });
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  return parseGoogleNewsRss(ctx, body);
+}
 export {
   engineDDG, engineBing, engineBaidu, engineSogouWeb, engineSo360, engineSogouWeixin,
-  engineBingNews,
+  engineBingNews, engineGoogleNews,
   // parsers, tested against tests/snapshots/ in both runtimes
   parseDdgHtml, parseDdgLite, parseBingResults, parseBingRss, parseBaiduResults,
-  parseSo360Desktop, parseSo360Mobile, parseBingNewsRss,
+  parseSo360Desktop, parseSo360Mobile, parseBingNewsRss, parseGoogleNewsRss,
 };

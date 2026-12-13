@@ -1,0 +1,12 @@
+{
+ "engine": "osv",
+ "query": "typescript satisfies operator",
+ "exchanges": [
+  {
+   "url": "https://api.osv.dev/v1/query",
+   "status": 200,
+   "body": "{\"vulns\":[{\"id\":\"GHSA-4r4m-qw57-chr8\",\"summary\":\"typescript prototype pollution via crafted object literal\",\"details\":\"A prototype pollution issue exists in affected versions of typescript when parsing untrusted object literals.\",\"aliases\":[\"CVE-2024-12345\"],\"severity\":[{\"type\":\"CVSS_V3\",\"score\":\"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H\"}],\"database_specific\":{\"severity\":\"HIGH\"}},{\"id\":\"GHSA-9c4x-5m2v-8pq1\",\"summary\":\"typescript denial of service with deeply nested types\",\"details\":\"Deeply nested conditional types can exhaust the compiler's stack.\",\"aliases\":[],\"severity\":[],\"database_specific\":{\"severity\":\"MODERATE\"}}]}"
+  }
+ ],
+ "hits": 2
+}

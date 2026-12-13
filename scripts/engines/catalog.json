@@ -4,6 +4,9 @@
     "optionalKey": true,
     "backup": true
   },
+  "archive": {
+    "auto": true
+  },
   "arxiv": {
     "auto": true
   },
@@ -36,6 +39,9 @@
   "context7": {
     "auto": true
   },
+  "crates": {
+    "auto": true
+  },
   "crossref": {
     "auto": true
   },
@@ -50,6 +56,15 @@
     "auto": true
   },
   "degoog": {},
+  "devto": {
+    "auto": true
+  },
+  "doaj": {
+    "auto": true
+  },
+  "dockerhub": {
+    "auto": true
+  },
   "exa": {
     "key": "EXA_API_KEY"
   },
@@ -71,6 +86,9 @@
   },
   "googlecse": {
     "key": "GOOGLE_API_KEY"
+  },
+  "googlenews": {
+    "auto": true
   },
   "hn": {
     "auto": true
@@ -98,6 +116,9 @@
   "linkup": {
     "key": "LINKUP_API_KEY"
   },
+  "mdn": {
+    "auto": true
+  },
   "metaso": {
     "key": "METASO_API_KEY"
   },
@@ -109,6 +130,9 @@
     "key": "NINEROUTER_BASE_URL",
     "setup": "instance"
   },
+  "npm": {
+    "auto": true
+  },
   "ollama": {
     "key": "OLLAMA_API_KEY"
   },
@@ -116,6 +140,9 @@
     "key": "OPENAI_API_KEY"
   },
   "openalex": {
+    "auto": true
+  },
+  "osv": {
     "auto": true
   },
   "outcrawl": {
@@ -210,6 +237,9 @@
   },
   "zai": {
     "key": "ZAI_API_KEY"
+  },
+  "zenodo": {
+    "auto": true
   },
   "zhihu": {
     "key": "ZHIHU_API_KEY"

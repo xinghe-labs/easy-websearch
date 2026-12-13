@@ -29,7 +29,10 @@ const TARGETS = process.argv.slice(2).length
   : ["ddg", "bing", "baidu", "sogouweb", "so360", "degoog", "mwmbl", "juejin",
      "csdn", "wikipedia", "hn", "github", "stackexchange", "gitee", "deepwiki",
      "context7", "examcp", "parallelmcp", "arxiv", "openalex", "crossref",
-     "pubmed", "huggingface"];
+     "pubmed", "huggingface",
+     // Keyless vertical JSON APIs (auto tier).
+     "mdn", "osv", "npm", "crates", "dockerhub", "devto", "zenodo", "doaj",
+     "archive", "googlenews"];
 
 let recorded = 0, skipped = 0;
 for (const name of TARGETS) {

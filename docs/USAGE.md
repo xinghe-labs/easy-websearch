@@ -186,7 +186,7 @@ Create `~/.config/easy-websearch/config.json` (or `$XDG_CONFIG_HOME/easy-websear
 
 ## 5. Optional API Keys & Diagnostics
 
-Zero API keys are required for the 9 keyless default engines + 15 intent-routed verticals. Adding any key upgrades the pool automatically (comma-separated multi-key rotation supported; see [references/providers.md](../references/providers.md)):
+Zero API keys are required for the 9 keyless default engines + 25 intent-routed verticals. Adding any key upgrades the pool automatically (comma-separated multi-key rotation supported; see [references/providers.md](../references/providers.md)):
 
 ```bash
 export BRAVE_API_KEY="key1,key2"

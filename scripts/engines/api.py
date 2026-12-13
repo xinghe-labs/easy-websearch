@@ -836,3 +836,348 @@ def engine_huggingface(ctx):
                     "snippet": " · ".join(filter(None, [r.get("pipeline_tag"),
                         f"{r.get('downloads', 0)} downloads", f"{r.get('likes', 0)} likes"]))})
     return out
+
+
+# ── Keyless vertical APIs (auto tier) ────────────────────────────────────────
+# Every engine here reads an official JSON API, so a shape change raises
+# instead of silently returning nothing. All of them agree on the failure
+# contract: zero parsed hits means "no results parsed" (the caller benches the
+# engine on it), never an empty list that looks like a healthy answer.
+
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+
+def _prefers_zh(ctx):
+    return ctx["lang"] == "zh" or bool(_CJK_RE.search(str(ctx.get("query") or "")))
+
+
+def _rfc3986(s):
+    """RFC 3986 path-segment encoder — matches JS encodeURIComponent."""
+    return urllib.parse.quote(str(s or ""), safe="-_.~")
+
+
+def _first_string(v):
+    if isinstance(v, list):
+        return str(v[0]) if v else ""
+    return "" if v is None else str(v)
+
+
+def _joined_string(v):
+    if isinstance(v, list):
+        return ", ".join(str(x) for x in v if x is not None and str(x))
+    return "" if v is None else str(v)
+
+
+def engine_mdn(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    locale = "zh-CN" if _prefers_zh(ctx) else "en-US"
+    params = {"q": query, "locale": locale, "size": str(ctx["n"])}
+    status, body = http_text(
+        "https://developer.mozilla.org/api/v1/search?" + urllib.parse.urlencode(params),
+        timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    items = parse_json(body).get("documents", [])
+    out = []
+    for r in items:
+        if not (r and r.get("mdn_url") and r.get("title")):
+            continue
+        url = str(r["mdn_url"])
+        if not re.match(r"https?://", url):
+            url = "https://developer.mozilla.org" + url
+        out.append({"title": str(r["title"]), "url": url,
+                    "snippet": safe_text.truncate_text(str(r.get("summary") or ""), 400)})
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+_OSV_ID_RE = re.compile(
+    r"\b(?:CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|[A-Z]+-\d{4}-\d+)\b",
+    re.IGNORECASE)
+_OSV_ECOSYSTEMS = {
+    "npm": "npm", "pypi": "PyPI", "crates": "crates.io", "crates.io": "crates.io",
+    "cargo": "crates.io", "go": "Go", "golang": "Go", "maven": "Maven",
+}
+_OSV_STOPWORDS = frozenset([
+    "package", "packages", "vulnerability", "vulnerabilities", "advisory", "cve", "osv",
+])
+
+
+def _osv_package_query(query):
+    # ASCII-only tokenisation keeps the two runtimes identical (Python's \w is
+    # Unicode-aware, JS's is not) and drops CJK prose like "漏洞".
+    ascii_only = re.sub(r"[^\x00-\x7f]", " ", str(query or ""))
+    tokens = [re.sub(r"^[^a-z0-9@./-]+|[^a-z0-9@./-]+$", "", t)
+              for t in ascii_only.lower().split()]
+    tokens = [t for t in tokens if t]
+    ecosystem = ""
+    kept = []
+    for t in tokens:
+        eco = _OSV_ECOSYSTEMS.get(t)
+        if eco:
+            if not ecosystem:
+                ecosystem = eco
+            continue
+        if t in _OSV_STOPWORDS:
+            continue
+        kept.append(t)
+    name = next((t for t in kept if re.search(r"[a-z]", t) and len(t) >= 2), "")
+    return name, ecosystem
+
+
+def _osv_vuln_hit(v):
+    vuln_id = str(v.get("id")) if isinstance(v, dict) and v.get("id") else ""
+    if not vuln_id:
+        return None
+    aliases = ", ".join(str(a) for a in (v.get("aliases") or []) if a)
+    severity = ", ".join(str(s.get("score")) for s in (v.get("severity") or [])
+                         if isinstance(s, dict) and s.get("score"))
+    summary = str(v.get("summary") or "")
+    sev = severity or ((v.get("database_specific") or {}).get("severity") or "")
+    return {
+        "title": f"{vuln_id}: {summary}" if summary else vuln_id,
+        "url": f"https://osv.dev/vulnerability/{vuln_id}",
+        "snippet": safe_text.truncate_text(" · ".join(filter(None, [aliases, sev, summary])), 400),
+    }
+
+
+def engine_osv(ctx):
+    raw = str(ctx.get("query") or "")
+    ident = _OSV_ID_RE.search(raw)
+    if ident:
+        vuln_id = ident.group(0)
+        status, body = http_text(
+            "https://api.osv.dev/v1/vulns/" + urllib.parse.quote(vuln_id, safe=""),
+            timeout=ctx["timeout"], headers={"accept": "application/json"})
+        if status != 200:
+            raise _http_body_error(status, body)
+        hit = _osv_vuln_hit(parse_json(body))
+        if not hit:
+            raise RuntimeError("no results parsed")
+        return [hit]
+    name, ecosystem = _osv_package_query(ctx.get("intl_query") or ctx["query"])
+    if not name:
+        raise RuntimeError("no package name in query")
+    pkg = {"name": name}
+    if ecosystem:
+        pkg["ecosystem"] = ecosystem
+    status, body = http_text(
+        "https://api.osv.dev/v1/query", method="POST",
+        headers={"content-type": "application/json", "accept": "application/json"},
+        data=json.dumps({"package": pkg}, separators=(",", ":")).encode(), timeout=ctx["timeout"])
+    if status != 200:
+        raise _http_body_error(status, body)
+    out = [h for h in (_osv_vuln_hit(v) for v in (parse_json(body).get("vulns") or [])) if h]
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_npm(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"text": query, "size": str(ctx["n"])}
+    status, body = http_text("https://registry.npmjs.org/-/v1/search?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    items = parse_json(body).get("objects", [])
+    out = []
+    for obj in items:
+        pkg = (obj or {}).get("package") or {}
+        if not pkg.get("name"):
+            continue
+        name = str(pkg["name"])
+        version = pkg.get("version")
+        links = pkg.get("links") or {}
+        out.append({
+            "title": f"{name}@{version}" if version else name,
+            "url": links.get("npm") or f"https://www.npmjs.com/package/{name}",
+            "snippet": safe_text.truncate_text(str(pkg.get("description") or ""), 400),
+        })
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_crates(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"q": query, "per_page": str(ctx["n"])}
+    # crates.io 403s requests that do not identify a real client (their crawler
+    # policy) — the descriptive UA is a hard requirement, not a nicety.
+    status, body = http_text("https://crates.io/api/v1/crates?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"],
+                             headers={"accept": "application/json", "user-agent": DESCRIPTIVE_UA})
+    if status != 200:
+        raise _http_body_error(status, body)
+    items = parse_json(body).get("crates", [])
+    out = []
+    for c in items:
+        if not (c and c.get("name")):
+            continue
+        name = str(c["name"])
+        version = c.get("max_version")
+        out.append({
+            "title": f"{name} v{version}" if version else name,
+            "url": f"https://crates.io/crates/{name}",
+            "snippet": safe_text.truncate_text(
+                " · ".join(filter(None, [f"{c.get('downloads') or 0} downloads",
+                                         str(c.get("description") or "")])), 400),
+        })
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_dockerhub(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"query": query, "page_size": str(ctx["n"])}
+    status, body = http_text("https://hub.docker.com/v2/search/repositories/?"
+                             + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    items = parse_json(body).get("results", [])
+    out = []
+    for r in items:
+        if not (r and r.get("repo_name")):
+            continue
+        name = str(r["repo_name"])
+        # A bare name is a Docker Official Image; namespaced repos are /r/.
+        url = (f"https://hub.docker.com/r/{name}" if "/" in name
+               else f"https://hub.docker.com/_/{name}")
+        out.append({
+            "title": name,
+            "url": url,
+            "snippet": safe_text.truncate_text(
+                " · ".join(filter(None, [f"{r.get('star_count') or 0} stars",
+                                         f"{r.get('pull_count') or 0} pulls",
+                                         str(r.get("short_description") or "")])), 400),
+        })
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def _devto_tag(query):
+    # dev.to tags are lowercase alphanumerics; a Chinese or prose query would
+    # 404 the tag lookup, so fall back to the untagged front page instead.
+    ascii_only = re.sub(r"[^\x00-\x7f]", " ", str(query or ""))
+    for t in re.split(r"[^a-z0-9]+", ascii_only.lower()):
+        if len(t) >= 2 and re.search(r"[a-z]", t):
+            return t
+    return ""
+
+
+def engine_devto(ctx):
+    tag = _devto_tag(ctx.get("intl_query") or ctx["query"])
+    params = {"tag": tag, "per_page": str(ctx["n"])} if tag else {"per_page": str(ctx["n"])}
+    status, body = http_text("https://dev.to/api/articles?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    items = parse_json(body)
+    out = []
+    for a in items if isinstance(items, list) else []:
+        if not (a and a.get("title") and a.get("url")):
+            continue
+        tags = ", ".join(str(t) for t in (a.get("tag_list") or []))
+        out.append({
+            "title": str(a["title"]),
+            "url": str(a["url"]),
+            "snippet": safe_text.truncate_text(
+                " · ".join(filter(None, [str(a.get("description") or ""), tags,
+                                         f"{a.get('positive_reactions_count') or 0} reactions"])), 400),
+        })
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_zenodo(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"q": query, "size": str(ctx["n"])}
+    status, body = http_text("https://zenodo.org/api/records?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    items = (parse_json(body).get("hits") or {}).get("hits", [])
+    out = []
+    for r in items:
+        md = (r or {}).get("metadata") or {}
+        creators = ", ".join(str(c.get("name")) for c in (md.get("creators") or [])
+                             if isinstance(c, dict) and c.get("name"))
+        record_id = "" if (r or {}).get("id") is None else str(r["id"])
+        link = ((r or {}).get("links") or {}).get("self_html") \
+            or f"https://zenodo.org/records/{record_id}"
+        hit = {
+            "title": str(md.get("title") or ""),
+            "url": str(link),
+            "snippet": safe_text.truncate_text(
+                " · ".join(filter(None, [creators, str(md.get("doi") or ""),
+                                         strip_tags(str(md.get("description") or ""))])), 400),
+        }
+        if hit["title"] and re.match(r"https?://", hit["url"]):
+            out.append(hit)
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_doaj(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"pageSize": str(ctx["n"])}
+    status, body = http_text(
+        f"https://doaj.org/api/search/articles/{_rfc3986(query)}?"
+        + urllib.parse.urlencode(params),
+        timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    items = parse_json(body).get("results", [])
+    out = []
+    for r in items:
+        bib = (r or {}).get("bibjson") or {}
+        links = bib.get("link") if isinstance(bib.get("link"), list) else []
+        link = (links[0].get("url") if links and isinstance(links[0], dict) else None) \
+            or f"https://doaj.org/article/{(r or {}).get('id') or ''}"
+        journal = ((bib.get("journal") or {}).get("title")) or ""
+        authors = ", ".join(str(a.get("name")) for a in (bib.get("author") or [])
+                            if isinstance(a, dict) and a.get("name"))
+        hit = {
+            "title": str(bib.get("title") or ""),
+            "url": str(link),
+            "snippet": safe_text.truncate_text(
+                " · ".join(filter(None, [str(bib.get("year") or ""), journal, authors,
+                                         strip_tags(str(bib.get("abstract") or ""))])), 400),
+        }
+        if hit["title"] and re.match(r"https?://", hit["url"]):
+            out.append(hit)
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_archive(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"q": query, "output": "json", "rows": str(ctx["n"])}
+    status, body = http_text("https://archive.org/advancedsearch.php?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    docs = (parse_json(body).get("response") or {}).get("docs", [])
+    out = []
+    for d in docs:
+        if not (d and d.get("identifier")):
+            continue
+        ident = str(d["identifier"])
+        out.append({
+            "title": _first_string(d.get("title")) or ident,
+            "url": f"https://archive.org/details/{ident}",
+            "snippet": safe_text.truncate_text(
+                " · ".join(filter(None, [str(d.get("year") or ""),
+                                         _joined_string(d.get("creator")),
+                                         strip_tags(_joined_string(d.get("description")))])), 400),
+        })
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]

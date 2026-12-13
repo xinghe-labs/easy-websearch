@@ -53,14 +53,41 @@ function eq(name, got, want) {
 // 教程 is a tech signal: the CN tutorial sites join github on purpose (v1.7 contract).
 eq("routeAuto: github + 教程", routeAuto("github 教程").engines, ["github", "juejin", "csdn"]);
 eq("routeAuto: github 无教程信号", routeAuto("github trending").engines, ["github"]);
-eq("routeAuto: 学术五件套", routeAuto("论文 写作").engines, ["arxiv", "openalex", "crossref", "pubmed", "semanticscholar"]);
+eq("routeAuto: 学术七件套", routeAuto("论文 写作").engines, ["arxiv", "openalex", "crossref", "pubmed", "semanticscholar", "doaj", "zenodo"]);
 eq("routeAuto: 什么是→wikipedia", routeAuto("什么是 webgpu").engines, ["wikipedia"]);
 eq("routeAuto: 掘金+csdn", routeAuto("掘金 教程").engines, ["juejin", "csdn"]);
-eq("routeAuto: huggingface", routeAuto("数据集 下载").engines, ["huggingface"]);
-eq("routeAuto: 新闻→bingnews", routeAuto("AI 最新新闻").engines, ["bingnews"]);
+eq("routeAuto: huggingface + zenodo", routeAuto("数据集 下载").engines, ["huggingface", "zenodo"]);
+eq("routeAuto: 新闻→bingnews + googlenews", routeAuto("AI 最新新闻").engines, ["bingnews", "googlenews"]);
 eq("routeAuto: gitee 无 token 不路由", routeAuto("开源仓库 推荐").engines, ["github"]);
 eq("routeAuto: 无匹配→空", routeAuto("今天天气").engines, []);
 eq("routeAuto: 空查询→空", routeAuto("").engines, []);
+// ── routeAuto: keyless vertical APIs (auto tier) ──
+// Explicit registry names are the strongest signal: no guesswork, no topic
+// words. Each assertion is scoped to the engine under test so an unrelated
+// tech signal (juejin/csdn) cannot make the case pass by accident.
+const includesAll = (q, want) => {
+  const got = routeAuto(q).engines;
+  return want.every((e) => got.includes(e));
+};
+eq("routeAuto: CVE id → osv", includesAll("CVE-2024-3094 xz backdoor", ["osv"]), true);
+eq("routeAuto: GHSA id → osv", includesAll("GHSA-1234-abcd-wxyz", ["osv"]), true);
+eq("routeAuto: 漏洞 → osv", includesAll("lodash 漏洞", ["osv"]), true);
+eq("routeAuto: mdn 直含 → mdn", includesAll("mdn fetch api", ["mdn"]), true);
+eq("routeAuto: web api + 文档 → mdn", includesAll("web API 属性 文档", ["mdn"]), true);
+eq("routeAuto: mdn 不误触 css 布局", routeAuto("css 布局").engines.includes("mdn"), false);
+eq("routeAuto: npm → npm", includesAll("npm 包 推荐", ["npm"]), true);
+eq("routeAuto: crates.io → crates", includesAll("crates.io 下载", ["crates"]), true);
+eq("routeAuto: cargo → crates", includesAll("cargo 依赖 冲突", ["crates"]), true);
+eq("routeAuto: docker hub → dockerhub", includesAll("docker hub 镜像", ["dockerhub"]), true);
+eq("routeAuto: dev.to → devto", includesAll("dev.to 文章", ["devto"]), true);
+eq("routeAuto: archive.org → archive", includesAll("archive.org 公共领域", ["archive"]), true);
+eq("routeAuto: zenodo 学术", includesAll("学术 预印本", ["zenodo"]), true);
+eq("routeAuto: doaj 学术", includesAll("开放获取 文献", ["doaj"]), true);
+eq("routeAuto: googlenews 新闻", includesAll("科技新闻 快讯", ["bingnews", "googlenews"]), true);
+// False-positive guards: a bare topic word must not drag in a registry engine.
+eq("routeAuto: 裸 docker 不触发 dockerhub", routeAuto("docker 教程").engines.includes("dockerhub"), false);
+eq("routeAuto: 裸 rust 不触发 crates", routeAuto("rust 教程").engines.includes("crates"), false);
+eq("routeAuto: 无新闻信号不触发 googlenews", routeAuto("今天天气").engines.includes("googlenews"), false);
 
 // ── looksLikeJunk ──
 const junk = [

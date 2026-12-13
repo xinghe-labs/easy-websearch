@@ -1,0 +1,12 @@
+{
+ "engine": "crates",
+ "query": "typescript satisfies operator",
+ "exchanges": [
+  {
+   "url": "https://crates.io/api/v1/crates?q=typescript+satisfies+operator&per_page=10",
+   "status": 200,
+   "body": "{\"crates\":[{\"name\":\"typescript\",\"max_version\":\"0.1.0\",\"downloads\":4123,\"description\":\"A TypeScript parser written in Rust\"},{\"name\":\"satisfies\",\"max_version\":\"0.2.1\",\"downloads\":98,\"description\":\"Trait-based predicate helpers\"}]}"
+  }
+ ],
+ "hits": 2
+}

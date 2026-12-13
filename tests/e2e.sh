@@ -103,7 +103,7 @@ import('./scripts/search.mjs').then(({ routeAuto }) => {
     // 教程 is a tech signal: Chinese tutorial sites join github for a
     // tutorial-shaped query (they carry the practical walkthroughs).
     ['github 教程', ['github', 'juejin', 'csdn']],
-    ['论文 写作', ['arxiv', 'openalex', 'crossref', 'pubmed', 'semanticscholar']],
+    ['论文 写作', ['arxiv', 'openalex', 'crossref', 'pubmed', 'semanticscholar', 'doaj', 'zenodo']],
     ['什么是 webgpu', ['wikipedia']],
     ['掘金 教程', ['juejin', 'csdn']],
     ['今天天气', []],

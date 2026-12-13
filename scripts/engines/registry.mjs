@@ -13,7 +13,7 @@ import{  buildExtraEngines } from "../extra-engines.mjs";
 import{  fetchText, parseJson } from "../http.mjs";
 import {
   engineDDG, engineBing, engineBaidu, engineSogouWeb, engineSo360, engineSogouWeixin,
-  engineBingNews,
+  engineBingNews, engineGoogleNews,
 } from "./scrape.mjs";
 import {
   engineBrave, engineTavily, engineSerper, engineParallelMcp, engineDegoog,
@@ -23,6 +23,8 @@ import {
   engineGithub, engineJuejin, engineArxiv, engineMwmbl, engineCSDN, engineOpenAlex,
   engineCrossref, enginePubMed, engineHuggingFace, engineGoogleCse,
   engineSemanticScholar, engineGitee,
+  engineMdn, engineOsv, engineNpm, engineCrates, engineDockerhub, engineDevto,
+  engineZenodo, engineDoaj, engineArchive,
 } from "./api.mjs";
 
 /** Baseline engines: no credential, no pool flag, always on. */
@@ -54,6 +56,7 @@ const BASE_FNS = {
   stackexchange: engineStackExchange,
   github: engineGithub,
   bingnews: engineBingNews,
+  googlenews: engineGoogleNews,
   semanticscholar: engineSemanticScholar,
   gitee: engineGitee,
   hn: engineHn,
@@ -68,6 +71,16 @@ const BASE_FNS = {
   anysearch: engineAnysearch,
   keenable: engineKeenable,
   sogouweixin: engineSogouWeixin,
+  // Keyless vertical APIs (official JSON endpoints, auto tier).
+  mdn: engineMdn,
+  osv: engineOsv,
+  npm: engineNpm,
+  crates: engineCrates,
+  dockerhub: engineDockerhub,
+  devto: engineDevto,
+  zenodo: engineZenodo,
+  doaj: engineDoaj,
+  archive: engineArchive,
 };
 
 const CATALOG_URL = new URL("./catalog.json", import.meta.url);

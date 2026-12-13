@@ -14,7 +14,7 @@
 
 **Zero-dependency multi-engine web search, Markdown page reader, and deep-research evidence collector for AI coding agents — shipped as an Agent Skill, stdio MCP server, and CLI in one package.**
 
-- **Works with zero API keys**: **74 engines** catalogued, with **9 keyless search engines** on by default (`ddg`, `bing`, `baidu`, `sogouweb`, `so360`, `mwmbl`, `degoog`, `examcp`, `parallelmcp`) plus **15 keyless vertical engines** activated automatically on matching intent (GitHub, DeepWiki, Context7, arXiv, Crossref/DOI, OpenAlex, PubMed, Semantic Scholar, Wikipedia, Stack Exchange, HN, HuggingFace, Juejin, CSDN, Bing News).
+- **Works with zero API keys**: **84 engines** catalogued, with **9 keyless search engines** on by default (`ddg`, `bing`, `baidu`, `sogouweb`, `so360`, `mwmbl`, `degoog`, `examcp`, `parallelmcp`) plus **25 keyless vertical engines** activated automatically on matching intent (GitHub, DeepWiki, Context7, MDN, OSV, npm, crates.io, Docker Hub, Dev.to, arXiv, Crossref/DOI, OpenAlex, PubMed, Semantic Scholar, DOAJ, Zenodo, Internet Archive, Wikipedia, Stack Exchange, HN, HuggingFace, Juejin, CSDN, Bing News, Google News).
 - **One-command deploy**: auto-detects and wires **Claude Code, Claude Desktop, Cursor, Codex CLI, OpenCode, Gemini CLI, and DeepSeek Harness (DSH)** (with `.bak` backups and `--uninstall` rollback).
 - **Zero npm/pip dependencies**: dual stdlib implementations in **Node ≥18** and **Python ≥3.9**, CI-tested on **Linux, macOS, and Windows**.
 
@@ -85,7 +85,7 @@ easy-websearch doctor
 
 ## Three ways to use it
 
-All three shapes share the exact same 74-engine pool, filters, page cache, and cooldown state.
+All three shapes share the exact same 84-engine pool, filters, page cache, and cooldown state.
 
 | Shape | Entry point | Best for |
 | --- | --- | --- |
@@ -226,9 +226,9 @@ Save personal defaults in `~/.config/easy-websearch/config.json` (or `$XDG_CONFI
 
 ---
 
-## Optional engine keys (all 74 engines)
+## Optional engine keys (all 84 engines)
 
-Every key is optional. Setting any key automatically upgrades the pool. Multiple keys per variable (comma, semicolon, or newline separated) rotate automatically and bench only the exhausted key. See [references/providers.md](references/providers.md) for all **74 engines**.
+Every key is optional. Setting any key automatically upgrades the pool. Multiple keys per variable (comma, semicolon, or newline separated) rotate automatically and bench only the exhausted key. See [references/providers.md](references/providers.md) for all **84 engines**.
 
 | Priority | Engine | Strength | Free tier | Signup | Env var |
 | --- | --- | --- | --- | --- | --- |
@@ -266,7 +266,7 @@ Enable `json` under `search.formats` in SearXNG's `settings.yml`. Full guide: [d
 
 ## Architecture & tests
 
-Both runtimes mirror `parse → route → run → rank → render` and read all 74 engine definitions from one shared file, `scripts/engines/catalog.json`:
+Both runtimes mirror `parse → route → run → rank → render` and read all 84 engine definitions from one shared file, `scripts/engines/catalog.json`:
 
 ```text
 bin/cli.mjs                    global CLI router (`easy-websearch`)
@@ -280,14 +280,14 @@ scripts/
   doctor.mjs / doctor.py       engine health & cooldown reset
   setup.mjs / setup.py         one-command Skill + MCP installer
   page.mjs / page.py           HTML→Markdown, boilerplate/date extraction, reader chain
-  engines/catalog.json         single source of truth for all 74 engines
+  engines/catalog.json         single source of truth for all 84 engines
 tests/                         offline parity suite (10 suites) + live e2e matrix (64 checks)
 ```
 
 Run the full offline parity suite locally (no network required; runs in CI on Ubuntu 22.04 Python 3.9, Ubuntu latest, macOS, and Windows):
 
 ```bash
-bash tests/parity.sh           # 10 suites: 413 Node + 412 Python unit tests, 37/37 corpus (100% recall/precision), 22 real engine snapshots, catalog checks
+bash tests/parity.sh           # 10 suites: 431 Node + 430 Python unit tests, 37/37 corpus (100% recall/precision), 32 engine snapshots, catalog checks
 bash tests/e2e.sh              # 64 live end-to-end checks
 ```
 

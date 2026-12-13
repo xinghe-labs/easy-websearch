@@ -1,0 +1,12 @@
+{
+ "engine": "devto",
+ "query": "typescript satisfies operator",
+ "exchanges": [
+  {
+   "url": "https://dev.to/api/articles?tag=typescript&per_page=10",
+   "status": 200,
+   "body": "[{\"title\":\"TypeScript's satisfies Operator Explained\",\"url\":\"https://dev.to/example/typescript-satisfies-operator-explained\",\"description\":\"A practical guide to the satisfies operator with real examples.\",\"tag_list\":[\"typescript\",\"javascript\"],\"positive_reactions_count\":142},{\"title\":\"Stop Misusing as in TypeScript\",\"url\":\"https://dev.to/example/stop-misusing-as-in-typescript\",\"description\":\"Use satisfies instead of as for safer configuration objects.\",\"tag_list\":[\"typescript\",\"webdev\"],\"positive_reactions_count\":37}]"
+  }
+ ],
+ "hits": 2
+}

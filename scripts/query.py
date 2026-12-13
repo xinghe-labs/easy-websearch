@@ -49,6 +49,18 @@ _VERTICAL_DOMAINS = {
     "huggingface": ("huggingface.co",),
     "deepwiki": ("deepwiki.com",),
     "context7": ("context7.com",),
+    # Keyless vertical APIs — mapped so `site:` filtering can drop a vertical
+    # whose index cannot be on the requested domain (e.g. site:crates.io).
+    "mdn": ("developer.mozilla.org",),
+    "npm": ("npmjs.com", "npmjs.org"),
+    "crates": ("crates.io",),
+    "dockerhub": ("hub.docker.com", "docker.com"),
+    "devto": ("dev.to",),
+    "zenodo": ("zenodo.org",),
+    "doaj": ("doaj.org",),
+    "osv": ("osv.dev",),
+    "archive": ("archive.org",),
+    "googlenews": ("news.google.com",),
 }
 
 
@@ -125,9 +137,9 @@ def _route_keywords(query: str, env: dict | None = None) -> dict:
     if re.search(r"stackoverflow|stack\s?exchange|报错|exception|traceback|怎么解决|how to (fix|debug)", q):
         add.append("stackexchange")
     if re.search(r"论文|文献|arxiv|学术|research paper|preprint", q):
-        add.extend(["arxiv", "openalex", "crossref", "pubmed", "semanticscholar"])
+        add.extend(["arxiv", "openalex", "crossref", "pubmed", "semanticscholar", "doaj", "zenodo"])
     if re.search(r"新闻|快讯|资讯|breaking news|latest news", q):
-        add.append("bingnews")
+        add.extend(["bingnews", "googlenews"])
     if re.search(r"什么是|是什么|啥是|是啥|什么意思|百科|维基百科|wikipedia|是谁|who is|history of", q):
         add.append("wikipedia")
     if re.search(r"hacker\s?news|show\s?hn|tech news|科技新闻", q):
@@ -137,7 +149,7 @@ def _route_keywords(query: str, env: dict | None = None) -> dict:
     if re.search(r"编程|代码|程序员|开发者|教程|报错|调试|\bbug\b|算法|面试|框架|源码|数据库|\bsql\b|docker|k8s|kubernetes|linux|\bgit\b|\bapi\b|\bsdk\b|javascript|typescript|python|\bjava\b|golang|\brust\b|\breact\b|\bvue\b|node\.?js|webpack|vite|\bcss\b|\bhtml\b|掘金|juejin|csdn|机器学习|深度学习|大模型|\bllm\b|模型部署|神经网络", q):
         add.extend(["juejin", "csdn"])
     if re.search(r"huggingface|数据集|dataset|模型权重|safetensors", q):
-        add.append("huggingface")
+        add.extend(["huggingface", "zenodo"])
     # Repo Q&A: when the query names an owner/repo (bare slug or with repo intent).
     if bare_repo or (re.search(r"github|仓库|源码|实现|架构|internals|architecture|codebase", q)
                      and re.search(r"\b[\w.-]+/[\w.-]+\b", q)):
@@ -146,6 +158,28 @@ def _route_keywords(query: str, env: dict | None = None) -> dict:
     if re.search(r"文档|用法|怎么用|\bapi\b|\bdocs?\b|usage|教程", q) \
             and re.search(r"python|javascript|typescript|rust|\bgo\b|\bjava\b|react|vue|node|tokio|npm|pip|docker|sql|redis|kafka|fastapi|django|flask|express|next\.?js", q):
         add.append("context7")
+    # Vulnerability / CVE lookups: OSV is the canonical advisory database.
+    # The explicit id forms (`CVE-2024-1234`, `GHSA-xxxx-...`) are the strongest
+    # signal; the words alone still mean "vuln", not "web search".
+    if re.search(r"\bcve-\d{4}-\d{4,}\b|\bghsa-[a-z0-9-]+\b|漏洞|vulnerability|advisory", q):
+        add.append("osv")
+    # MDN / Web-platform docs: only when the query also asks for documentation
+    # or names MDN outright, so "css 布局" alone does not wake a docs index.
+    if re.search(r"\bmdn\b|web\s?api|fetch\s?api|css\s|html\s|dom\s", q) \
+            and re.search(r"\bmdn\b|文档|用法|属性|docs?|usage|reference", q):
+        add.append("mdn")
+    # Package/registry intents. Each names its registry explicitly — a bare
+    # "docker" or "rust" is a tech topic, not a package-manager lookup.
+    if re.search(r"\bnpm\b|npmjs|npm\s*包", q):
+        add.append("npm")
+    if re.search(r"crates\.io|\bcargo\b|rust\s*crate|rust\s*包", q):
+        add.append("crates")
+    if re.search(r"docker\s?hub|docker\s?image|docker\s*镜像|容器镜像", q):
+        add.append("dockerhub")
+    if re.search(r"dev\.to|devto", q):
+        add.append("devto")
+    if re.search(r"archive\.org|internet\s?archive|历史档案|public\s?domain", q):
+        add.append("archive")
     return {"engines": add, "intl_query": _extract_intl_query(query)}
 
 

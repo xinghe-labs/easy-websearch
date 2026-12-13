@@ -34,8 +34,9 @@ this file holds the detail for diagnosing a surprising result set.
 - **Pool is general web only**: `ddg bing baidu sogouweb so360 examcp
   parallelmcp degoog searxng mwmbl`. Vertical engines — `juejin`, `csdn`,
   `wikipedia`, `hn`, `arxiv`, `openalex`, `crossref`, `pubmed`,
-  `semanticscholar`, `github`, `gitee`, `stackexchange`, `huggingface`,
-  `bingnews` — join only when the query shows the matching intent (tech terms,
+  `semanticscholar`, `doaj`, `zenodo`, `archive`, `github`, `gitee`,
+  `stackexchange`, `huggingface`, `bingnews`, `googlenews`, `mdn`, `osv`,
+  `npm`, `crates`, `dockerhub`, `devto` — join only when the query shows the matching intent (tech terms,
   academic terms, 什么是/百科, repo/源码, ...). That is why a medical question no
   longer returns React interview posts from a tech blog. `--engine` always
   overrides the routing.

@@ -1,0 +1,12 @@
+{
+ "engine": "mdn",
+ "query": "typescript satisfies operator",
+ "exchanges": [
+  {
+   "url": "https://developer.mozilla.org/api/v1/search?q=typescript+satisfies+operator&locale=en-US&size=10",
+   "status": 200,
+   "body": "{\"documents\":[{\"mdn_url\":\"/en-US/docs/Web/JavaScript/Reference/Operators/satisfies\",\"title\":\"satisfies - JavaScript | MDN\",\"summary\":\"The satisfies operator validates that an expression matches a type without changing the resulting type.\"},{\"mdn_url\":\"https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Object\",\"title\":\"Object - JavaScript | MDN\",\"summary\":\"The Object type represents one of JavaScript's data types.\"}]}"
+  }
+ ],
+ "hits": 2
+}

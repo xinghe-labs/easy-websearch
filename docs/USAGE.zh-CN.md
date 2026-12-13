@@ -199,7 +199,7 @@ easy-websearch research "PostgreSQL pgvector vs Qdrant vs Milvus" \
 
 ## 5. 可选升级：配置 API Key（完全按需）
 
-零 Key 默认已有 **9 个通用引擎 + 15 个按意图唤醒的垂直引擎**。如果需要更高稳定性或额度，任意配置以下环境变量即自动生效，且支持逗号分隔多 Key 自动轮转：
+零 Key 默认已有 **9 个通用引擎 + 25 个按意图唤醒的垂直引擎**。如果需要更高稳定性或额度，任意配置以下环境变量即自动生效，且支持逗号分隔多 Key 自动轮转：
 
 ```bash
 export BRAVE_API_KEY="key1,key2"
@@ -209,7 +209,7 @@ export BOCHA_API_KEY="..."
 export SEARXNG_BASE_URL="http://localhost:8080"
 ```
 
-全部 74 个引擎明细见 [references/providers.md](../references/providers.md)。
+全部 84 个引擎明细见 [references/providers.md](../references/providers.md)。
 
 ---
 

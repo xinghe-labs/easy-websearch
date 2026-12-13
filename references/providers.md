@@ -54,7 +54,7 @@ tech content) or for the session with
 Chinese queries get baidu in the default pool (no key) — plus bocha/metaso
 when configured.
 
-## Provider catalogue (74 engines)
+## Provider catalogue (84 engines)
 
 Beyond the keys above, more providers are wired and dormant until their key
 exists. `doctor` lists each one as `SKIP … get it: <url>`, and `--engine <name>`
@@ -75,6 +75,8 @@ page to send you to.
 | Language-specific | `yandex` (YANDEX_API_KEY + YANDEX_FOLDER_ID) — Yandex's own index for ru/tr/kk/be/uz; `--lang` picks the market. Keyless engines already return Cyrillic hits via Google/Bing, so this is a ranking improvement, not new coverage |
 | MCP-shaped | `baizhi` (BAIZHI_API_KEY), `zai` (ZAI_API_KEY) |
 | MCP-shaped, **keyless** | `deepwiki` (GitHub repo Q&A), `context7` (library docs) — auto tier, no key |
+| Developer & package APIs, **keyless** | `mdn` (MDN Web Docs), `osv` (OSV.dev CVE & package advisories), `npm` (npm Registry), `crates` (crates.io), `dockerhub` (Docker Hub), `devto` (Dev.to articles) — auto tier, no key |
+| News, open science & archives, **keyless** | `googlenews` (Google News RSS), `doaj` (DOAJ open-access journals), `zenodo` (Zenodo datasets & preprints), `archive` (Internet Archive) — auto tier, no key |
 | Self-hosted | `searxng` (SEARXNG_BASE_URL), `ninerouter` (NINEROUTER_BASE_URL) — endpoint, not a key |
 | Account-scoped | `cloudflare` (CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID), `brightdata` (BRIGHTDATA_API_KEY + BRIGHTDATA_ZONE) |
 

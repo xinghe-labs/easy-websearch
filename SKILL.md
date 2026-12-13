@@ -2,8 +2,10 @@
 name: easy-websearch
 description: |
   Multi-engine web search with reliability-first failover and Chinese source
-  optimization. 74 engines; 9 work keyless out of the box (DuckDuckGo, Bing,
-  Baidu, Sogou, 360, Mwmbl, Degoog, Exa MCP, Parallel MCP). Automatically
+  optimization. 84 engines; 9 work keyless out of the box (DuckDuckGo, Bing,
+  Baidu, Sogou, 360, Mwmbl, Degoog, Exa MCP, Parallel MCP) plus 25 keyless
+  intent-routed verticals (GitHub, MDN, OSV, npm, crates.io, Docker Hub,
+  Dev.to, Google News, Bing News, arXiv, DOAJ, Zenodo, Internet Archive, etc.). Automatically
   upgrades when any of BRAVE_API_KEY, TAVILY_API_KEY, SERPER_API_KEY,
   EXA_API_KEY, FIRECRAWL_API_KEY, BOCHA_API_KEY, METASO_API_KEY,
   LINKUP_API_KEY, or OLLAMA_API_KEY is set. Fuses results with Reciprocal
@@ -97,7 +99,7 @@ before parsing. Cooldown and page-cache files default to
 `SKILL_NOT_FOUND`, or no runtime at all → **stop and tell the user**. Never
 invent search results.
 
-Everything else — which env keys upgrade the pool, the 74-provider catalogue,
+Everything else — which env keys upgrade the pool, the 84-provider catalogue,
 multi-key rotation, key aliases, proxy handling — is in
 `references/providers.md`. Read it only when the user asks about a specific
 provider or sets a key.

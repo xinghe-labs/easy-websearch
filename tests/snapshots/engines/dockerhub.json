@@ -1,0 +1,12 @@
+{
+ "engine": "dockerhub",
+ "query": "typescript satisfies operator",
+ "exchanges": [
+  {
+   "url": "https://hub.docker.com/v2/search/repositories/?query=typescript+satisfies+operator&page_size=10",
+   "status": 200,
+   "body": "{\"results\":[{\"repo_name\":\"node\",\"star_count\":1200,\"pull_count\":5123456,\"short_description\":\"Node.js is a JavaScript-based platform for server-side applications\"},{\"repo_name\":\"bitnami/node\",\"star_count\":210,\"pull_count\":100234,\"short_description\":\"Bitnami container image for Node.js\"}]}"
+  }
+ ],
+ "hits": 2
+}

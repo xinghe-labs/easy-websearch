@@ -14,7 +14,7 @@
 
 **面向 AI 编程助手的零依赖多引擎网页搜索、Markdown 正文阅读器与深度研究工具 —— 一包三形态（Agent Skill + MCP 服务 + CLI 命令行）。**
 
-- **零 Key 开箱即用**：共收录 **74 个引擎**，默认启用 **9 个免 Key 通用引擎**（`ddg`、`bing`、`baidu`、`sogouweb`、`so360`、`mwmbl`、`degoog`、`examcp`、`parallelmcp`）+ **15 个按意图自动唤醒的免 Key 垂直源**（GitHub、DeepWiki、Context7、arXiv、Crossref/DOI、OpenAlex、PubMed、Semantic Scholar、Wikipedia、Stack Exchange、HN、HuggingFace、掘金、CSDN、Bing News）。
+- **零 Key 开箱即用**：共收录 **84 个引擎**，默认启用 **9 个免 Key 通用引擎**（`ddg`、`bing`、`baidu`、`sogouweb`、`so360`、`mwmbl`、`degoog`、`examcp`、`parallelmcp`）+ **25 个按意图自动唤醒的免 Key 垂直源**（GitHub、DeepWiki、Context7、MDN、OSV、npm、crates.io、Docker Hub、Dev.to、arXiv、Crossref/DOI、OpenAlex、PubMed、Semantic Scholar、DOAJ、Zenodo、Internet Archive、Wikipedia、Stack Exchange、HN、HuggingFace、掘金、CSDN、Bing News、Google News）。
 - **一条命令配齐 7 大主流客户端**：自动探测并配置 **Claude Code、Claude Desktop、Cursor、Codex CLI、OpenCode、Gemini CLI、DeepSeek Harness (DSH)**（写前自动 `.bak` 备份，支持 `--uninstall` 一键清理）。
 - **零第三方依赖、跨三系统**：纯 **Node ≥18** / **Python ≥3.9** 标准库双实现，已通过 **Linux / macOS / Windows** 三系统 CI 校验。
 
@@ -224,9 +224,9 @@ easy-websearch research "对比本地大模型部署方案" --depth 2 --max-fetc
 
 ---
 
-## 可选引擎 Key（全部 74 个引擎）
+## 可选引擎 Key（全部 84 个引擎）
 
-所有 Key 均可选；配置即自动加入搜索池，支持逗号/分号/换行分隔多 Key 轮转（单个 Key 耗尽只冷却该 Key）。完整 74 引擎目录见 [references/providers.md](references/providers.md)。
+所有 Key 均可选；配置即自动加入搜索池，支持逗号/分号/换行分隔多 Key 轮转（单个 Key 耗尽只冷却该 Key）。完整 84 引擎目录见 [references/providers.md](references/providers.md)。
 
 | 顺序 | 引擎 | 优势 | 免费额度 | 注册直达 | 环境变量 |
 | --- | --- | --- | --- | --- | --- |
@@ -264,7 +264,7 @@ export SEARXNG_BASE_URL=http://localhost:8080
 
 ## 项目结构与测试
 
-Node 与 Python 双运行时遵循同一条 `parse → route → run → rank → render` 流水线，所有 74 个引擎均由 `scripts/engines/catalog.json` 统一定义：
+Node 与 Python 双运行时遵循同一条 `parse → route → run → rank → render` 流水线，所有 84 个引擎均由 `scripts/engines/catalog.json` 统一定义：
 
 ```text
 bin/cli.mjs                    全局 CLI 入口（`easy-websearch`）
@@ -278,14 +278,14 @@ scripts/
   doctor.mjs / doctor.py       引擎体检与冷却管理
   setup.mjs / setup.py         一键 Skill + MCP 部署器
   page.mjs / page.py           HTML→Markdown 抽取、去噪、日期提取与五级回退
-  engines/catalog.json         74 个引擎的唯一真源配置
+  engines/catalog.json         84 个引擎的唯一真源配置
 tests/                         离线一致性测试（10 套）+ 实网 E2E（64 项）
 ```
 
 本地运行全套离线校验（无需联网；CI 已覆盖 Ubuntu 22.04 Python 3.9、Ubuntu latest、macOS、Windows）：
 
 ```bash
-bash tests/parity.sh           # 10 套离线测试：413 Node + 412 Python 单测、37/37 语料（100% 召回/精准）、22 份引擎快照
+bash tests/parity.sh           # 10 套离线测试：431 Node + 430 Python 单测、37/37 语料（100% 召回/精准）、32 份引擎快照
 bash tests/e2e.sh              # 64 项实网端到端测试
 ```
 

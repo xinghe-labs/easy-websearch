@@ -1,0 +1,12 @@
+{
+ "engine": "npm",
+ "query": "typescript satisfies operator",
+ "exchanges": [
+  {
+   "url": "https://registry.npmjs.org/-/v1/search?text=typescript+satisfies+operator&size=10",
+   "status": 200,
+   "body": "{\"objects\":[{\"package\":{\"name\":\"typescript\",\"version\":\"5.4.5\",\"description\":\"TypeScript is a language for application-scale JavaScript\",\"links\":{\"npm\":\"https://www.npmjs.com/package/typescript\"}}},{\"package\":{\"name\":\"@typescript-eslint/parser\",\"version\":\"7.8.0\",\"description\":\"An ESLint parser which leverages TypeScript ESTree\",\"links\":{\"npm\":\"https://www.npmjs.com/package/@typescript-eslint/parser\"}}}]}"
+  }
+ ],
+ "hits": 2
+}

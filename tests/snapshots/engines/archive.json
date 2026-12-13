@@ -1,0 +1,12 @@
+{
+ "engine": "archive",
+ "query": "typescript satisfies operator",
+ "exchanges": [
+  {
+   "url": "https://archive.org/advancedsearch.php?q=typescript+satisfies+operator&output=json&rows=10",
+   "status": 200,
+   "body": "{\"response\":{\"docs\":[{\"identifier\":\"typescript-handbook-1995\",\"title\":\"Type Systems Handbook\",\"year\":\"1995\",\"creator\":[\"USGS\"],\"description\":\"A scanned handbook on type systems.\"},{\"identifier\":\"nasa-techdoc-1998\",\"title\":[\"Operator Semantics\",\"NASA Technical Report\"],\"year\":\"1998\",\"creator\":\"NASA\",\"description\":\"<p>Technical report on operator semantics.</p>\"}]}}"
+  }
+ ],
+ "hits": 2
+}

@@ -11,7 +11,7 @@ check() { if [ "$2" -eq 0 ]; then PASS=$((PASS+1)); echo "PASS: $1"; else FAIL=$
 node tests/unit.mjs >/dev/null 2>&1;          check "node: unit (pure-fn matrix)" $?
 node tests/parsers.test.mjs >/dev/null 2>&1;  check "node: parser snapshots" $?
 node tests/corpus.mjs >/dev/null 2>&1;        check "node: extraction corpus" $?
-node tests/engines.test.mjs >/dev/null 2>&1;   check "node: engine snapshots (22 real responses)" $?
+node tests/engines.test.mjs >/dev/null 2>&1;   check "node: engine snapshots (keyless providers)" $?
 node tests/catalog.test.mjs >/dev/null 2>&1;   check "node: engine catalog (single source of metadata)" $?
 
 # python twin suites — the same matrices, byte-for-byte assertions.

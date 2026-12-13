@@ -718,6 +718,287 @@ async function engineSearxng(ctx) {
     .filter((r) => r.url)
     .map((r) => ({ title: r.title || r.url, url: r.url, snippet: truncateText((r.content || ""), 400) }));
 }
+// ── Keyless vertical APIs (auto tier) ────────────────────────────────────────
+// Every engine here reads an official JSON API, so a shape change throws
+// instead of silently returning nothing. All of them agree on the failure
+// contract: zero parsed hits means "no results parsed" (the caller benches the
+// engine on it), never an empty array that looks like a healthy answer.
+
+const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+function prefersZh(ctx) {
+  return ctx.lang === "zh" || CJK_RE.test(String(ctx.query || ""));
+}
+/** RFC 3986 path-segment encoder — matches Python's quote(safe="-_.~"). */
+function rfc3986(s) {
+  return encodeURIComponent(String(s ?? ""))
+    .replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+}
+function firstString(v) {
+  if (Array.isArray(v)) return v.length ? String(v[0] ?? "") : "";
+  return v == null ? "" : String(v);
+}
+function joinedString(v) {
+  if (Array.isArray(v)) return v.map((x) => String(x ?? "")).filter(Boolean).join(", ");
+  return v == null ? "" : String(v);
+}
+
+async function engineMdn(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const locale = prefersZh(ctx) ? "zh-CN" : "en-US";
+  const params = new URLSearchParams({ q, locale, size: String(ctx.n) });
+  const { status, body, retryAfterMs } = await fetchText(`https://developer.mozilla.org/api/v1/search?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = parseJson(body)?.documents || [];
+  const out = items
+    .filter((r) => r && r.mdn_url && r.title)
+    .map((r) => ({
+      title: String(r.title),
+      url: /^https?:\/\//.test(r.mdn_url) ? String(r.mdn_url) : `https://developer.mozilla.org${r.mdn_url}`,
+      snippet: truncateText(String(r.summary || ""), 400),
+    }));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+const OSV_ID_RE = /\b(?:CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|[A-Z]+-\d{4}-\d+)\b/i;
+const OSV_ECOSYSTEMS = {
+  npm: "npm", pypi: "PyPI", crates: "crates.io", "crates.io": "crates.io",
+  cargo: "crates.io", go: "Go", golang: "Go", maven: "Maven",
+};
+const OSV_STOPWORDS = new Set([
+  "package", "packages", "vulnerability", "vulnerabilities", "advisory", "cve", "osv",
+]);
+function osvPackageQuery(query) {
+  // ASCII-only tokenisation keeps the two runtimes identical (Python's \w is
+  // Unicode-aware, JS's is not) and drops CJK prose like "漏洞".
+  const ascii = String(query || "").replace(/[^\x00-\x7f]/g, " ");
+  const tokens = ascii.toLowerCase().split(/\s+/)
+    .map((t) => t.replace(/^[^a-z0-9@./-]+|[^a-z0-9@./-]+$/g, ""))
+    .filter(Boolean);
+  let ecosystem = "";
+  const kept = [];
+  for (const t of tokens) {
+    const eco = OSV_ECOSYSTEMS[t];
+    if (eco) { if (!ecosystem) ecosystem = eco; continue; }
+    if (OSV_STOPWORDS.has(t)) continue;
+    kept.push(t);
+  }
+  const name = kept.find((t) => /[a-z]/i.test(t) && t.length >= 2) || "";
+  return { name, ecosystem };
+}
+function osvVulnHit(v) {
+  const id = v && v.id ? String(v.id) : "";
+  if (!id) return null;
+  const aliases = (Array.isArray(v.aliases) ? v.aliases : []).map(String).filter(Boolean).join(", ");
+  const severity = (Array.isArray(v.severity) ? v.severity : [])
+    .map((s) => (s && s.score ? String(s.score) : "")).filter(Boolean).join(", ");
+  const summary = String(v.summary || "");
+  const sev = severity || (v.database_specific && v.database_specific.severity) || "";
+  return {
+    title: summary ? `${id}: ${summary}` : id,
+    url: `https://osv.dev/vulnerability/${id}`,
+    snippet: truncateText([aliases, sev, summary].filter(Boolean).join(" · "), 400),
+  };
+}
+async function engineOsv(ctx) {
+  const raw = String(ctx.query || "");
+  const ident = raw.match(OSV_ID_RE);
+  if (ident) {
+    const id = ident[0];
+    const { status, body, retryAfterMs } = await fetchText(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`, {
+      timeout: ctx.timeout, headers: { accept: "application/json" },
+    });
+    if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+    const hit = osvVulnHit(parseJson(body));
+    if (!hit) throw new Error("no results parsed");
+    return [hit];
+  }
+  const { name, ecosystem } = osvPackageQuery(ctx.intlQuery || ctx.query);
+  if (!name) throw new Error("no package name in query");
+  const pkg = { name };
+  if (ecosystem) pkg.ecosystem = ecosystem;
+  const { status, body, retryAfterMs } = await fetchText("https://api.osv.dev/v1/query", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ package: pkg }),
+    timeout: ctx.timeout,
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const out = (parseJson(body)?.vulns || []).map(osvVulnHit).filter(Boolean);
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineNpm(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ text: q, size: String(ctx.n) });
+  const { status, body, retryAfterMs } = await fetchText(`https://registry.npmjs.org/-/v1/search?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = parseJson(body)?.objects || [];
+  const out = items
+    .map((o) => (o ? o.package : null))
+    .filter((p) => p && p.name)
+    .map((p) => ({
+      title: p.version ? `${p.name}@${p.version}` : String(p.name),
+      url: (p.links && p.links.npm) || `https://www.npmjs.com/package/${p.name}`,
+      snippet: truncateText(String(p.description || ""), 400),
+    }));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineCrates(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ q, per_page: String(ctx.n) });
+  // crates.io 403s requests that do not identify a real client (their crawler
+  // policy) — the descriptive UA is a hard requirement, not a nicety.
+  const { status, body, retryAfterMs } = await fetchText(`https://crates.io/api/v1/crates?${params}`, {
+    timeout: ctx.timeout,
+    headers: { accept: "application/json", "user-agent": DESCRIPTIVE_UA },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = parseJson(body)?.crates || [];
+  const out = items.filter((c) => c && c.name).map((c) => ({
+    title: c.max_version ? `${c.name} v${c.max_version}` : String(c.name),
+    url: `https://crates.io/crates/${c.name}`,
+    snippet: truncateText([`${c.downloads ?? 0} downloads`, String(c.description || "")]
+      .filter(Boolean).join(" · "), 400),
+  }));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineDockerhub(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ query: q, page_size: String(ctx.n) });
+  const { status, body, retryAfterMs } = await fetchText(`https://hub.docker.com/v2/search/repositories/?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = parseJson(body)?.results || [];
+  const out = items.filter((r) => r && r.repo_name).map((r) => {
+    const name = String(r.repo_name);
+    return {
+      title: name,
+      // A bare name is a Docker Official Image; namespaced repos are /r/.
+      url: name.includes("/") ? `https://hub.docker.com/r/${name}` : `https://hub.docker.com/_/${name}`,
+      snippet: truncateText([`${r.star_count ?? 0} stars`, `${r.pull_count ?? 0} pulls`,
+        String(r.short_description || "")].filter(Boolean).join(" · "), 400),
+    };
+  });
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+function devtoTag(query) {
+  // dev.to tags are lowercase alphanumerics; a Chinese or prose query would
+  // 404 the tag lookup, so fall back to the untagged front page instead.
+  const ascii = String(query || "").replace(/[^\x00-\x7f]/g, " ");
+  for (const t of ascii.toLowerCase().split(/[^a-z0-9]+/)) {
+    if (t.length >= 2 && /[a-z]/.test(t)) return t;
+  }
+  return "";
+}
+async function engineDevto(ctx) {
+  const tag = devtoTag(ctx.intlQuery || ctx.query);
+  const params = tag
+    ? new URLSearchParams({ tag, per_page: String(ctx.n) })
+    : new URLSearchParams({ per_page: String(ctx.n) });
+  const { status, body, retryAfterMs } = await fetchText(`https://dev.to/api/articles?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = parseJson(body);
+  const out = (Array.isArray(items) ? items : [])
+    .filter((a) => a && a.title && a.url)
+    .map((a) => ({
+      title: String(a.title),
+      url: String(a.url),
+      snippet: truncateText([String(a.description || ""),
+        (Array.isArray(a.tag_list) ? a.tag_list : []).map(String).join(", "),
+        `${a.positive_reactions_count ?? 0} reactions`].filter(Boolean).join(" · "), 400),
+    }));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineZenodo(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ q, size: String(ctx.n) });
+  const { status, body, retryAfterMs } = await fetchText(`https://zenodo.org/api/records?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = parseJson(body)?.hits?.hits || [];
+  const out = items.map((r) => {
+    const md = (r && r.metadata) || {};
+    const creators = (Array.isArray(md.creators) ? md.creators : [])
+      .map((c) => (c && c.name ? String(c.name) : "")).filter(Boolean).join(", ");
+    const recordId = r && r.id != null ? String(r.id) : "";
+    const link = (r && r.links && r.links.self_html) || `https://zenodo.org/records/${recordId}`;
+    return {
+      title: String(md.title || ""),
+      url: String(link),
+      snippet: truncateText([creators, String(md.doi || ""), stripTags(String(md.description || ""))]
+        .filter(Boolean).join(" · "), 400),
+    };
+  }).filter((h) => h.title && /^https?:\/\//.test(h.url));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineDoaj(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ pageSize: String(ctx.n) });
+  const { status, body, retryAfterMs } = await fetchText(`https://doaj.org/api/search/articles/${rfc3986(q)}?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = parseJson(body)?.results || [];
+  const out = items.map((r) => {
+    const bib = (r && r.bibjson) || {};
+    const links = Array.isArray(bib.link) ? bib.link : [];
+    const link = (links[0] && links[0].url) || `https://doaj.org/article/${r && r.id ? r.id : ""}`;
+    const journal = bib.journal && bib.journal.title ? String(bib.journal.title) : "";
+    const authors = (Array.isArray(bib.author) ? bib.author : [])
+      .map((a) => (a && a.name ? String(a.name) : "")).filter(Boolean).join(", ");
+    return {
+      title: String(bib.title || ""),
+      url: String(link),
+      snippet: truncateText([String(bib.year || ""), journal, authors,
+        stripTags(String(bib.abstract || ""))].filter(Boolean).join(" · "), 400),
+    };
+  }).filter((h) => h.title && /^https?:\/\//.test(h.url));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineArchive(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ q, output: "json", rows: String(ctx.n) });
+  const { status, body, retryAfterMs } = await fetchText(`https://archive.org/advancedsearch.php?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const docs = parseJson(body)?.response?.docs || [];
+  const out = docs.filter((d) => d && d.identifier).map((d) => {
+    const ident = String(d.identifier);
+    const title = firstString(d.title) || ident;
+    return {
+      title,
+      url: `https://archive.org/details/${ident}`,
+      snippet: truncateText([String(d.year || ""), joinedString(d.creator),
+        stripTags(joinedString(d.description))].filter(Boolean).join(" · "), 400),
+    };
+  });
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
 export {
   engineBrave, engineTavily, engineSerper, engineParallelMcp, engineDegoog,
   engineDeepwiki, engineContext7, engineExaMcp, engineExa, engineAnysearch,
@@ -726,5 +1007,8 @@ export {
   engineGithub, engineJuejin, engineArxiv, engineMwmbl, engineCSDN, engineOpenAlex,
   engineCrossref, enginePubMed, engineHuggingFace, engineGoogleCse,
   engineSemanticScholar, engineGitee,
+  engineMdn, engineOsv, engineNpm, engineCrates, engineDockerhub, engineDevto,
+  engineZenodo, engineDoaj, engineArchive,
+  osvPackageQuery, devtoTag, rfc3986,
   arxivQueryParams, parseExaMcpText, searxngBaseAndAuth,
 };

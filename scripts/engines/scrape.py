@@ -572,6 +572,51 @@ def engine_bing_news(ctx):
     return _parse_bing_news_rss(ctx, body)
 
 
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+
+def _parse_google_news_rss(ctx, body):
+    results = []
+    for m in re.finditer(r"<item>([\s\S]*?)</item>", body):
+        if len(results) >= ctx["n"]:
+            break
+        item = re.sub(r"<!\[CDATA\[([\s\S]*?)\]\]>", r"\1", m.group(1))
+        tm = re.search(r"<title>([\s\S]*?)</title>", item)
+        lm = re.search(r"<link>([\s\S]*?)</link>", item)
+        sm = re.search(r"<source[^>]*>([\s\S]*?)</source>", item)
+        dm = re.search(r"<pubDate>([\s\S]*?)</pubDate>", item)
+        cm = re.search(r"<description>([\s\S]*?)</description>", item)
+        title = strip_tags(tm.group(1) if tm else "")
+        link = html.unescape(lm.group(1) if lm else "").strip()
+        source = strip_tags(sm.group(1) if sm else "")
+        date = strip_tags(dm.group(1) if dm else "")
+        desc = strip_tags(cm.group(1) if cm else "")
+        if not re.match(r"https?://", link) or not title:
+            continue
+        results.append({"title": title, "url": link,
+                        "snippet": " · ".join(filter(None, [source, date, desc]))[:400]})
+    if not results:
+        raise RuntimeError("no results parsed")
+    return results
+
+
+def engine_google_news(ctx):
+    # Google News RSS: the locale triple must agree, otherwise the feed answers
+    # in the wrong language (hl/gl pick UI+edition, ceid picks the edition id).
+    zh = ctx["lang"] == "zh" or bool(_CJK_RE.search(str(ctx.get("query") or "")))
+    params = {"q": ctx["query"]}
+    if zh:
+        params.update({"hl": "zh-CN", "gl": "CN", "ceid": "CN:zh-Hans"})
+    else:
+        params.update({"hl": "en-US", "gl": "US", "ceid": "US:en"})
+    status, body = http_text("https://news.google.com/rss/search?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"],
+                             headers={"accept": "application/rss+xml,application/xml;q=0.9,*/*;q=0.8"})
+    if status != 200:
+        raise RuntimeError(f"HTTP {status}")
+    return _parse_google_news_rss(ctx, body)
+
+
 # Gitee API v5 — anonymous search returns EMPTY arrays (observed 2026-11-09),
 # so this engine is gated on a free GITEE_TOKEN. Routed only when the token
 # exists (see route_auto) to keep token-less runs noise-free.
