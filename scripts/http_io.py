@@ -47,6 +47,9 @@ _DIRECT_HOSTS = ("baidu.com", "weixin.sogou.com", "sogou.com",
                  # CSDN's search API answers direct where a datacenter proxy exit
                  # gets an empty page.
                  "csdn.net",
+                 # Bilibili's search API answers 200 direct while the same request
+                 # through a proxy exit is answered -412 (observed 2026-12-31).
+                 "bilibili.com",
                  "localhost", "127.0.0.1", "::1")
 
 

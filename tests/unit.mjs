@@ -9,6 +9,7 @@ import { domainOf, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQualit
 import { truncateText, estimateTokens, redactSecrets, fenceUntrusted, smartTruncate, stripForgedMarkers } from "../scripts/safe-text.mjs";
 import { parseCli, filterBySite, attachFetchResults, computeCrossHits, computeCoverage, engineStatusesFromEvidence } from "../scripts/research.mjs";
 import { stripTags } from "../scripts/http.mjs";
+import { mavenOrderDocs, exactNameFirst, scaffUrlAllowed } from "../scripts/engines/api.mjs";
 import {
   detectMcpClients, removeDshYamlMcp, removeJsonMcp, removeTomlMcp,
   upsertDshYamlMcp, upsertJsonMcp, upsertTomlMcp,
@@ -92,6 +93,31 @@ eq("routeAuto: googlenews 新闻", includesAll("科技新闻 快讯", ["bingnews
 eq("routeAuto: 裸 docker 不触发 dockerhub", routeAuto("docker 教程").engines.includes("dockerhub"), false);
 eq("routeAuto: 裸 rust 不触发 crates", routeAuto("rust 教程").engines.includes("crates"), false);
 eq("routeAuto: 无新闻信号不触发 googlenews", routeAuto("今天天气").engines.includes("googlenews"), false);
+// ── routeAuto: 2026-12 keyless batch ──
+// bilibili wakes only on explicit video/B站 intent: a bare 教程 stays with the
+// CN tutorial sites (v1.7 contract), and its direct-only API never joins a
+// site:-filtered route unless bilibili.com is the site.
+eq("routeAuto: b站 → bilibili", includesAll("b站 python 教程", ["bilibili"]), true);
+eq("routeAuto: 视频意图 → bilibili", includesAll("rust 视频讲解", ["bilibili"]), true);
+eq("routeAuto: 裸教程不触发 bilibili", routeAuto("github 教程").engines.includes("bilibili"), false);
+eq("routeAuto: gitlab → gitlab", includesAll("gitlab ci 教程", ["gitlab"]), true);
+eq("routeAuto: golang 包 → gopkg", includesAll("golang 包 推荐", ["gopkg"]), true);
+eq("routeAuto: maven 依赖 → maven", includesAll("maven 依赖冲突", ["maven"]), true);
+eq("routeAuto: 裸 java 不触发 maven", routeAuto("java 教程").engines.includes("maven"), false);
+eq("routeAuto: nuget → nuget", includesAll("nuget 包 推荐", ["nuget"]), true);
+eq("routeAuto: ruby gem → rubygems", includesAll("ruby gem 推荐", ["rubygems"]), true);
+eq("routeAuto: composer 包 → packagist", includesAll("composer 包 推荐", ["packagist"]), true);
+eq("routeAuto: cdnjs → cdnjs", includesAll("cdnjs jquery", ["cdnjs"]), true);
+eq("routeAuto: helm → artifacthub", includesAll("helm chart 仓库", ["artifacthub"]), true);
+eq("routeAuto: 生物医学 → europepmc", includesAll("生物医学 文献", ["europepmc"]), true);
+eq("routeAuto: isbn 图书 → openlibrary", includesAll("isbn 图书", ["openlibrary"]), true);
+eq("maven: 精确 artifact 重排", mavenOrderDocs([
+  { id: "org.robolectric:junit", g: "org.robolectric", a: "junit" },
+  { id: "junit:junit", g: "junit", a: "junit" },
+], "junit").map((d) => d.id), ["junit:junit", "org.robolectric:junit"]);
+eq("cdnjs: 精确库名重排", exactNameFirst([{ name: "mermaid" }, { name: "echarts" }], "echarts", "name").map((x) => x.name), ["echarts", "mermaid"]);
+eq("scaff: 过滤成人域名", scaffUrlAllowed("https://pornpics.com/x"), false);
+eq("scaff: 放行正常域名", scaffUrlAllowed("https://docs.python.org/3/library/asyncio.html"), true);
 
 // ── looksLikeJunk ──
 const junk = [

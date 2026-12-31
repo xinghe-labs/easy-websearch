@@ -1,7 +1,7 @@
 ---
 name: easy-websearch
 description: |
-  Multi-engine web search: 84 engines (9 keyless) plus keyless verticals, RRF
+  Multi-engine web search: 99 engines (9 keyless) plus keyless verticals, RRF
   fusion, page reader, research packs, doctor self-check. Use for web search,
   research, compare options (A vs B, 对比), deep research (深度研究, 调研),
   latest news, reading a webpage (查一下, 搜一下, 帮我查, 最新消息). Node or
@@ -52,7 +52,7 @@ results.
 
 Cooldown and page-cache files default to `~/.cache/easy-websearch` (or
 `$XDG_CACHE_HOME/easy-websearch`). Never echo a `*_API_KEY` (first/last 4 chars
-only) or spend paid quota to test a key. Pool-upgrading keys, the 84-provider
+only) or spend paid quota to test a key. Pool-upgrading keys, the 99-provider
 catalogue, multi-key rotation, aliases and proxy handling:
 `references/providers.md`.
 

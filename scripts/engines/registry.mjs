@@ -14,7 +14,7 @@ import{  fetchText, parseJson } from "../http.mjs";
 import { resolveKeys } from "../cooldown.mjs";
 import {
   engineDDG, engineBing, engineBaidu, engineSogouWeb, engineSo360, engineSogouWeixin,
-  engineBingNews, engineGoogleNews,
+  engineBingNews, engineGoogleNews, engineShenma, engineToutiao,
 } from "./scrape.mjs";
 import {
   engineBrave, engineTavily, engineSerper, engineParallelMcp, engineDegoog,
@@ -26,6 +26,9 @@ import {
   engineSemanticScholar, engineGitee,
   engineMdn, engineOsv, engineNpm, engineCrates, engineDockerhub, engineDevto,
   engineZenodo, engineDoaj, engineArchive,
+  engineBilibili, engineGitlab, engineGopkg, engineMaven, engineNuget,
+  engineRubygems, enginePackagist, engineCdnjs, engineArtifacthub,
+  engineEuropepmc, engineOpenlibrary, engineScaff, engineContextdev,
 } from "./api.mjs";
 
 /** Baseline engines: no credential, no pool flag, always on. */
@@ -82,6 +85,23 @@ const BASE_FNS = {
   zenodo: engineZenodo,
   doaj: engineDoaj,
   archive: engineArchive,
+  // Keyless vertical APIs, 2026-12 batch (auto tier).
+  bilibili: engineBilibili,
+  gitlab: engineGitlab,
+  gopkg: engineGopkg,
+  maven: engineMaven,
+  nuget: engineNuget,
+  rubygems: engineRubygems,
+  packagist: enginePackagist,
+  cdnjs: engineCdnjs,
+  artifacthub: engineArtifacthub,
+  europepmc: engineEuropepmc,
+  openlibrary: engineOpenlibrary,
+  // Keyless general-search backups (opt-in tier).
+  scaff: engineScaff,
+  contextdev: engineContextdev,
+  shenma: engineShenma,
+  toutiao: engineToutiao,
 };
 
 const CATALOG_URL = new URL("./catalog.json", import.meta.url);

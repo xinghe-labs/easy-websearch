@@ -5,6 +5,7 @@ enough live here; the long tail of key-only providers is in extra_engines.py.
 """
 import base64
 import contextlib
+import datetime
 import json
 import os
 import re
@@ -1209,3 +1210,534 @@ def engine_archive(ctx):
     if not out:
         raise RuntimeError("no results parsed")
     return out[: ctx["n"]]
+
+
+# ── Keyless vertical APIs, 2026-12 batch (auto tier) ──────────────────────────
+# Mirrors engines/api.mjs. The maintainer pinned four behaviours here: bilibili
+# is direct-only, single-shot and benches >= 15 min on -412; maven reranks exact
+# artifact names and stamps the index date in the snippet; cdnjs reranks exact
+# library names; scaff is English-only with an adult-host filter and stays
+# backup.
+
+_BILIBILI_BLOCK_MS = 15 * 60 * 1000
+
+
+def engine_bilibili(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"search_type": "video", "keyword": query}
+    status, body = http_text(
+        "https://api.bilibili.com/x/web-interface/search/type?" + urllib.parse.urlencode(params),
+        timeout=ctx["timeout"],
+        headers={"accept": "application/json", "referer": "https://www.bilibili.com/"})
+    parsed = None
+    if isinstance(body, str) and body.lstrip().startswith("{"):
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            parsed = None
+    if status == 412 or (isinstance(parsed, dict) and parsed.get("code") == -412):
+        err = RuntimeError("blocked by bilibili anti-bot (HTTP 412)")
+        err.status = 412
+        err.reset_ms = _BILIBILI_BLOCK_MS
+        raise err
+    if status != 200:
+        raise _http_body_error(status, body)
+    if not isinstance(parsed, dict):
+        parsed = parse_json(body)
+    if parsed.get("code") != 0:
+        raise RuntimeError(f"bilibili error {parsed.get('code')}: {parsed.get('message') or ''}")
+    data = parsed.get("data") if isinstance(parsed.get("data"), dict) else {}
+    items = data.get("result") if isinstance(data.get("result"), list) else []
+    out = []
+    for r in items:
+        if not isinstance(r, dict):
+            continue
+        raw = str(r.get("arcurl") or "")
+        if raw:
+            url = re.sub(r"^http://", "https://", raw)
+        else:
+            url = f"https://www.bilibili.com/video/{r['bvid']}" if r.get("bvid") else ""
+        try:
+            play = int(r.get("play") or 0)
+        except (TypeError, ValueError):
+            play = 0
+        hit = {
+            "title": strip_tags(str(r.get("title") or "")),
+            "url": url,
+            "snippet": safe_text.truncate_text(" · ".join(filter(None, [
+                str(r.get("author") or ""),
+                str(r.get("typename") or ""),
+                f"{play} 播放" if play > 0 else "",
+                str(r.get("duration") or ""),
+                strip_tags(str(r.get("description") or "")),
+            ])), 400),
+        }
+        if hit["title"] and re.match(r"https?://", hit["url"]):
+            out.append(hit)
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_gitlab(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"search": query, "order_by": "star_count", "sort": "desc",
+              "per_page": str(ctx["n"])}
+    status, body = http_text("https://gitlab.com/api/v4/projects?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    data = parse_json(body)
+    items = data if isinstance(data, list) else []
+    out = []
+    for r in items:
+        if not (isinstance(r, dict) and r.get("web_url")
+                and (r.get("path_with_namespace") or r.get("name"))):
+            continue
+        out.append({
+            "title": str(r.get("path_with_namespace") or r.get("name")),
+            "url": str(r["web_url"]),
+            "snippet": safe_text.truncate_text(" · ".join(filter(None, [
+                f"{int(r.get('star_count') or 0)} stars",
+                f"{int(r.get('forks_count') or 0)} forks",
+                safe_text.one_line(str(r.get("description") or "")),
+            ])), 400),
+        })
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_gopkg(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"q": query, "limit": str(ctx["n"])}
+    status, body = http_text("https://pkg.go.dev/v1/search?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    data = parse_json(body)
+    items = data.get("items") if isinstance(data, dict) else None
+    out = []
+    for r in items or []:
+        if not (isinstance(r, dict) and r.get("packagePath")):
+            continue
+        counts = r.get("importedByCounts") if isinstance(r.get("importedByCounts"), dict) else {}
+        imported = f"{counts['packages']} importers" if counts.get("packages") is not None else ""
+        hit = {
+            "title": str(r["packagePath"]),
+            "url": f"https://pkg.go.dev/{r['packagePath']}",
+            "snippet": safe_text.truncate_text(" · ".join(filter(None, [
+                str(r.get("synopsis") or ""), str(r.get("version") or ""), imported])), 400),
+        }
+        if hit["title"] and re.match(r"https?://", hit["url"]):
+            out.append(hit)
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def _maven_rank(d, q):
+    g = str(d.get("g") or "").lower()
+    a = str(d.get("a") or "").lower()
+    ident = str(d.get("id") or "").lower()
+    if ident and ident == q:
+        return 0
+    if a == q and g == q:
+        return 1
+    if a == q:
+        return 2
+    if g == q:
+        return 3
+    return 4
+
+
+def maven_order_docs(docs, query):
+    """Stable reorder: exact artifact (or group / group:artifact) matches first."""
+    q = str(query or "").strip().lower()
+    return [x[1] for x in sorted(enumerate(docs), key=lambda p: (_maven_rank(p[1], q), p[0]))]
+
+
+def _exact_name_first(items, query, field):
+    """Stable reorder: items whose `field` equals the query (case-insensitive) first."""
+    q = str(query or "").strip().lower()
+    if not q:
+        return list(items)
+    exact, rest = [], []
+    for it in items:
+        v = str((it.get(field) if isinstance(it, dict) else None) or "").strip().lower()
+        (exact if v == q else rest).append(it)
+    return exact + rest
+
+
+def engine_maven(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"q": query, "rows": str(max(ctx["n"] * 3, 30)), "wt": "json"}
+    status, body = http_text("https://search.maven.org/solrsearch/select?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    data = parse_json(body)
+    resp = data.get("response") if isinstance(data, dict) else None
+    docs = [d for d in ((resp or {}).get("docs") or [])
+            if isinstance(d, dict) and (d.get("id") or d.get("a"))]
+    out = []
+    for d in maven_order_docs(docs, query):
+        g = str(d.get("g") or "")
+        a = str(d.get("a") or "")
+        ident = str(d.get("id") or (f"{g}:{a}" if g and a else a))
+        ts = d.get("timestamp")
+        day = ""
+        if isinstance(ts, (int, float)) and ts > 0:
+            day = datetime.datetime.fromtimestamp(
+                ts / 1000, tz=datetime.timezone.utc).strftime("%Y-%m-%d")
+        hit = {
+            "title": ident,
+            "url": f"https://search.maven.org/artifact/{g}/{a}" if g and a else "",
+            "snippet": safe_text.truncate_text(" · ".join(filter(None, [
+                f"latest {d.get('latestVersion')}" if d.get("latestVersion") else "",
+                f"{d.get('versionCount')} versions" if d.get("versionCount") is not None else "",
+                f"index {day}" if day else "",
+            ])), 400),
+        }
+        if hit["title"] and re.match(r"https?://", hit["url"]):
+            out.append(hit)
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def _nuget_search_endpoint(ctx):
+    status, body = http_text("https://api.nuget.org/v3/index.json",
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    data = parse_json(body)
+    resources = [r for r in ((data.get("resources") if isinstance(data, dict) else None) or [])
+                 if isinstance(r, dict) and r.get("@id")]
+    svc = next((r for r in resources if r.get("@type") == "SearchQueryService"), None)
+    if svc is None:
+        svc = next((r for r in resources
+                    if str(r.get("@type") or "").startswith("SearchQueryService")), None)
+    if svc is None:
+        raise RuntimeError("nuget service index has no SearchQueryService")
+    return str(svc["@id"])
+
+
+def engine_nuget(ctx):
+    endpoint = _nuget_search_endpoint(ctx)
+    params = {"q": ctx.get("intl_query") or ctx["query"], "take": str(ctx["n"])}
+    sep = "&" if "?" in endpoint else "?"
+    status, body = http_text(f"{endpoint}{sep}{urllib.parse.urlencode(params)}",
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    data = parse_json(body)
+    items = data.get("data") if isinstance(data, dict) else None
+    out = []
+    for r in items or []:
+        if not (isinstance(r, dict) and r.get("id")):
+            continue
+        title = (f"{r['title']} ({r['id']})"
+                 if r.get("title") and r.get("title") != r["id"] else str(r["id"]))
+        out.append({
+            "title": title,
+            "url": f"https://www.nuget.org/packages/{r['id']}",
+            "snippet": safe_text.truncate_text(" · ".join(filter(None, [
+                f"v{r['version']}" if r.get("version") else "",
+                f"{r['totalDownloads']} downloads" if r.get("totalDownloads") is not None else "",
+                safe_text.one_line(str(r.get("description") or "")),
+            ])), 400),
+        })
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_rubygems(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"query": query}
+    status, body = http_text("https://rubygems.org/api/v1/search.json?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    data = parse_json(body)
+    items = data if isinstance(data, list) else []
+    out = []
+    for r in items:
+        if not (isinstance(r, dict) and r.get("name")):
+            continue
+        hit = {
+            "title": str(r["name"]),
+            "url": str(r.get("project_uri") or f"https://rubygems.org/gems/{r['name']}"),
+            "snippet": safe_text.truncate_text(" · ".join(filter(None, [
+                f"v{r['version']}" if r.get("version") else "",
+                f"{r['downloads']} downloads" if r.get("downloads") is not None else "",
+                safe_text.one_line(str(r.get("info") or "")),
+            ])), 400),
+        }
+        if hit["title"] and re.match(r"https?://", hit["url"]):
+            out.append(hit)
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_packagist(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"q": query}
+    status, body = http_text("https://packagist.org/search.json?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    data = parse_json(body)
+    items = data.get("results") if isinstance(data, dict) else None
+    out = []
+    for r in items or []:
+        if not (isinstance(r, dict) and r.get("name")):
+            continue
+        hit = {
+            "title": str(r["name"]),
+            "url": str(r.get("url") or f"https://packagist.org/packages/{r['name']}"),
+            "snippet": safe_text.truncate_text(" · ".join(filter(None, [
+                f"{r['downloads']} downloads" if r.get("downloads") is not None else "",
+                f"{r['favers']} favers" if r.get("favers") is not None else "",
+                safe_text.one_line(str(r.get("description") or "")),
+            ])), 400),
+        }
+        if hit["title"] and re.match(r"https?://", hit["url"]):
+            out.append(hit)
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_cdnjs(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"search": query, "fields": "name,description,version",
+              "limit": str(max(ctx["n"], 20))}
+    status, body = http_text("https://api.cdnjs.com/libraries?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    data = parse_json(body)
+    items = [r for r in ((data.get("results") if isinstance(data, dict) else None) or [])
+             if isinstance(r, dict) and r.get("name")]
+    out = []
+    for r in _exact_name_first(items, query, "name"):
+        out.append({
+            "title": str(r["name"]),
+            "url": f"https://cdnjs.com/libraries/{r['name']}",
+            "snippet": safe_text.truncate_text(" · ".join(filter(None, [
+                str(r.get("version") or ""),
+                safe_text.one_line(str(r.get("description") or "")),
+            ])), 400),
+        })
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+# ArtifactHub repository kind enum (artifacthub/pkg/hub/repo.go GetKindName).
+_AH_KINDS = {
+    0: "helm", 1: "falco", 2: "opa", 3: "olm", 4: "tbaction", 5: "krew",
+    6: "helm-plugin", 7: "tekton-task", 8: "keda-scaler", 9: "coredns", 10: "keptn",
+    11: "tekton-pipeline", 12: "container", 13: "kubewarden", 14: "gatekeeper", 15: "kyverno",
+    16: "knative-client-plugin", 17: "backstage", 18: "argo-template", 19: "kubearmor", 20: "kcl",
+    21: "headlamp", 22: "inspektor-gadget", 23: "tekton-stepaction", 24: "meshery", 25: "opencost",
+    26: "radius", 27: "bootc", 28: "kagent",
+}
+
+
+def engine_artifacthub(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"ts_query_web": query, "limit": str(ctx["n"])}
+    status, body = http_text(
+        "https://artifacthub.io/api/v1/packages/search?" + urllib.parse.urlencode(params),
+        timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    data = parse_json(body)
+    items = data.get("packages") if isinstance(data, dict) else None
+    out = []
+    for r in items or []:
+        if not (isinstance(r, dict) and r.get("name")):
+            continue
+        repo = r.get("repository") if isinstance(r.get("repository"), dict) else {}
+        repo_name = str(repo.get("name") or "")
+        kind = repo.get("kind")
+        kind_name = _AH_KINDS.get(kind) if isinstance(kind, int) else None
+        if not (kind_name and repo_name):
+            continue
+        out.append({
+            "title": str(r["name"]),
+            "url": f"https://artifacthub.io/packages/{kind_name}/{repo_name}/{r['name']}",
+            "snippet": safe_text.truncate_text(" · ".join(filter(None, [
+                repo_name,
+                f"v{r['version']}" if r.get("version") else "",
+                f"app {r['app_version']}" if r.get("app_version") else "",
+                f"{r['stars']} stars" if r.get("stars") is not None else "",
+                safe_text.one_line(str(r.get("description") or "")),
+            ])), 400),
+        })
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_europepmc(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"query": query, "format": "json", "pageSize": str(ctx["n"]),
+              "resultType": "lite"}
+    status, body = http_text(
+        "https://www.ebi.ac.uk/europepmc/webservices/rest/search?" + urllib.parse.urlencode(params),
+        timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    data = parse_json(body)
+    result_list = data.get("resultList") if isinstance(data, dict) else None
+    items = (result_list or {}).get("result") if isinstance(result_list, dict) else None
+    out = []
+    for r in items or []:
+        if not (isinstance(r, dict) and r.get("title")
+                and (r.get("id") or r.get("pmid") or r.get("doi"))):
+            continue
+        ident = str(r.get("id") or r.get("pmid") or "")
+        url = (f"https://doi.org/{r['doi']}" if r.get("doi")
+               else f"https://europepmc.org/article/{r.get('source') or 'MED'}/{ident}")
+        out.append({
+            "title": strip_tags(str(r["title"])),
+            "url": url,
+            "snippet": safe_text.truncate_text(" · ".join(filter(None, [
+                str(r.get("authorString") or ""),
+                str(r.get("journalTitle") or ""),
+                str(r.get("pubYear") or ""),
+                f"doi:{r['doi']}" if r.get("doi") else "",
+            ])), 400),
+        })
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_openlibrary(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"q": query, "limit": str(ctx["n"])}
+    status, body = http_text("https://openlibrary.org/search.json?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    data = parse_json(body)
+    docs = data.get("docs") if isinstance(data, dict) else None
+    out = []
+    for r in docs or []:
+        if not (isinstance(r, dict) and r.get("title") and r.get("key")):
+            continue
+        key = str(r["key"])
+        url = key if re.match(r"https?://", key) else f"https://openlibrary.org{key}"
+        out.append({
+            "title": str(r["title"]),
+            "url": url,
+            "snippet": safe_text.truncate_text(" · ".join(filter(None, [
+                _joined_string(r.get("author_name")),
+                str(r["first_publish_year"]) if r.get("first_publish_year") else "",
+                f"{r['edition_count']} editions" if r.get("edition_count") is not None else "",
+            ])), 400),
+        })
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+# ── Keyless backups, 2026-12 batch (opt-in tier) ──────────────────────────────
+
+_SCAFF_BAD_HOST_RE = re.compile(
+    r"porn|xxx|hentai|onlyfans|xvideos|xnxx|redtube|youporn|chaturbate|spankbang|eporner"
+    r"|(?:^|\.)(?:sex|adult|nsfw)\.", re.I)
+
+
+def scaff_url_allowed(url):
+    """Adult/spam host filter for scaff (Chinese queries leaked pornpics.com in the probe)."""
+    try:
+        host = (urllib.parse.urlsplit(str(url)).hostname or "").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    return not _SCAFF_BAD_HOST_RE.search(host)
+
+
+def engine_scaff(ctx):
+    if _prefers_zh(ctx):
+        raise RuntimeError("scaff only serves English queries")
+    query = ctx.get("intl_query") or ctx["query"]
+    params = {"q": query, "num": str(ctx["n"])}
+    status, body = http_text("https://search.scaff.dev/api/search?" + urllib.parse.urlencode(params),
+                             timeout=ctx["timeout"], headers={"accept": "application/json"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    data = parse_json(body)
+    items = data.get("results") if isinstance(data, dict) else None
+    out = []
+    for r in items or []:
+        if not (isinstance(r, dict) and r.get("title")
+                and re.match(r"https?://", str(r.get("url") or ""))
+                and scaff_url_allowed(r.get("url"))):
+            continue
+        out.append({
+            "title": strip_tags(str(r["title"])),
+            "url": str(r["url"]),
+            "snippet": safe_text.truncate_text(safe_text.one_line(str(r.get("snippet") or "")), 400),
+        })
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def parse_contextdev(ctx, body):
+    """Parse context.dev's plain-text answer: "[N] Title: … / URL Source: … / Description: …"."""
+    out = []
+    cur = None
+    lines = str(body).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for line in lines:
+        m = re.match(r"^\[(\d+)\] Title:\s*(.*)$", line)
+        if m:
+            cur = {"title": m.group(2).strip(), "url": "", "snippet": "", "desc": False}
+            out.append(cur)
+            continue
+        if cur is None:
+            continue
+        m = re.match(r"^\[(\d+)\] URL Source:\s*(\S+)", line)
+        if m:
+            cur["url"] = m.group(2)
+            continue
+        m = re.match(r"^\[(\d+)\] Description:\s*(.*)$", line)
+        if m:
+            cur["snippet"] = m.group(2).strip()
+            cur["desc"] = True
+            continue
+        if cur["desc"] and len(cur["snippet"]) < 400:
+            t = line.strip()
+            if t and not re.match(r"^\[\d+\]", t):
+                cur["snippet"] += " " + t
+    hits = []
+    for h in out:
+        if not (h["title"] and re.match(r"https?://", h["url"])):
+            continue
+        hits.append({
+            "title": strip_tags(h["title"]),
+            "url": h["url"],
+            "snippet": safe_text.truncate_text(safe_text.one_line(strip_tags(h["snippet"])), 400),
+        })
+    if not hits:
+        raise RuntimeError("no results parsed")
+    return hits[: ctx["n"]]
+
+
+def engine_contextdev(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    path = urllib.parse.quote_plus(query)
+    status, body = http_text(f"https://s.context.dev/{path}",
+                             timeout=ctx["timeout"], headers={"accept": "text/plain"})
+    if status != 200:
+        raise _http_body_error(status, body)
+    return parse_contextdev(ctx, body)

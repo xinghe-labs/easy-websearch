@@ -1,0 +1,12 @@
+{
+ "engine": "cdnjs",
+ "query": "echarts",
+ "exchanges": [
+  {
+   "url": "https://api.cdnjs.com/libraries?search=echarts&fields=name%2Cdescription%2Cversion&limit=5",
+   "status": 200,
+   "body": "{\"results\":[{\"name\":\"mermaid\",\"latest\":\"https://cdnjs.cloudflare.com/ajax/libs/mermaid/13.0.0/mermaid.min.js\",\"version\":\"13.0.0\",\"description\":\"Markdownish syntax for generating flowcharts, sequence diagrams, class diagrams and gantt charts.\"},{\"name\":\"echarts\",\"latest\":\"https://cdnjs.cloudflare.com/ajax/libs/echarts/6.1.0/echarts.min.js\",\"version\":\"6.1.0\",\"description\":\"A powerful, interactive charting and data visualization library for browser\"},{\"name\":\"Chart.js\",\"latest\":\"https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.6.4/chart.min.js\",\"version\":\"4.6.4\",\"description\":\"Simple HTML5 charts using the canvas element.\"},{\"name\":\"recharts\",\"latest\":\"https://cdnjs.cloudflare.com/ajax/libs/recharts/3.11.3/Recharts.min.js\",\"version\":\"3.11.3\",\"description\":\"React charts\"},{\"name\":\"lightweight-charts\",\"latest\":\"https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/5.4.0/lightweight-charts.standalone.production.js\",\"version\":\"5.4.0\",\"description\":\"Performant financial charts built with HTML5 canvas\"}],\"total\":5,\"available\":71}"
+  }
+ ],
+ "hits": 5
+}

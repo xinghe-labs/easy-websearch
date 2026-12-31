@@ -6,6 +6,7 @@ anchor harvest before it declares failure.
 """
 import base64
 import html
+import json
 import re
 import time
 import urllib.error
@@ -621,3 +622,106 @@ def engine_google_news(ctx):
 # Gitee API v5 — anonymous search returns EMPTY arrays (observed 2026-11-09),
 # so this engine is gated on a free GITEE_TOKEN. Routed only when the token
 # exists (see route_auto) to keep token-less runs noise-free.
+
+
+# ── Keyless SERP backups, 2026-12 probe (opt-in tier) ────────────────────────
+# shenma and toutiao answer with deeply nested HTML; the parsers split on the
+# card wrapper and harvest title/link/paragraph by regex (no DOM dependency).
+
+_SHENMA_MOBILE_UA = ("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+                     "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+
+
+def _parse_shenma(ctx, body):
+    out = []
+    chunks = str(body).split('class="qk-card')[1:]
+    for ch in chunks:
+        # Quark-doc promo cards and "others also searched" are not organic hits.
+        # Match the visible source label only: the trailing page scripts of the
+        # last card contain "夸克文档" inside JSON and would poison a good hit.
+        if ">夸克文档<" in ch:
+            continue
+        if "其他人还搜了" in ch[:2000]:
+            continue
+        hm = re.search(r'href="([^"]+)"', ch)
+        href = html.unescape(hm.group(1)) if hm else ""
+        if not href or href.startswith("javascript") or "m.sm.cn/s?" in href:
+            continue
+        if not re.match(r"https?://", href):
+            continue
+        tm = re.search(r"qk-title-text[^>]*>([\s\S]*?)</div>", ch)
+        title = strip_tags(tm.group(1) if tm else ch[:400])
+        if not title:
+            continue
+        pm = re.search(r"qk-paragraph-text[^>]*>([\s\S]*?)</div>", ch)
+        snippet = strip_tags(pm.group(1) if pm else "")
+        if any(h["url"] == href for h in out):
+            continue
+        out.append({"title": title, "url": href, "snippet": snippet[:400]})
+        if len(out) >= ctx["n"]:
+            break
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_shenma(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    status, body = http_text(
+        "https://m.sm.cn/s?q=" + urllib.parse.quote(query, safe="-_.~"),
+        timeout=ctx["timeout"],
+        headers={"user-agent": _SHENMA_MOBILE_UA, "accept": "text/html"})
+    if status != 200:
+        raise RuntimeError(f"HTTP {status}")
+    return _parse_shenma(ctx, body)
+
+
+def _parse_toutiao(ctx, body):
+    out = []
+    seen = set()
+    chunks = str(body).split('<div class="result-content')[1:]
+    for ch in chunks:
+        title = ""
+        cm = re.search(r'cr-params="([^"]*)"', ch)
+        if cm:
+            try:
+                meta = json.loads(html.unescape(cm.group(1)))
+                title = strip_tags(str((meta or {}).get("title") or ""))
+            except ValueError:
+                title = ""
+        am = re.search(r'<a[^>]+href="([^"]+)"', ch)
+        href = html.unescape(am.group(1)) if am else ""
+        if "search/jump" not in href:
+            continue
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(href).query)
+        inner = (qs.get("url") or [""])[0]
+        if not inner:
+            continue
+        qi = urllib.parse.parse_qs(urllib.parse.urlsplit(inner).query)
+        real = urllib.parse.unquote((qi.get("h5_url") or [""])[0] or inner)
+        if not re.match(r"https?://", real):
+            continue
+        key = real.split("?")[0]
+        if key in seen:
+            continue
+        seen.add(key)
+        if not title:
+            title = strip_tags(ch[:600])
+        if not title:
+            continue
+        out.append({"title": title, "url": real, "snippet": ""})
+        if len(out) >= ctx["n"]:
+            break
+    if not out:
+        raise RuntimeError("no results parsed")
+    return out[: ctx["n"]]
+
+
+def engine_toutiao(ctx):
+    query = ctx.get("intl_query") or ctx["query"]
+    status, body = http_text(
+        "https://so.toutiao.com/search?keyword=" + urllib.parse.quote(query, safe="-_.~"),
+        timeout=ctx["timeout"], headers={"accept": "text/html"})
+    if status != 200:
+        raise RuntimeError(f"HTTP {status}")
+    return _parse_toutiao(ctx, body)

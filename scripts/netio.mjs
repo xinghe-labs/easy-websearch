@@ -180,6 +180,10 @@ const DIRECT_HOSTS = [
   // CSDN's search API answers direct where a datacenter proxy exit gets an
   // empty page; python forced this per call, so node has to agree.
   "csdn.net",
+  // Bilibili's search API answers 200 direct while the same request through a
+  // proxy exit is answered -412 (observed 2026-12-31); direct is the only path
+  // that works, and the engine never retries (see engineBilibili).
+  "bilibili.com",
   "localhost", "127.0.0.1",
 ];
 

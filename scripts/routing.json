@@ -18,7 +18,10 @@
   },
   "verticalDomains": {
     "archive": ["archive.org"],
+    "artifacthub": ["artifacthub.io"],
     "arxiv": ["arxiv.org"],
+    "bilibili": ["bilibili.com"],
+    "cdnjs": ["cdnjs.com"],
     "context7": ["context7.com"],
     "crates": ["crates.io"],
     "csdn": ["csdn.net"],
@@ -26,16 +29,24 @@
     "devto": ["dev.to"],
     "doaj": ["doaj.org"],
     "dockerhub": ["hub.docker.com", "docker.com"],
+    "europepmc": ["europepmc.org"],
     "gitee": ["gitee.com"],
     "github": ["github.com"],
+    "gitlab": ["gitlab.com"],
     "googlenews": ["news.google.com"],
+    "gopkg": ["pkg.go.dev"],
     "hn": ["news.ycombinator.com"],
     "huggingface": ["huggingface.co"],
     "juejin": ["juejin.cn"],
+    "maven": ["maven.org"],
     "mdn": ["developer.mozilla.org"],
     "npm": ["npmjs.com", "npmjs.org"],
+    "nuget": ["nuget.org"],
+    "openlibrary": ["openlibrary.org"],
     "osv": ["osv.dev"],
+    "packagist": ["packagist.org"],
     "pubmed": ["pubmed.ncbi.nlm.nih.gov", "ncbi.nlm.nih.gov"],
+    "rubygems": ["rubygems.org"],
     "stackexchange": ["stackoverflow.com", "stackexchange.com", "superuser.com", "serverfault.com"],
     "wikipedia": ["wikipedia.org"],
     "zenodo": ["zenodo.org"]
@@ -139,6 +150,61 @@
       "id": "archive",
       "all": ["archive\\.org|internet\\s?archive|历史档案|public\\s?domain"],
       "engines": ["archive"]
+    },
+    {
+      "id": "bilibili",
+      "all": ["bilibili|哔哩哔哩|(?:^|[^a-z0-9_])b站|视频|\\bvideo\\b"],
+      "engines": ["bilibili"]
+    },
+    {
+      "id": "gitlab",
+      "all": ["\\bgitlab\\b"],
+      "engines": ["gitlab"]
+    },
+    {
+      "id": "gopkg",
+      "all": ["pkg\\.go\\.dev|\\bgo\\s?module|\\bgo\\s?package|golang\\s*(?:包|库|依赖|模块)|\\bgo\\b\\s*(?:包|模块|依赖|库)|\\bgo\\s+get\\b"],
+      "engines": ["gopkg"]
+    },
+    {
+      "id": "maven",
+      "all": ["\\bmaven\\b|\\bmvn\\b|\\bgradle\\b|groupid|artifactid|\\b(?:java|kotlin|scala|jvm|spring)\\b.*(?:依赖|dependency|dependencies|\\bjar\\b|库|包|package|artifact)"],
+      "engines": ["maven"]
+    },
+    {
+      "id": "nuget",
+      "all": ["\\bnuget\\b|\\bdotnet\\s+(?:add|package|new)\\b|(?:\\bdotnet\\b|\\.net\\b|\\bc#\\b).*(?:包|库|依赖|package|library)"],
+      "engines": ["nuget"]
+    },
+    {
+      "id": "rubygems",
+      "all": ["\\brubygems?\\b|ruby\\s*gem|\\bgem\\s+(?:install|包|依赖)|\\bruby\\b.*(?:包|gem|依赖)|gemfile|\\bbundler\\b"],
+      "engines": ["rubygems"]
+    },
+    {
+      "id": "packagist",
+      "all": ["\\bpackagist\\b|composer\\.json|\\bcomposer\\b.*(?:require|install|包|依赖|package)|\\bphp\\b.*(?:包|依赖|composer|package|library)"],
+      "engines": ["packagist"]
+    },
+    {
+      "id": "cdnjs",
+      "all": ["\\bcdnjs\\b|cdnjs\\.com|\\bcdn\\b.*(?:库|library|资源|js|css|加速|静态)|\\b(?:jquery|react|vue|lodash|axios|bootstrap|moment|dayjs|echarts|three\\.?js)\\b.*\\bcdn\\b"],
+      "engines": ["cdnjs"]
+    },
+    {
+      "id": "artifacthub",
+      "all": ["\\bartifacthub\\b|artifacthub\\.io|\\bhelm\\b|\\boperatorhub\\b"],
+      "engines": ["artifacthub"]
+    },
+    {
+      "id": "biomedical",
+      "all": ["\\beuropepmc\\b|europe\\s?pmc|\\bpubmed\\b|\\bpmid\\b|生物医学|生物医药|医学|临床|\\bbiomedical\\b|\\bclinical\\b|life\\s?sciences?|\\bgenomics\\b|基因组"],
+      "engines": ["europepmc"]
+    },
+    {
+      "id": "openlibrary",
+      "all": ["\\bopenlibrary\\b|open\\s?library|\\bisbn\\b|图书|书籍|书单|电子书|找书|读书|\\bbooks?\\b"],
+      "engines": ["openlibrary"]
     }
   ]
 }

@@ -32,7 +32,11 @@ const TARGETS = process.argv.slice(2).length
      "pubmed", "huggingface",
      // Keyless vertical JSON APIs (auto tier).
      "mdn", "osv", "npm", "crates", "dockerhub", "devto", "zenodo", "doaj",
-     "archive", "googlenews"];
+     "archive", "googlenews",
+     // 2026-12 keyless batch (auto + backup).
+     "bilibili", "gitlab", "gopkg", "maven", "nuget", "rubygems", "packagist",
+     "cdnjs", "artifacthub", "europepmc", "openlibrary",
+     "shenma", "toutiao", "scaff", "contextdev"];
 
 let recorded = 0, skipped = 0;
 for (const name of TARGETS) {

@@ -10,7 +10,7 @@ import {
   ddgDf, baiduGpc, bingFilters, so360AdvTime, sogouTimeParams,
 } from "../time-range.mjs";
 import {
-  fetchText, retryFetch, httpStatusError, stripTags, decodeEntities,
+  fetchText, retryFetch, httpStatusError, httpBodyError, stripTags, decodeEntities,
 } from "../http.mjs";
 
 // Endpoint rotation gives an engine retries at its own timeout each; without a
@@ -520,10 +520,101 @@ async function engineGoogleNews(ctx) {
   if (status !== 200) throw httpStatusError(status, retryAfterMs);
   return parseGoogleNewsRss(ctx, body);
 }
+
+// ── Keyless SERP backups, 2026-12 probe (opt-in tier) ────────────────────────
+// shenma and toutiao answer with deeply nested HTML; the parsers split on the
+// card wrapper and harvest title/link/paragraph by regex (no DOM dependency).
+
+const SHENMA_MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+function parseShenma(ctx, body) {
+  const out = [];
+  const chunks = String(body).split('class="qk-card').slice(1);
+  for (const ch of chunks) {
+    // Quark-doc promo cards and "others also searched" are not organic hits.
+    // Match the visible source label only: the trailing page scripts of the
+    // last card contain "夸克文档" inside JSON and would poison a good hit.
+    if (ch.includes(">夸克文档<")) continue;
+    if (ch.slice(0, 2000).includes("其他人还搜了")) continue;
+    const hm = ch.match(/href="([^"]+)"/);
+    const href = hm ? decodeEntities(hm[1]) : "";
+    if (!href || href.startsWith("javascript") || href.includes("m.sm.cn/s?")) continue;
+    if (!/^https?:\/\//.test(href)) continue;
+    const tm = ch.match(/qk-title-text[^>]*>([\s\S]*?)<\/div>/);
+    const title = stripTags(tm ? tm[1] : ch.slice(0, 400));
+    if (!title) continue;
+    const pm = ch.match(/qk-paragraph-text[^>]*>([\s\S]*?)<\/div>/);
+    const snippet = stripTags(pm ? pm[1] : "");
+    if (out.some((h) => h.url === href)) continue;
+    out.push({ title, url: href, snippet: truncateText(snippet, 400) });
+    if (out.length >= ctx.n) break;
+  }
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineShenma(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const { status, body, retryAfterMs } = await fetchText(`https://m.sm.cn/s?q=${encodeURIComponent(q)}`, {
+    timeout: ctx.timeout,
+    headers: { "user-agent": SHENMA_MOBILE_UA, accept: "text/html" },
+  });
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  return parseShenma(ctx, body);
+}
+
+function parseToutiao(ctx, body) {
+  const out = [];
+  const seen = new Set();
+  const chunks = String(body).split('<div class="result-content').slice(1);
+  for (const ch of chunks) {
+    let title = "";
+    const cm = ch.match(/cr-params="([^"]*)"/);
+    if (cm) {
+      try {
+        const meta = JSON.parse(decodeEntities(cm[1]));
+        title = stripTags(String((meta && meta.title) || ""));
+      } catch { title = ""; }
+    }
+    const am = ch.match(/<a[^>]+href="([^"]+)"/);
+    const href = am ? decodeEntities(am[1]) : "";
+    if (!href.includes("search/jump")) continue;
+    let inner = "";
+    try { inner = new URL(href, "https://so.toutiao.com").searchParams.get("url") || ""; } catch { inner = ""; }
+    if (!inner) continue;
+    let real = inner;
+    try {
+      const h5 = new URL(inner).searchParams.get("h5_url");
+      if (h5) real = h5;
+    } catch { /* keep inner */ }
+    try { real = decodeURIComponent(real); } catch { /* keep as-is */ }
+    if (!/^https?:\/\//.test(real)) continue;
+    const key = real.split("?")[0];
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!title) title = stripTags(ch.slice(0, 600));
+    if (!title) continue;
+    out.push({ title, url: real, snippet: "" });
+    if (out.length >= ctx.n) break;
+  }
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineToutiao(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const { status, body, retryAfterMs } = await fetchText(`https://so.toutiao.com/search?keyword=${encodeURIComponent(q)}`, {
+    timeout: ctx.timeout, headers: { accept: "text/html" },
+  });
+  if (status !== 200) throw httpStatusError(status, retryAfterMs);
+  return parseToutiao(ctx, body);
+}
+
 export {
   engineDDG, engineBing, engineBaidu, engineSogouWeb, engineSo360, engineSogouWeixin,
-  engineBingNews, engineGoogleNews,
+  engineBingNews, engineGoogleNews, engineShenma, engineToutiao,
   // parsers, tested against tests/snapshots/ in both runtimes
   parseDdgHtml, parseDdgLite, parseBingResults, parseBingRss, parseBaiduResults,
   parseSo360Desktop, parseSo360Mobile, parseBingNewsRss, parseGoogleNewsRss,
+  parseShenma, parseToutiao,
 };

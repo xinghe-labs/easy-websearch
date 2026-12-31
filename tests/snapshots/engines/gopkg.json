@@ -1,0 +1,12 @@
+{
+ "engine": "gopkg",
+ "query": "gin",
+ "exchanges": [
+  {
+   "url": "https://pkg.go.dev/v1/search?q=gin&limit=10",
+   "status": 200,
+   "body": "{\"items\":[{\"packagePath\":\"github.com/gin-gonic/gin\",\"modulePath\":\"github.com/gin-gonic/gin\",\"version\":\"v1.13.0\",\"synopsis\":\"Package gin implements a HTTP web framework called gin.\",\"importedByCounts\":{\"packages\":191418,\"modules\":80811}},{\"packagePath\":\"github.com/gin-contrib/cors\",\"modulePath\":\"github.com/gin-contrib/cors\",\"version\":\"v1.7.13\",\"synopsis\":\"\",\"importedByCounts\":{\"packages\":8413,\"modules\":9926}},{\"packagePath\":\"github.com/swaggo/gin-swagger\",\"modulePath\":\"github.com/swaggo/gin-swagger\",\"version\":\"v1.6.1\",\"synopsis\":\"\",\"importedByCounts\":{\"packages\":5351,\"modules\":7149}},{\"packagePath\":\"github.com/gin-contrib/gzip\",\"modulePath\":\"github.com/gin-contrib/gzip\",\"version\":\"v1.2.12\",\"synopsis\":\"\",\"importedByCounts\":{\"packages\":840,\"modules\":1098}},{\"packagePath\":\"github.com/appleboy/gin-jwt/v2\",\"modulePath\":\"github.com/appleboy/gin-jwt/v2\",\"version\":\"v2.10.3\",\"synopsis\":\"\",\"importedByCounts\":{\"packages\":569,\"modules\":471}}],\"total\":1000,\"nextPageToken\":\"6ba72e66b3b16b41632f51abb159ee7e\"}\n"
+  }
+ ],
+ "hits": 5
+}

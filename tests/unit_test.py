@@ -37,6 +37,7 @@ from fuse import (  # noqa: E402
     fuse_results,
     page_url_key,
 )
+from engines.api import maven_order_docs, _exact_name_first, scaff_url_allowed  # noqa: E402
 from http_io import strip_tags  # noqa: E402
 from identifiers import arxiv_identifier, doi_identifier, identify_query  # noqa: E402
 from netio import decode_body, is_public_address, parse_charset, should_bypass_proxy  # noqa: E402
@@ -188,6 +189,32 @@ eq("routeAuto: googlenews 新闻", _includes_all("科技新闻 快讯", ["bingne
 eq("routeAuto: 裸 docker 不触发 dockerhub", "dockerhub" in route_auto("docker 教程")["engines"], False)
 eq("routeAuto: 裸 rust 不触发 crates", "crates" in route_auto("rust 教程")["engines"], False)
 eq("routeAuto: 无新闻信号不触发 googlenews", "googlenews" in route_auto("今天天气")["engines"], False)
+# ── routeAuto: 2026-12 keyless batch ──
+# bilibili wakes only on explicit video/B站 intent: a bare 教程 stays with the
+# CN tutorial sites (v1.7 contract), and its direct-only API never joins a
+# site:-filtered route unless bilibili.com is the site.
+eq("routeAuto: b站 → bilibili", _includes_all("b站 python 教程", ["bilibili"]), True)
+eq("routeAuto: 视频意图 → bilibili", _includes_all("rust 视频讲解", ["bilibili"]), True)
+eq("routeAuto: 裸教程不触发 bilibili", "bilibili" in route_auto("github 教程")["engines"], False)
+eq("routeAuto: gitlab → gitlab", _includes_all("gitlab ci 教程", ["gitlab"]), True)
+eq("routeAuto: golang 包 → gopkg", _includes_all("golang 包 推荐", ["gopkg"]), True)
+eq("routeAuto: maven 依赖 → maven", _includes_all("maven 依赖冲突", ["maven"]), True)
+eq("routeAuto: 裸 java 不触发 maven", "maven" in route_auto("java 教程")["engines"], False)
+eq("routeAuto: nuget → nuget", _includes_all("nuget 包 推荐", ["nuget"]), True)
+eq("routeAuto: ruby gem → rubygems", _includes_all("ruby gem 推荐", ["rubygems"]), True)
+eq("routeAuto: composer 包 → packagist", _includes_all("composer 包 推荐", ["packagist"]), True)
+eq("routeAuto: cdnjs → cdnjs", _includes_all("cdnjs jquery", ["cdnjs"]), True)
+eq("routeAuto: helm → artifacthub", _includes_all("helm chart 仓库", ["artifacthub"]), True)
+eq("routeAuto: 生物医学 → europepmc", _includes_all("生物医学 文献", ["europepmc"]), True)
+eq("routeAuto: isbn 图书 → openlibrary", _includes_all("isbn 图书", ["openlibrary"]), True)
+eq("maven: 精确 artifact 重排", [d["id"] for d in maven_order_docs([
+    {"id": "org.robolectric:junit", "g": "org.robolectric", "a": "junit"},
+    {"id": "junit:junit", "g": "junit", "a": "junit"},
+], "junit")], ["junit:junit", "org.robolectric:junit"])
+eq("cdnjs: 精确库名重排", [x["name"] for x in _exact_name_first(
+    [{"name": "mermaid"}, {"name": "echarts"}], "echarts", "name")], ["echarts", "mermaid"])
+eq("scaff: 过滤成人域名", scaff_url_allowed("https://pornpics.com/x"), False)
+eq("scaff: 放行正常域名", scaff_url_allowed("https://docs.python.org/3/library/asyncio.html"), True)
 
 # ── _looks_like_junk ──
 junk = [

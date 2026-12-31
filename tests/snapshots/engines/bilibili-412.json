@@ -1,0 +1,12 @@
+{
+ "engine": "bilibili",
+ "query": "python asyncio",
+ "exchanges": [
+  {
+   "url": "https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=python+asyncio",
+   "status": 412,
+   "body": "{\"code\":-412,\"message\":\"request was banned\",\"ttl\":1}"
+  }
+ ],
+ "expected_error": "blocked by bilibili anti-bot (HTTP 412)"
+}

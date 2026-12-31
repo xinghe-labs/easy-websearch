@@ -1019,6 +1019,438 @@ async function engineArchive(ctx) {
   return out.slice(0, ctx.n);
 }
 
+// ── Keyless vertical APIs, 2026-12 batch (auto tier) ──────────────────────────
+// Probed against live endpoints on 2026-12-31. The maintainer
+// pinned four behaviours here: bilibili is direct-only, single-shot and benches
+// >= 15 min on -412; maven reranks exact artifact names and stamps the index
+// date in the snippet; cdnjs reranks exact library names; scaff is English-only
+// with an adult-host filter and stays backup.
+
+const BILIBILI_BLOCK_MS = 15 * 60 * 1000;
+
+async function engineBilibili(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ search_type: "video", keyword: q });
+  const { status, body, retryAfterMs } = await fetchText(
+    `https://api.bilibili.com/x/web-interface/search/type?${params}`, {
+      timeout: ctx.timeout,
+      headers: { accept: "application/json", referer: "https://www.bilibili.com/" },
+    });
+  let parsed = null;
+  if (typeof body === "string" && body.trim().startsWith("{")) {
+    try { parsed = JSON.parse(body); } catch { parsed = null; }
+  }
+  if (status === 412 || (parsed && parsed.code === -412)) {
+    const err = new Error("blocked by bilibili anti-bot (HTTP 412)");
+    err.status = 412;
+    err.resetMs = BILIBILI_BLOCK_MS;
+    throw err;
+  }
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  if (!parsed) parsed = parseJson(body);
+  if (parsed.code !== 0) throw new Error(`bilibili error ${parsed.code}: ${parsed.message || ""}`);
+  const items = parsed.data && Array.isArray(parsed.data.result) ? parsed.data.result : [];
+  const out = items.map((r) => {
+    const raw = String(r.arcurl || "");
+    const url = raw ? raw.replace(/^http:\/\//, "https://")
+      : (r.bvid ? `https://www.bilibili.com/video/${r.bvid}` : "");
+    const play = Number(r.play);
+    return {
+      title: stripTags(String(r.title || "")),
+      url,
+      snippet: truncateText([
+        String(r.author || ""),
+        String(r.typename || ""),
+        Number.isFinite(play) && play > 0 ? `${play} 播放` : "",
+        String(r.duration || ""),
+        stripTags(String(r.description || "")),
+      ].filter(Boolean).join(" · "), 400),
+    };
+  }).filter((h) => h.title && /^https?:\/\//.test(h.url));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineGitlab(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({
+    search: q, order_by: "star_count", sort: "desc", per_page: String(ctx.n),
+  });
+  const { status, body, retryAfterMs } = await fetchText(`https://gitlab.com/api/v4/projects?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const parsed = parseJson(body);
+  const items = Array.isArray(parsed) ? parsed : [];
+  const out = items
+    .filter((r) => r && r.web_url && (r.path_with_namespace || r.name))
+    .map((r) => ({
+      title: String(r.path_with_namespace || r.name),
+      url: String(r.web_url),
+      snippet: truncateText([
+        `${numOr(r.star_count)} stars`,
+        `${numOr(r.forks_count)} forks`,
+        oneLine(String(r.description || "")),
+      ].filter(Boolean).join(" · "), 400),
+    }));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineGopkg(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ q, limit: String(ctx.n) });
+  const { status, body, retryAfterMs } = await fetchText(`https://pkg.go.dev/v1/search?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = parseJson(body)?.items || [];
+  const out = items.filter((r) => r && r.packagePath).map((r) => {
+    const imported = r.importedByCounts && r.importedByCounts.packages != null
+      ? `${r.importedByCounts.packages} importers` : "";
+    return {
+      title: String(r.packagePath),
+      url: `https://pkg.go.dev/${String(r.packagePath)}`,
+      snippet: truncateText([String(r.synopsis || ""), String(r.version || ""), imported]
+        .filter(Boolean).join(" · "), 400),
+    };
+  }).filter((h) => h.title && /^https?:\/\//.test(h.url));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+const MAVEN_SOLR = "https://search.maven.org/solrsearch/select";
+
+function mavenRank(d, q) {
+  const g = String(d.g || "").toLowerCase();
+  const a = String(d.a || "").toLowerCase();
+  const id = String(d.id || "").toLowerCase();
+  if (id && id === q) return 0;
+  if (a === q && g === q) return 1;
+  if (a === q) return 2;
+  if (g === q) return 3;
+  return 4;
+}
+/** Stable reorder: exact artifact (or group / group:artifact) matches first. */
+export function mavenOrderDocs(docs, query) {
+  const q = String(query || "").trim().toLowerCase();
+  return docs
+    .map((d, i) => ({ d, i, rank: mavenRank(d, q) }))
+    .sort((x, y) => x.rank - y.rank || x.i - y.i)
+    .map((x) => x.d);
+}
+/** Stable reorder: items whose `field` equals the query (case-insensitive) first. */
+export function exactNameFirst(items, query, field) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return items;
+  const exact = [], rest = [];
+  for (const it of items) {
+    const v = String((it && it[field]) || "").trim().toLowerCase();
+    (v === q ? exact : rest).push(it);
+  }
+  return exact.concat(rest);
+}
+
+async function engineMaven(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ q, rows: String(Math.max(ctx.n * 3, 30)), wt: "json" });
+  const { status, body, retryAfterMs } = await fetchText(`${MAVEN_SOLR}?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const docs = (parseJson(body)?.response?.docs || []).filter((d) => d && (d.id || d.a));
+  const out = mavenOrderDocs(docs, q).map((d) => {
+    const g = String(d.g || "");
+    const a = String(d.a || "");
+    const id = String(d.id || (g && a ? `${g}:${a}` : a));
+    const ts = Number(d.timestamp);
+    const day = Number.isFinite(ts) && ts > 0 ? new Date(ts).toISOString().slice(0, 10) : "";
+    return {
+      title: id,
+      url: g && a ? `https://search.maven.org/artifact/${g}/${a}` : "",
+      snippet: truncateText([
+        d.latestVersion ? `latest ${d.latestVersion}` : "",
+        d.versionCount != null ? `${d.versionCount} versions` : "",
+        day ? `index ${day}` : "",
+      ].filter(Boolean).join(" · "), 400),
+    };
+  }).filter((h) => h.title && /^https?:\/\//.test(h.url));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function nugetSearchEndpoint(ctx) {
+  const { status, body, retryAfterMs } = await fetchText("https://api.nuget.org/v3/index.json", {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const resources = (parseJson(body)?.resources || []).filter((r) => r && r["@id"]);
+  const svc = resources.find((r) => r["@type"] === "SearchQueryService")
+    || resources.find((r) => String(r["@type"] || "").startsWith("SearchQueryService"));
+  if (!svc) throw new Error("nuget service index has no SearchQueryService");
+  return String(svc["@id"]);
+}
+
+async function engineNuget(ctx) {
+  const endpoint = await nugetSearchEndpoint(ctx);
+  const params = new URLSearchParams({ q: ctx.intlQuery || ctx.query, take: String(ctx.n) });
+  const sep = endpoint.includes("?") ? "&" : "?";
+  const { status, body, retryAfterMs } = await fetchText(`${endpoint}${sep}${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = parseJson(body)?.data || [];
+  const out = items.filter((r) => r && r.id).map((r) => {
+    const title = r.title && r.title !== r.id ? `${r.title} (${r.id})` : String(r.id);
+    return {
+      title: String(title),
+      url: `https://www.nuget.org/packages/${String(r.id)}`,
+      snippet: truncateText([
+        r.version ? `v${r.version}` : "",
+        r.totalDownloads != null ? `${r.totalDownloads} downloads` : "",
+        oneLine(String(r.description || "")),
+      ].filter(Boolean).join(" · "), 400),
+    };
+  });
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineRubygems(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ query: q });
+  const { status, body, retryAfterMs } = await fetchText(`https://rubygems.org/api/v1/search.json?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const parsed = parseJson(body);
+  const items = Array.isArray(parsed) ? parsed : [];
+  const out = items.filter((r) => r && r.name).map((r) => ({
+    title: String(r.name),
+    url: String(r.project_uri || `https://rubygems.org/gems/${r.name}`),
+    snippet: truncateText([
+      r.version ? `v${r.version}` : "",
+      r.downloads != null ? `${r.downloads} downloads` : "",
+      oneLine(String(r.info || "")),
+    ].filter(Boolean).join(" · "), 400),
+  })).filter((h) => h.title && /^https?:\/\//.test(h.url));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function enginePackagist(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ q });
+  const { status, body, retryAfterMs } = await fetchText(`https://packagist.org/search.json?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = parseJson(body)?.results || [];
+  const out = items.filter((r) => r && r.name).map((r) => ({
+    title: String(r.name),
+    url: String(r.url || `https://packagist.org/packages/${r.name}`),
+    snippet: truncateText([
+      r.downloads != null ? `${r.downloads} downloads` : "",
+      r.favers != null ? `${r.favers} favers` : "",
+      oneLine(String(r.description || "")),
+    ].filter(Boolean).join(" · "), 400),
+  })).filter((h) => h.title && /^https?:\/\//.test(h.url));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineCdnjs(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({
+    search: q, fields: "name,description,version", limit: String(Math.max(ctx.n, 20)),
+  });
+  const { status, body, retryAfterMs } = await fetchText(`https://api.cdnjs.com/libraries?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = (parseJson(body)?.results || []).filter((r) => r && r.name);
+  const out = exactNameFirst(items, q, "name").map((r) => ({
+    title: String(r.name),
+    url: `https://cdnjs.com/libraries/${String(r.name)}`,
+    snippet: truncateText([
+      r.version ? String(r.version) : "",
+      oneLine(String(r.description || "")),
+    ].filter(Boolean).join(" · "), 400),
+  }));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+// ArtifactHub repository kind enum (artifacthub/pkg/hub/repo.go GetKindName).
+const AH_KINDS = {
+  0: "helm", 1: "falco", 2: "opa", 3: "olm", 4: "tbaction", 5: "krew",
+  6: "helm-plugin", 7: "tekton-task", 8: "keda-scaler", 9: "coredns", 10: "keptn",
+  11: "tekton-pipeline", 12: "container", 13: "kubewarden", 14: "gatekeeper", 15: "kyverno",
+  16: "knative-client-plugin", 17: "backstage", 18: "argo-template", 19: "kubearmor", 20: "kcl",
+  21: "headlamp", 22: "inspektor-gadget", 23: "tekton-stepaction", 24: "meshery", 25: "opencost",
+  26: "radius", 27: "bootc", 28: "kagent",
+};
+
+async function engineArtifacthub(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ ts_query_web: q, limit: String(ctx.n) });
+  const { status, body, retryAfterMs } = await fetchText(`https://artifacthub.io/api/v1/packages/search?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = parseJson(body)?.packages || [];
+  const out = [];
+  for (const r of items) {
+    if (!r || !r.name) continue;
+    const repo = r.repository && typeof r.repository === "object" ? r.repository : {};
+    const repoName = String(repo.name || "");
+    const kindName = AH_KINDS[repo.kind];
+    if (!kindName || !repoName) continue;
+    out.push({
+      title: String(r.name),
+      url: `https://artifacthub.io/packages/${kindName}/${repoName}/${String(r.name)}`,
+      snippet: truncateText([
+        repoName,
+        r.version ? `v${r.version}` : "",
+        r.app_version ? `app ${r.app_version}` : "",
+        r.stars != null ? `${r.stars} stars` : "",
+        oneLine(String(r.description || "")),
+      ].filter(Boolean).join(" · "), 400),
+    });
+  }
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineEuropepmc(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({
+    query: q, format: "json", pageSize: String(ctx.n), resultType: "lite",
+  });
+  const { status, body, retryAfterMs } = await fetchText(
+    `https://www.ebi.ac.uk/europepmc/webservices/rest/search?${params}`, {
+      timeout: ctx.timeout, headers: { accept: "application/json" },
+    });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = parseJson(body)?.resultList?.result || [];
+  const out = items
+    .filter((r) => r && r.title && (r.id || r.pmid || r.doi))
+    .map((r) => {
+      const id = String(r.id || r.pmid || "");
+      return {
+        title: stripTags(String(r.title)),
+        url: r.doi ? `https://doi.org/${String(r.doi)}`
+          : `https://europepmc.org/article/${String(r.source || "MED")}/${id}`,
+        snippet: truncateText([
+          String(r.authorString || ""),
+          String(r.journalTitle || ""),
+          String(r.pubYear || ""),
+          r.doi ? `doi:${r.doi}` : "",
+        ].filter(Boolean).join(" · "), 400),
+      };
+    });
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+async function engineOpenlibrary(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ q, limit: String(ctx.n) });
+  const { status, body, retryAfterMs } = await fetchText(`https://openlibrary.org/search.json?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const docs = parseJson(body)?.docs || [];
+  const out = docs.filter((r) => r && r.title && r.key).map((r) => {
+    const key = String(r.key);
+    return {
+      title: String(r.title),
+      url: /^https?:\/\//.test(key) ? key : `https://openlibrary.org${key}`,
+      snippet: truncateText([
+        joinedString(r.author_name),
+        r.first_publish_year ? String(r.first_publish_year) : "",
+        r.edition_count != null ? `${r.edition_count} editions` : "",
+      ].filter(Boolean).join(" · "), 400),
+    };
+  });
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+// ── Keyless backups, 2026-12 batch (opt-in tier) ──────────────────────────────
+
+const SCAFF_BAD_HOST_RE = /porn|xxx|hentai|onlyfans|xvideos|xnxx|redtube|youporn|chaturbate|spankbang|eporner|(?:^|\.)(?:sex|adult|nsfw)\./i;
+
+/** Adult/spam host filter for scaff (Chinese queries leaked pornpics.com in the probe). */
+export function scaffUrlAllowed(url) {
+  let host;
+  try { host = new URL(String(url)).hostname.toLowerCase(); } catch { return false; }
+  if (!host) return false;
+  return !SCAFF_BAD_HOST_RE.test(host);
+}
+
+async function engineScaff(ctx) {
+  if (prefersZh(ctx)) throw new Error("scaff only serves English queries");
+  const q = ctx.intlQuery || ctx.query;
+  const params = new URLSearchParams({ q, num: String(ctx.n) });
+  const { status, body, retryAfterMs } = await fetchText(`https://search.scaff.dev/api/search?${params}`, {
+    timeout: ctx.timeout, headers: { accept: "application/json" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  const items = parseJson(body)?.results || [];
+  const out = items
+    .filter((r) => r && r.title && /^https?:\/\//.test(String(r.url || "")) && scaffUrlAllowed(r.url))
+    .map((r) => ({
+      title: stripTags(String(r.title)),
+      url: String(r.url),
+      snippet: truncateText(oneLine(String(r.snippet || "")), 400),
+    }));
+  if (out.length === 0) throw new Error("no results parsed");
+  return out.slice(0, ctx.n);
+}
+
+/** Parse context.dev's plain-text answer: "[N] Title: … / URL Source: … / Description: …". */
+export function parseContextdev(ctx, body) {
+  const out = [];
+  let cur = null;
+  for (const line of String(body).split(/\r?\n/)) {
+    let m = line.match(/^\[(\d+)\] Title:\s*(.*)$/);
+    if (m) {
+      cur = { title: m[2].trim(), url: "", snippet: "", desc: false };
+      out.push(cur);
+      continue;
+    }
+    if (!cur) continue;
+    m = line.match(/^\[(\d+)\] URL Source:\s*(\S+)/);
+    if (m) { cur.url = m[2]; continue; }
+    m = line.match(/^\[(\d+)\] Description:\s*(.*)$/);
+    if (m) { cur.snippet = m[2].trim(); cur.desc = true; continue; }
+    if (cur.desc && cur.snippet.length < 400) {
+      const t = line.trim();
+      if (t && !/^\[\d+\]/.test(t)) cur.snippet += " " + t;
+    }
+  }
+  const hits = out
+    .filter((h) => h.title && /^https?:\/\//.test(h.url))
+    .map((h) => ({
+      title: stripTags(h.title),
+      url: h.url,
+      snippet: truncateText(oneLine(stripTags(h.snippet)), 400),
+    }));
+  if (hits.length === 0) throw new Error("no results parsed");
+  return hits.slice(0, ctx.n);
+}
+
+async function engineContextdev(ctx) {
+  const q = ctx.intlQuery || ctx.query;
+  const path = rfc3986(q).replace(/%20/g, "+");
+  const { status, body, retryAfterMs } = await fetchText(`https://s.context.dev/${path}`, {
+    timeout: ctx.timeout, headers: { accept: "text/plain" },
+  });
+  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+  return parseContextdev(ctx, body);
+}
+
 export {
   engineBrave, engineTavily, engineSerper, engineParallelMcp, engineDegoog,
   engineDeepwiki, engineContext7, engineExaMcp, engineExa, engineAnysearch,
@@ -1029,6 +1461,9 @@ export {
   engineSemanticScholar, engineGitee,
   engineMdn, engineOsv, engineNpm, engineCrates, engineDockerhub, engineDevto,
   engineZenodo, engineDoaj, engineArchive,
+  engineBilibili, engineGitlab, engineGopkg, engineMaven, engineNuget,
+  engineRubygems, enginePackagist, engineCdnjs, engineArtifacthub,
+  engineEuropepmc, engineOpenlibrary, engineScaff, engineContextdev,
   osvPackageQuery, devtoTag, rfc3986,
   arxivQueryParams, parseExaMcpText, searxngBaseAndAuth,
 };

@@ -1,0 +1,6 @@
+{
+ "engine": "scaff",
+ "query": "机器学习 入门",
+ "exchanges": [],
+ "expected_error": "scaff only serves English queries"
+}
