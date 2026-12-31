@@ -178,21 +178,29 @@ WP_RATE=0
 WP_DONE=${WP_DONE:-0}
 if [ $WP_DONE -eq 0 ]; then
 for i in 1 2 3; do
-  node scripts/search.mjs "rust" -n 1 --engine wikipedia --json 2>/dev/null > /tmp/wp.json
-  if node -e "
-const d = JSON.parse(require('fs').readFileSync('/tmp/wp.json', 'utf8'));
-const w = d.engines.find(e => e.name === 'wikipedia');
-process.exit(w && w.ok && d.results[0] && d.results[0].url.includes('wikipedia.org') ? 0 : 1);" 2>/dev/null; then
+  # Pass stdout through stdin. Git Bash and native Windows Node rewrite a /tmp
+  # pathname differently, so the two processes must not exchange a pathname.
+  WP_JSON=$(node scripts/search.mjs "rust" -n 1 --engine wikipedia --json 2>/dev/null)
+  if printf '%s' "$WP_JSON" | node -e "
+const chunks=[]; process.stdin.on('data', c => chunks.push(c));
+process.stdin.on('end', () => {
+  const d = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const w = d.engines.find(e => e.name === 'wikipedia');
+  process.exit(w && w.ok && d.results[0] && d.results[0].url.includes('wikipedia.org') ? 0 : 1);
+});" 2>/dev/null; then
     WP_OK=0; WP_RATE=0; break
   fi
   # The suite itself hammers wikipedia in the tests above; a 429 here means
   # "rate-limited by our own traffic", not "the engine is broken". Only that
-  # is tolerated — a 200-with-no-results still fails.
-  WP_RATE=$(node -e "
-const d = JSON.parse(require('fs').readFileSync('/tmp/wp.json', 'utf8'));
-const w = d.engines.find(e => e.name === 'wikipedia') || {};
-const transient = /429|rate limit|skipped \(cooldown|timeout/i.test(w.error || '');
-console.log(transient ? 1 : 0);" 2>/dev/null || echo 0)
+  # is tolerated -- a 200-with-no-results still fails.
+  WP_RATE=$(printf '%s' "$WP_JSON" | node -e "
+const chunks=[]; process.stdin.on('data', c => chunks.push(c));
+process.stdin.on('end', () => {
+  const d = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const w = d.engines.find(e => e.name === 'wikipedia') || {};
+  const transient = /429|rate limit|skipped \(cooldown|timeout/i.test(w.error || '');
+  console.log(transient ? 1 : 0);
+});" 2>/dev/null || echo 0)
   [ "$WP_RATE" = "1" ] || break
   sleep $((i * 4))
 done
@@ -246,46 +254,13 @@ if [ -n "$PY" ]; then
   "$PY" scripts/doctor.py --json >/dev/null 2>&1; rc=$?; [ $rc -le 2 ]; check "doctor.py runs (exit $rc)" $([ $rc -le 2 ] && echo 0 || echo 1)
 fi
 
-# --- failure cooldown (isolated cache; fake key) ---
-export XDG_CACHE_HOME="$(mktemp -d)"
-METASO_API_KEY=fake node scripts/search.mjs "test" -n 1 --json >/dev/null 2>&1
-METASO_API_KEY=fake node scripts/search.mjs "test" -n 1 --json 2>/dev/null | json "
-const m = d.engines.find(e => e.name === 'metaso');
-if (!m || m.ok !== false || !m.error.startsWith('skipped (cooldown')) process.exit(1);"
-check "cooldown skips failed engine on next run" $?
-METASO_API_KEY=fake node scripts/search.mjs "test" -n 1 --json --no-cooldown 2>/dev/null | json "
-const m = d.engines.find(e => e.name === 'metaso');
-if (!m || m.error.startsWith('skipped')) process.exit(1);"
-check "--no-cooldown bypasses cooldown" $?
-
-# --- v1.6: --direct flag + cooldown escalation ---
-# 状态文件断言统一用 node(与被测 runtime 同路径解释, git-bash 下无 python3)
-METASO_API_KEY=fake node scripts/search.mjs "test" -n 1 --direct --json >/dev/null 2>&1
-node -e "
-const fs = require('fs');
-const p = process.env.XDG_CACHE_HOME + '/easy-websearch/cooldowns.json';
-const d = JSON.parse(fs.readFileSync(p, 'utf8'));
-if (d.metaso.failures !== 1) process.exit(1);"
-check "--direct flag runs and records failure" $?
-
-node -e "
-const fs = require('fs');
-const p = process.env.XDG_CACHE_HOME + '/easy-websearch/cooldowns.json';
-const d = JSON.parse(fs.readFileSync(p, 'utf8'));
-d.metaso.until = 0; fs.writeFileSync(p, JSON.stringify(d));"
-METASO_API_KEY=fake node scripts/search.mjs "test" -n 1 --json 2>/dev/null | json "
-const m = d.engines.find(e => e.name === 'metaso');
-if (!m || m.ok !== false) process.exit(1);"
-node -e "
-const fs = require('fs');
-const p = process.env.XDG_CACHE_HOME + '/easy-websearch/cooldowns.json';
-const d = JSON.parse(fs.readFileSync(p, 'utf8')).metaso;
-if (d.failures !== 2) process.exit(1);"
-check "cooldown escalates on repeat failure (failures=2)" $?
+# Credential failures are isolated per key. Exercise both the per-key and
+# per-engine paths against a loopback provider with predictable responses.
+node tests/cooldown-runner.test.mjs "$PY"
+check "credential rotation, cooldown and recovery" $?
 
 EASY_WEB_SEARCH_DIRECT=1 node scripts/search.mjs "test" -n 1 --json >/dev/null 2>&1
 check "EASY_WEB_SEARCH_DIRECT=1 env accepted" $?
-unset XDG_CACHE_HOME
 
 # --- P0-1: --help and flag validation ---
 node scripts/search.mjs --help >/tmp/h.out 2>&1; rc=$?
@@ -294,15 +269,11 @@ node scripts/search.mjs "test" --lanng zh >/dev/null 2>&1; [ $? -eq 2 ]; check "
 node scripts/search.mjs "test" --site >/dev/null 2>&1; [ $? -eq 2 ]; check "missing value exits 2" $?
 
 # --- P1-4: unknown engine: alias resolves, real typo gets did-you-mean ---
-node scripts/search.mjs "test" --engine duckduckgo -n 1 --json >/tmp/alias.json 2>/dev/null
-node -e "
-const d = JSON.parse(require('fs').readFileSync('/tmp/alias.json','utf8'));
+node scripts/search.mjs "test" --engine duckduckgo -n 1 --json 2>/dev/null | json "
 const names = d.engines.map(e => e.name);
 // alias resolved to ddg (not 'duckduckgo'), and every other engine untouched
 if (!names.includes('ddg') || names.includes('duckduckgo')) process.exit(1);"
 check "engine alias duckduckgo -> ddg" $?
-node scripts/search.mjs "test" --engine ddgx 2>&1 | grep -q 'did you mean "ddg"'
-check "unknown engine suggests closest name" $?
 
 # --- P2-6: time-window note (an engine without a time parameter must say so; bing supports it natively) ---
 node scripts/search.mjs "AI news" --days 7 -n 1 --json 2>/dev/null | json "

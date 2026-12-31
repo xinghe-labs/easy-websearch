@@ -21,6 +21,7 @@
 const MIN_TIMEOUT = 12000;
 
 import { truncateText } from "./safe-text.mjs";
+import { engineCredential } from "./cooldown.mjs";
 import { serpGoogleTbs, startDateOf, daysOf } from "./time-range.mjs";
 
 // ── Parsers ──────────────────────────────────────────────────────────────
@@ -270,7 +271,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       fn: async (ctx) => {
         const p = new URLSearchParams({
           engine: "google", q: ctx.query, num: String(Math.min(ctx.n, 10)),
-          api_key: process.env.SERPAPI_API_KEY,
+          api_key: engineCredential(ctx, "SERPAPI_API_KEY"),
         });
         // Google's own tbs syntax, forwarded verbatim by SerpApi.
         const tbs = serpGoogleTbs(ctx.time);
@@ -282,7 +283,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
     serpbase: {
       key: "SERPBASE_API_KEY",
       fn: async (ctx) => {
-        const p = new URLSearchParams({ q: ctx.query, api_key: process.env.SERPBASE_API_KEY });
+        const p = new URLSearchParams({ q: ctx.query, api_key: engineCredential(ctx, "SERPBASE_API_KEY") });
         const data = await request(`https://api.serpbase.dev/google/search?${p}`, { method: "GET" });
         return collect(organicOf(data), ctx);
       },
@@ -292,7 +293,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       fn: async (ctx) => {
         const p = new URLSearchParams({
           engine: "google", q: ctx.query, num: String(Math.min(ctx.n, 10)),
-          api_key: process.env.SEARCHAPI_API_KEY,
+          api_key: engineCredential(ctx, "SEARCHAPI_API_KEY"),
         });
         const data = await request(`https://www.searchapi.io/api/v1/search?${p}`, { method: "GET" });
         return collect(organicOf(data), ctx);
@@ -303,7 +304,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       fn: async (ctx) => {
         const p = new URLSearchParams({ q: ctx.query, num: String(Math.min(ctx.n, 10)) });
         const data = await request(`https://api.serply.io/v1/search?${p}`, {
-          method: "GET", headers: { "x-api-key": process.env.SERPLY_API_KEY },
+          method: "GET", headers: { "x-api-key": engineCredential(ctx, "SERPLY_API_KEY") },
         });
         return collect(organicOf(data), ctx);
       },
@@ -312,7 +313,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "XCRAWL_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://run.xcrawl.com/v1/serp", {
-          headers: { authorization: `Bearer ${process.env.XCRAWL_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "XCRAWL_API_KEY")}` },
           body: { query: ctx.query, num_results: Math.min(ctx.n, 10) },
         });
         return collect(organicOf(data), ctx);
@@ -324,7 +325,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "KAGI_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://kagi.com/api/v1/search", {
-          headers: { authorization: `Bearer ${process.env.KAGI_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "KAGI_API_KEY")}` },
           body: { query: ctx.query, limit: Math.min(ctx.n, 10) },
         });
         return collect(walk(data, [], ctx.n), ctx, (x) => x);
@@ -334,7 +335,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "SERPDIVE_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://api.serpdive.com/v1/search", {
-          headers: { authorization: `Bearer ${process.env.SERPDIVE_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "SERPDIVE_API_KEY")}` },
           body: { query: ctx.query, max_results: Math.min(ctx.n, 10) },
         });
         return collect(data?.results || [], ctx);
@@ -344,7 +345,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "VALYU_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://api.valyu.ai/v1/search", {
-          headers: { authorization: `Bearer ${process.env.VALYU_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "VALYU_API_KEY")}` },
           body: { query: ctx.query, max_num_results: Math.min(ctx.n, 10) },
         });
         return collect(data?.results || data?.data || [], ctx);
@@ -358,7 +359,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
         const after = startDateOf(ctx.time);
         if (after) body.after_date = after;
         const data = await request("https://ydc-index.io/v1/search", {
-          headers: { "x-api-key": process.env.YOU_API_KEY },
+          headers: { "x-api-key": engineCredential(ctx, "YOU_API_KEY") },
           body,
         });
         return collect(walk(data, [], ctx.n), ctx, (x) => x);
@@ -369,7 +370,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       fn: async (ctx) => {
         const p = new URLSearchParams({ q: ctx.query, count: String(Math.min(ctx.n, 10)) });
         const data = await request(`https://s.jina.ai/?${p}`, {
-          method: "GET", headers: { authorization: `Bearer ${process.env.JINA_API_KEY}` },
+          method: "GET", headers: { authorization: `Bearer ${engineCredential(ctx, "JINA_API_KEY")}` },
         });
         return collect(data?.data || [], ctx);
       },
@@ -378,7 +379,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "SEARCH1API_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://api.search1api.com/search", {
-          headers: { authorization: `Bearer ${process.env.SEARCH1API_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "SEARCH1API_API_KEY")}` },
           body: { query: ctx.query, max_results: Math.min(ctx.n, 10) },
         });
         return collect(data?.results || [], ctx);
@@ -388,7 +389,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "SEARCHINFINITY_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://torchlight.byteintlapi.com/search_api/web_search", {
-          headers: { authorization: `Bearer ${process.env.SEARCHINFINITY_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "SEARCHINFINITY_API_KEY")}` },
           body: { query: ctx.query, count: Math.min(ctx.n, 10) },
         });
         return collect(walk(data, [], ctx.n), ctx, (x) => x);
@@ -398,7 +399,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "QUERIT_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://api.querit.ai/v1/search", {
-          headers: { authorization: `Bearer ${process.env.QUERIT_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "QUERIT_API_KEY")}` },
           body: { query: ctx.query, max_results: Math.min(ctx.n, 10) },
         });
         return collect(data?.results || data?.data || [], ctx);
@@ -408,7 +409,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "SOFYA_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://sofya.co/v1/search", {
-          headers: { authorization: `Bearer ${process.env.SOFYA_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "SOFYA_API_KEY")}` },
           body: { query: ctx.query, max_results: Math.min(ctx.n, 10) },
         });
         return collect(data?.results || [], ctx);
@@ -418,7 +419,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "OUTCRAWL_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://api.outcrawl.ai/v1/search", {
-          headers: { authorization: `Bearer ${process.env.OUTCRAWL_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "OUTCRAWL_API_KEY")}` },
           body: { query: ctx.query, max_results: Math.min(ctx.n, 10) },
         });
         return collect(data?.results || data?.data || [], ctx);
@@ -428,7 +429,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "CERAMIC_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://api.ceramic.ai/search", {
-          headers: { authorization: `Bearer ${process.env.CERAMIC_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "CERAMIC_API_KEY")}` },
           body: { query: ctx.query, max_results: Math.min(ctx.n, 10) },
         });
         return collect(data?.results || data?.result?.results || [], ctx);
@@ -439,7 +440,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       fn: async (ctx) => {
         const p = new URLSearchParams({ query: ctx.query, num_results: String(Math.min(ctx.n, 10)) });
         const data = await request(`https://api.search.tinyfish.ai?${p}`, {
-          method: "GET", headers: { "x-api-key": process.env.TINYFISH_API_KEY },
+          method: "GET", headers: { "x-api-key": engineCredential(ctx, "TINYFISH_API_KEY") },
         });
         return collect(data?.results || [], ctx);
       },
@@ -448,7 +449,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "TABSTACK_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://api.tabstack.ai/v1/research", {
-          headers: { authorization: `Bearer ${process.env.TABSTACK_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "TABSTACK_API_KEY")}` },
           body: { query: ctx.query, max_results: Math.min(ctx.n, 10) },
         });
         return collect(walk(data, [], ctx.n), ctx, (x) => x);
@@ -458,7 +459,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "PARALLEL_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://api.parallel.ai/v1/search", {
-          headers: { authorization: `Bearer ${process.env.PARALLEL_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "PARALLEL_API_KEY")}` },
           body: { objective: ctx.query, search_queries: [ctx.query], max_results: Math.min(ctx.n, 10) },
         });
         return collect(data?.results || [], ctx, (r) => ({
@@ -476,7 +477,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
         const after = startDateOf(ctx.time);
         const q = after ? `${ctx.query} after:${after}` : ctx.query;
         const data = await request("https://api.deepseek.com/v1/tools/search", {
-          headers: { authorization: `Bearer ${process.env.DEEPSEEK_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "DEEPSEEK_API_KEY")}` },
           // Billed per request, not per row, so over-fetch and let dedupe trim.
           body: { query: q, count: Math.min(50, Math.max(ctx.n, Math.ceil(ctx.n * 1.5))) },
         });
@@ -492,7 +493,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       fn: async (ctx) => {
         const base = (process.env.KIMI_BASE_URL || "https://api.moonshot.cn").replace(/\/+$/, "");
         const data = await request(`${base}/v1/tools/search`, {
-          headers: { authorization: `Bearer ${process.env.MOONSHOT_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "MOONSHOT_API_KEY")}` },
           body: { text_query: ctx.query, limit: Math.min(ctx.n, 20) },
         });
         const chunkText = (r) => (Array.isArray(r.chunks) ? r.chunks : [])
@@ -514,7 +515,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "PERPLEXITY_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://api.perplexity.ai/search", {
-          headers: { authorization: `Bearer ${process.env.PERPLEXITY_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "PERPLEXITY_API_KEY")}` },
           body: { query: ctx.query, max_results: Math.min(ctx.n, 10) },
         });
         return collect(data?.results || data?.data || [], ctx);
@@ -526,7 +527,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "OPENAI_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://api.openai.com/v1/responses", {
-          headers: { authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "OPENAI_API_KEY")}` },
           body: {
             model: process.env.OPENAI_SEARCH_MODEL || "gpt-4o-mini",
             tools: [{ type: "web_search_preview" }],
@@ -541,7 +542,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "XAI_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://api.x.ai/v1/responses", {
-          headers: { authorization: `Bearer ${process.env.XAI_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "XAI_API_KEY")}` },
           body: {
             model: process.env.XAI_SEARCH_MODEL || "grok-4",
             tools: [{ type: "web_search" }],
@@ -557,7 +558,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       fn: async (ctx) => {
         const model = process.env.GEMINI_SEARCH_MODEL || "gemini-2.0-flash";
         const data = await request(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${engineCredential(ctx, "GEMINI_API_KEY")}`,
           {
             body: { contents: [{ parts: [{ text: ctx.query }] }], tools: [{ google_search: {} }] },
             timeout: 45000,
@@ -570,7 +571,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "MISTRAL_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://api.mistral.ai/v1/conversations", {
-          headers: { authorization: `Bearer ${process.env.MISTRAL_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "MISTRAL_API_KEY")}` },
           body: {
             model: process.env.MISTRAL_SEARCH_MODEL || "mistral-medium-latest",
             inputs: [{ role: "user", content: ctx.query }],
@@ -591,7 +592,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
         const url = base.endsWith("/messages") ? base : `${base}/messages`;
         const data = await request(url, {
           headers: {
-            "x-api-key": process.env.ANTHROPIC_API_KEY,
+            "x-api-key": engineCredential(ctx, "ANTHROPIC_API_KEY"),
             "anthropic-version": "2023-06-01",
           },
           body: {
@@ -630,7 +631,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
         const period = yandexPeriod(ctx.time);
         if (period) body.period = period;
         const data = await request(YANDEX_URL, {
-          headers: { authorization: `Api-Key ${process.env.YANDEX_API_KEY}` },
+          headers: { authorization: `Api-Key ${engineCredential(ctx, "YANDEX_API_KEY")}` },
           body,
           timeout: 30000,
         });
@@ -655,7 +656,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
         const filter = zhihuFilter(ctx.time);
         if (filter) args.filter = filter;
         const data = await request(ZHIHU_MCP_URL, {
-          headers: { authorization: `Bearer ${process.env.ZHIHU_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "ZHIHU_API_KEY")}` },
           body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "global_search", arguments: args } },
           timeout: 20000,
         });
@@ -666,7 +667,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "ZHIHU_API_KEY",
       fn: async (ctx) => {
         const data = await request(ZHIHU_MCP_URL, {
-          headers: { authorization: `Bearer ${process.env.ZHIHU_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "ZHIHU_API_KEY")}` },
           body: {
             jsonrpc: "2.0", id: 1, method: "tools/call",
             params: {
@@ -683,7 +684,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       key: "BAIZHI_API_KEY",
       fn: async (ctx) => {
         const data = await request("https://agent-toolkit.app.baizhi.cloud/mcp", {
-          headers: { authorization: `Bearer ${process.env.BAIZHI_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "BAIZHI_API_KEY")}` },
           body: {
             jsonrpc: "2.0", id: 1, method: "tools/call",
             params: { name: "web_search", arguments: { query: ctx.query, count: Math.min(ctx.n, 10) } },
@@ -697,7 +698,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
       fn: async (ctx) => {
         const base = process.env.ZAI_BASE_URL || "https://api.z.ai/api/mcp/web_search_prime/mcp";
         const data = await request(base, {
-          headers: { authorization: `Bearer ${process.env.ZAI_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "ZAI_API_KEY")}` },
           body: {
             jsonrpc: "2.0", id: 1, method: "tools/call",
             params: { name: "web_search_prime", arguments: { search_query: ctx.query } },
@@ -725,7 +726,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
         const account = process.env.CLOUDFLARE_ACCOUNT_ID;
         if (!account) throw new Error("CLOUDFLARE_ACCOUNT_ID not set");
         const data = await request(`https://api.cloudflare.com/client/v4/accounts/${account}/ai/search`, {
-          headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "CLOUDFLARE_API_TOKEN")}` },
           body: { query: ctx.query, max_results: Math.min(ctx.n, 10) },
         });
         return collect(data?.result || data?.results || [], ctx);
@@ -738,7 +739,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
         if (!zone) throw new Error("BRIGHTDATA_ZONE not set");
         const p = new URLSearchParams({ q: ctx.query, zone, format: "json" });
         const data = await request(`https://api.brightdata.com/request?${p}`, {
-          headers: { authorization: `Bearer ${process.env.BRIGHTDATA_API_KEY}` },
+          headers: { authorization: `Bearer ${engineCredential(ctx, "BRIGHTDATA_API_KEY")}` },
         });
         return collect(organicOf(data), ctx);
       },
@@ -751,7 +752,7 @@ export function buildExtraEngines({ fetchText, parseJson }) {
     engines[name] = {
       ...e,
       fn: async (ctx) => {
-        if (e.key && !process.env[e.key]) {
+        if (e.key && !engineCredential(ctx, e.key)) {
           throw new Error(`${e.key} not set — this engine needs an API key (see README for the signup link)`);
         }
         return inner(ctx);

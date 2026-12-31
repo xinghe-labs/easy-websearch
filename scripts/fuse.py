@@ -11,6 +11,7 @@ import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from identifiers import arxiv_identifier, doi_identifier, without_arxiv_version
+from netio import page_request_url
 
 # Tracking parameters that never change the document. Dropping them is what
 # lets two URLs for the same article fuse into one hit. Matching is by exact
@@ -23,7 +24,7 @@ TRACKING_EXACT = frozenset({
     "scene", "isappinstalled", "clicktime", "enterid", "share_token",
     "share_source", "from_source", "ops_request_misc", "request_id", "biz_id",
     "utm", "wt_mc", "vero_id", "vero_conv", "wickedid", "oly_enc_id", "oly_anon_id",
-    "cmpid", "campaign", "campaign_id", "adgroupid", "ad_id", "sourceid",
+    "cmpid", "adgroupid", "ad_id", "sourceid",
     "wt.zn", "trk_contact", "trk_msg", "trk_module", "trk_sid",
 })
 TRACKING_PREFIX = re.compile(r"^(utm_|trk_|hsa_|pk_|mtm_|matomo_|piwik_|ga_|_ga$|__hs|ns_)", re.I)
@@ -35,7 +36,7 @@ def is_tracking_param(name):
     return k in TRACKING_EXACT or bool(TRACKING_PREFIX.match(k))
 
 
-def canonical_identifier_url(u):
+def canonical_identifier_url(u, *, keep_arxiv_version=False):
     """Collapse the many spellings of one scholarly identifier onto its
     canonical landing page, or return None when the URL is not a resolver.
 
@@ -54,25 +55,46 @@ def canonical_identifier_url(u):
         return f"https://doi.org/{doi}"
     arxiv = arxiv_identifier(u)
     if arxiv:
-        return f"https://arxiv.org/abs/{without_arxiv_version(arxiv)}"
+        identifier = arxiv if keep_arxiv_version else without_arxiv_version(arxiv)
+        return f"https://arxiv.org/abs/{identifier}"
     return None
 
 
-def normalize_url(u):
-    """Canonical dedupe key: no tracking params, no fragment, no trailing slash.
+# Only omit standard analytics tags from fetched-page identities. Keep the
+# request path and the spelling and order of all remaining query fields.
+_PAGE_TRACKING_FIELD = re.compile(r"^utm_(campaign|content|id|medium|source|term)(=|$)", re.I | re.ASCII)
 
-    Query order is preserved on purpose: the result is also the URL a user
-    clicks, and reordering parameters rewrites citations for no dedupe gain.
-    """
-    canonical = canonical_identifier_url(u)
-    if canonical:
-        return canonical
+
+def page_url_key(u):
+    try:
+        base, separator, query = page_request_url(u).partition("?")
+        if separator:
+            fields = [field for field in query.split("&") if not _PAGE_TRACKING_FIELD.match(field)]
+            if fields:
+                return base + "?" + "&".join(fields)
+        return base
+    except ValueError:
+        return u
+
+
+def research_result_url_key(url):
+    """Keep content selectors and versions when fusing research search hits."""
+    page = page_url_key(url)
+    if "?" not in page:
+        return canonical_identifier_url(page, keep_arxiv_version=True) or page
+    return page
+
+
+def normalize_url(u):
+    """Canonical ranking key, preserving non-tracking query parameter order."""
+    identifier = canonical_identifier_url(u)
+    if identifier:
+        return identifier
     try:
         parts = urlsplit(u)
         query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
                  if not is_tracking_param(k)]
-        netloc = parts.netloc.lower()
-        return urlunsplit((parts.scheme, netloc, parts.path, urlencode(query), "")).rstrip("/")
+        return urlunsplit((parts.scheme, parts.netloc.lower(), parts.path, urlencode(query), "")).rstrip("/")
     except ValueError:
         return u
 
@@ -122,40 +144,82 @@ def domain_of(u):
     return ".".join(parts[-3:]) if last2 in _MULTI_PART_SUFFIXES else last2
 
 
-def fuse_results(engine_results, rrf_k=60):
-    """Reciprocal Rank Fusion over per-engine lists.
+def site_host_of(url):
+    """Return a lowercase hostname without www."""
+    try:
+        return (urlsplit(url).hostname or "").removeprefix("www.").lower()
+    except ValueError:
+        return ""
 
-    score sums 1/(k + rank) so a hit confirmed by two engines outranks a
-    single-engine hit that only one engine ranked first.
-    """
+
+def site_norm(domain):
+    """Reduce a site argument to a domain."""
+    domain = str(domain or "").lower()
+    domain = domain.removeprefix("http://").removeprefix("https://").removeprefix("www.")
+    return domain.split("/")[0]
+
+
+def _site_matcher(sites, exclude_sites):
+    wanted = [domain for domain in (site_norm(site) for site in sites or []) if domain]
+    excluded = [domain for domain in (site_norm(site) for site in exclude_sites or []) if domain]
+    if not wanted and not excluded:
+        return None
+
+    def in_domain(host, domain):
+        return host == domain or host.endswith("." + domain)
+
+    def matches_site(url):
+        host = site_host_of(url)
+        return ((not wanted or any(in_domain(host, domain) for domain in wanted))
+                and not any(in_domain(host, domain) for domain in excluded))
+
+    return matches_site
+
+
+def filter_by_site(results, sites, exclude_sites):
+    matches_site = _site_matcher(sites, exclude_sites)
+    if matches_site is None:
+        return list(results or [])
+    return [hit for hit in results or [] if matches_site(hit.get("url") or "")]
+
+
+def fuse_results(engine_results, rrf_k=60, *, sites=None, exclude_sites=None, url_key=normalize_url):
+    """Sum 1/(k + rank) once per engine, using its best eligible rank for each URL."""
+    matches_site = _site_matcher(sites, exclude_sites)
     by_url = {}
     for name, results in engine_results:
         for idx, r in enumerate(results or []):
-            if not r or not r.get("url"):
+            # Check the original host before merging URL aliases. Keep the original engine rank.
+            url = r.get("url") if r else None
+            if not url or (matches_site is not None and not matches_site(url)):
                 continue
-            key = normalize_url(r["url"])
+            key = url_key(url)
             item = by_url.get(key)
             if item is None:
                 item = by_url[key] = {
                     "title": r.get("title") or "",
                     "url": r["url"],
                     "snippet": r.get("snippet") or "",
-                    "score": 0.0,
-                    "engines": [],
-                    "ranks": [],
+                    "ranks_by_engine": {},
                 }
             # Prefer the already-clean URL for display/citation when one arrives.
             if item["url"] != key and r["url"] == key:
                 item["url"] = r["url"]
-            item["score"] += 1 / (rrf_k + idx + 1)
-            if name not in item["engines"]:
-                item["engines"].append(name)
-                item["engines"].sort()
-            item["ranks"].append(idx + 1)
+            rank = idx + 1
+            ranks_by_engine = item["ranks_by_engine"]
+            if name not in ranks_by_engine or rank < ranks_by_engine[name]:
+                ranks_by_engine[name] = rank
             if len(item["snippet"]) < len(r.get("snippet") or ""):
                 item["snippet"] = r["snippet"]
             if len(item["title"]) < len(r.get("title") or ""):
                 item["title"] = r["title"]
+    for item in by_url.values():
+        ranks_by_engine = item.pop("ranks_by_engine")
+        ranks = list(ranks_by_engine.values())
+        score = 0.0
+        for rank in ranks:
+            score += 1 / (rrf_k + rank)
+        item.update(score=score, engines=sorted(ranks_by_engine), ranks=ranks)
     return sorted(by_url.values(), key=lambda x: -x["score"])
 
 
@@ -299,11 +363,7 @@ def _domain_spread(results):
 
 
 def assess_confidence(statuses=None, results=None):
-    """How much should the caller trust this result set?
-
-    Cheap, explainable rules — the agent decides what to do with it, the search
-    tool never hides results.
-    """
+    """Summarize retrieval coverage from the engine responses and ranked URLs."""
     statuses = statuses or []
     results = results or []
     ok_engines = [s for s in statuses if s.get("ok")]
@@ -314,17 +374,17 @@ def assess_confidence(statuses=None, results=None):
         return {"level": "low", "score": 0.0, "notes": notes}
 
     top_domain, top_share, aggregator = _domain_spread(results)
-    confirmed = sum(1 for r in results if len(r.get("engines") or []) >= 2)
-    confirmed_ratio = confirmed / len(results)
+    shared_hits = sum(1 for r in results if len(r.get("engines") or []) >= 2)
+    shared_ratio = shared_hits / len(results)
 
     score = 0.0
     score += min(len(ok_engines), 4) / 4 * 0.4
     score += min(len(results), 8) / 8 * 0.2
-    score += confirmed_ratio * 0.25
+    score += shared_ratio * 0.25
     score += (1 - min(top_share, 1)) * 0.15
     if len(ok_engines) <= 1:
         score *= 0.5
-        notes.append(f"only {len(ok_engines)} engine answered — no cross-engine confirmation")
+        notes.append(f"only {len(ok_engines)} engine answered")
     if top_share >= 0.6:
         notes.append(f"{round(top_share * 100)}% of hits come from {top_domain}")
     if aggregator:
@@ -334,38 +394,42 @@ def assess_confidence(statuses=None, results=None):
         kinds = ", ".join(sorted({f.get("kind") or "error" for f in failed}))
         notes.append(f"{len(failed)} engines failed ({kinds})")
     if len(results) < 3:
-        notes.append("fewer than 3 hits — treat as a lead, not a conclusion")
-    if confirmed_ratio >= 0.5:
-        notes.append(f"{confirmed}/{len(results)} hits confirmed by 2+ engines")
+        notes.append("fewer than 3 hits")
+    if shared_ratio >= 0.5:
+        notes.append(f"{shared_hits}/{len(results)} URLs returned by 2+ engines")
 
     level = "high" if score >= 0.6 else ("low" if score < 0.35 else "fair")
     return {"level": level, "score": round(score, 2), "notes": notes}
 
 
-def assess_evidence_quality(evidence=None, cross_hits=None, fetch_stats=None):
-    """Evidence quality gate for the research collector.
+def evidence_source_url(result):
+    """Use a successfully read destination when one is known."""
+    return (result.get("fetched") and result.get("final_url")) or result["url"]
 
-    Answers "is this pack strong enough to write a cited answer from?" before
-    the agent burns tokens reading excerpts.
-    """
+
+def assess_evidence_quality(evidence=None, cross_hits=None, fetch_stats=None):
+    """Summarize the research pack's URL, domain, and page-read coverage."""
     evidence = evidence or []
     cross_hits = cross_hits or []
     fetch_stats = fetch_stats or {}
     urls, domains = set(), set()
     fetched_urls, dated_urls = set(), set()
+    has_publication_date = False
     hits = 0
     for group in evidence:
         for r in group.get("results") or []:
             if not r or not r.get("url"):
                 continue
             hits += 1
-            norm = normalize_url(r["url"])
+            url = evidence_source_url(r)
+            norm = page_url_key(url)
             urls.add(norm)
-            d = domain_of(r["url"])
+            d = domain_of(url)
             if d:
                 domains.add(d)
             if r.get("fetched"):
                 fetched_urls.add(norm)
+                has_publication_date = has_publication_date or bool(r.get("published_date"))
             if r.get("date"):
                 dated_urls.add(norm)
     sources, domain_count = len(urls), len(domains)
@@ -383,23 +447,23 @@ def assess_evidence_quality(evidence=None, cross_hits=None, fetch_stats=None):
         level = "fair"
 
     if sources < 3:
-        notes.append(f"only {sources} distinct sources")
+        notes.append(f"only {sources} distinct URLs")
     if domain_count < 2:
-        notes.append(f"all hits from {domain_count} domain(s) — no independent confirmation")
+        notes.append(f"all hits from {domain_count} domain(s)")
     if fetched == 0:
         notes.append("no page content fetched — titles and snippets only")
     if fetch_failures:
         notes.append(f"{fetch_failures} page fetches failed")
     if cross_hits:
-        notes.append(f"{len(cross_hits)} URLs confirmed by 2+ engines")
+        notes.append(f"URLs returned by 2+ engines: {len(cross_hits)}")
     else:
-        notes.append("no cross-engine agreement on any URL")
+        notes.append("no URLs returned by 2+ engines")
     # Freshness is a separate axis from coverage: a pack can be strong on sources
     # and still say nothing about how old they are.
-    if fetched > 0 and dated == 0:
-        notes.append("no fetched page carries a publish date — freshness unverified")
-    elif dated > 0:
+    if dated > 0:
         notes.append(f"{dated} of {fetched or dated} fetched pages carry a date")
+    if fetched > 0 and not has_publication_date:
+        notes.append("no fetched page carries a publish date — freshness unverified")
 
     score = min(1.0, (min(sources, 8) / 8) * 0.4 + (min(domain_count, 4) / 4) * 0.3
                 + (min(fetched, 4) / 4) * 0.3)

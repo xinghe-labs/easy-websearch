@@ -33,6 +33,22 @@ else
   echo "SKIP: python suites (no working python3/python found)"
 fi
 
+node tests/fast-search.test.mjs "$PY";      check "fast search: local Node, MCP, and optional Python" $?
+node tests/research-site.test.mjs "$PY";   check "search and research: site constraints" $?
+node tests/research-pipeline.test.mjs "$PY"; check "research: cache, engine statuses, and budgets" $?
+node tests/cooldown-state.test.mjs "$PY";  check "cooldown: concurrent state updates" $?
+node tests/cooldown-runner.test.mjs "$PY"; check "cooldown: shared credential rotation" $?
+node tests/mcp-protocol.test.mjs;         check "MCP: EOF output and opaque query arguments" $?
+node tests/setup-safety.test.mjs "$PY";   check "setup: config preservation and copy rollback" $?
+node tests/http-contract.test.mjs "$PY";  check "HTTP: streaming deadlines, reset hints, and provider responses" $?
+node tests/page-readers.test.mjs "$PY";   check "pages: reader credentials, article dates, and capped cache" $?
+if [ -n "$PY" ]; then
+  "$PY" -B tests/page-transport-date.test.py; check "pages: transport completeness, redirects, and cache recovery" $?
+fi
+node tests/credential-routing.test.mjs "$PY"; check "credentials: diagnostics, routing, and partial pools" $?
+node tests/search-order.test.mjs "$PY";   check "search: deterministic ties across runtimes" $?
+node tests/read-only.test.mjs "$PY";      check "read-only: CLI, environment, MCP, and state writes" $?
+
 echo "----"
 echo "$PASS suites passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

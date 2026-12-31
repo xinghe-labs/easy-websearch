@@ -17,10 +17,10 @@
  *
  * Exit code: 0 all tested engines OK or WARN, 1 any FAIL, 2 nothing testable.
  */
-import { readFileSync } from "node:fs";
-import { ENGINES, availableEngines, cooldownPath, setForceDirect } from "./search.mjs";
-import { classifyFailure, describeKind, parseKeyList, FAILURE_KIND } from "./cooldown.mjs";
+import { ENGINES, availableEngines, setForceDirect } from "./search.mjs";
+import { classifyFailure, describeKind, resolveKeys, KeyPool, withKeyRetry, FAILURE_KIND } from "./cooldown.mjs";
 import { redactSecrets, oneLine } from "./safe-text.mjs";
+import { clearCooldowns, cooldownPath, loadCooldowns, engineCooldownApplies } from "./state.mjs";
 
 const args = process.argv.slice(2);
 const getOpt = (name, dflt) => {
@@ -44,9 +44,14 @@ const timeoutMs = timeoutSec * 1000;
 
 // --clear-cooldown: reset the failure-cooldown state and exit.
 if (args.includes("--clear-cooldown")) {
-  const { rmSync } = await import("node:fs");
-  try { rmSync(cooldownPath()); console.log("cooldown state cleared: " + cooldownPath()); }
-  catch { console.log("no cooldown state to clear (" + cooldownPath() + ")"); }
+  const file = cooldownPath();
+  try {
+    if (clearCooldowns()) console.log(`cooldown state cleared: ${file}`);
+    else console.log(`no cooldown state to clear (${file})`);
+  } catch (error) {
+    console.error(`failed to clear cooldown state (${file}): ${error.message}`);
+    process.exit(1);
+  }
   process.exit(0);
 }
 
@@ -60,11 +65,10 @@ const ctx = { query: "hello world", n: 1, days: 0, lang: "", timeout: timeoutMs,
 // Surface cooldown state so users see why an engine was being skipped, with
 // the failure kind and the remaining minutes (a 6h auth bench and a 2min
 // captcha bench are very different news).
-let cooldownState = {};
-try { cooldownState = JSON.parse(readFileSync(cooldownPath(), "utf8")) || {}; } catch { /* no state file */ }
+const cooldownState = loadCooldowns();
 const cooldownNote = (name) => {
   const cd = cooldownState[name];
-  if (!cd?.until || cd.until <= Date.now()) return "";
+  if (!cd?.until || cd.until <= Date.now() || !engineCooldownApplies(name, cd)) return "";
   const mins = Math.ceil((cd.until - Date.now()) / 60000);
   const kind = cd.kind ? `${describeKind(cd.kind)}; ` : "";
   return ` [cooldown ${mins}m: ${kind}${cd.reason || "recent failure"}]`;
@@ -75,8 +79,8 @@ const cooldownNote = (name) => {
 const pools = [];
 for (const [name, e] of Object.entries(ENGINES)) {
   if (typeof e !== "object" || !e.key) continue;
-  const raw = process.env[`EASY_WEB_SEARCH_${name.toUpperCase()}_KEYS`] || process.env[e.key] || "";
-  const n = parseKeyList(raw).length;
+  if (e.setup === "instance") continue;
+  const n = resolveKeys(name, e.key).length;
   if (n > 1) pools.push(`${name}(${n} keys)`);
 }
 
@@ -156,10 +160,11 @@ const rows = await Promise.all(ALL.map(async (name) => {
   const key = typeof e === "function" ? null : e.key;
   const optionalKey = typeof e === "object" && !!e.optionalKey;
   const backup = typeof e === "object" && !!e.backup;
+  const keys = key && e.setup !== "instance" ? resolveKeys(name, key) : [];
   // An engine can need more than one variable (yandex wants a key AND the
   // billing folder it belongs to). Missing any of them is a SKIP, not a FAIL.
   const missing = [];
-  if (key && !process.env[key] && !optionalKey) missing.push(key);
+  if (key && !(e.setup === "instance" ? process.env[key] : keys.length) && !optionalKey) missing.push(key);
   if (typeof e === "object" && Array.isArray(e.extraKeys)) {
     for (const extra of e.extraKeys) if (!process.env[extra]) missing.push(extra);
   }
@@ -182,7 +187,20 @@ const rows = await Promise.all(ALL.map(async (name) => {
   const t0 = Date.now();
   try {
     const fn = typeof e === "function" ? e : e.fn;
-    const results = await fn(ctx);
+    let results;
+    if (keys.length) {
+      const pool = new KeyPool({ state: { ...cooldownState.__keys } });
+      const outcome = await withKeyRetry(keys, (credential) =>
+        fn({ ...ctx, env: { ...process.env, [key]: credential } }), { pool });
+      if (!outcome.ok) {
+        if (outcome.tried.every((attempt) => attempt.skipped)) {
+          return { engine: name, status: "SKIP", ms: Date.now() - t0,
+            note: "all configured keys are in cooldown" };
+        }
+        throw outcome.error;
+      }
+      results = outcome.value;
+    } else results = await fn(ctx);
     return {
       engine: name, status: "OK", ms: Date.now() - t0,
       note: `${results.length} result${results.length === 1 ? "" : "s"}` +
@@ -190,7 +208,11 @@ const rows = await Promise.all(ALL.map(async (name) => {
     };
   } catch (err) {
     // Error strings end up in terminals, JSON output and bug reports.
-    const msg = redactSecrets(err.message || "unknown error");
+    let message = err.message || "unknown error";
+    for (const credential of [...keys].sort((a, b) => b.length - a.length)) {
+      message = message.replaceAll(credential, "[REDACTED]");
+    }
+    const msg = redactSecrets(message);
     const kind = classifyFailure(err);
     return {
       engine: name, status: "FAIL", ms: Date.now() - t0, kind, backup,

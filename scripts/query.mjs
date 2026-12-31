@@ -5,6 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import { identifyQuery } from "./identifiers.mjs";
+import { resolveKeys } from "./cooldown.mjs";
 
 const ROUTING_URL = new URL("./routing.json", import.meta.url);
 let ROUTING;
@@ -94,7 +95,9 @@ function routeAuto(query) {
     add.push(...rule.engines);
     if (rule.envEngines) {
       for (const [envVar, extra] of Object.entries(rule.envEngines)) {
-        if (process.env[envVar]) add.push(...extra);
+        for (const name of extra) {
+          if (resolveKeys(name, envVar).length) add.push(name);
+        }
       }
     }
   }

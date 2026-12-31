@@ -26,9 +26,14 @@ def cache_dir():
     return os.path.join(base, "easy-websearch", "pages")
 
 
+def read_only():
+    """Read-only mode disables every persistent cache write and read."""
+    return os.environ.get("EASY_WEB_SEARCH_READ_ONLY") == "1"
+
+
 def cache_enabled():
-    """Cache is off when EASY_WEB_SEARCH_NO_CACHE=1 (tests, reproducibility)."""
-    return os.environ.get("EASY_WEB_SEARCH_NO_CACHE") != "1"
+    """Cache is off in read-only mode or when EASY_WEB_SEARCH_NO_CACHE=1."""
+    return not read_only() and os.environ.get("EASY_WEB_SEARCH_NO_CACHE") != "1"
 
 
 def _key_path(key):

@@ -1,0 +1,12 @@
+[
+  ["npm安装", ["npm"]],
+  ["cargo依赖", ["crates"]],
+  ["CSS布局", ["juejin", "csdn"]],
+  ["Git用法", ["juejin", "csdn"]],
+  ["CSS3布局", []],
+  ["搭建Docker\u3000镜像", ["juejin", "csdn", "dockerhub"]],
+  ["分析 team/core 的实现", ["deepwiki"]],
+  ["分析 team/项目 的实现", []],
+  ["查CVE-2026-12345信息", ["osv"]],
+  ["查CVE-２０２６-１２３４５信息", []]
+]

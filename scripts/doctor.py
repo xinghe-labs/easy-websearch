@@ -36,8 +36,10 @@ from search import (  # noqa: E402
     ENGINES,
     apply_key_aliases,
     available_engines,
+    engine_keys,
     set_force_direct,
 )
+from state import _clear_cooldowns, _cooldown_path, _load_cooldowns, engine_cooldown_applies  # noqa: E402
 
 # Failures that say "the network/engine is having a bad day", not "your
 # install is broken". Demoted to WARN unless --strict is passed.
@@ -100,13 +102,12 @@ def main() -> None:
         set_force_direct(True)
 
     if args.clear_cooldown:
-        from search import _cooldown_path
         path = _cooldown_path()
         try:
-            os.remove(path)
-            print(f"cooldown state cleared: {path}")
-        except FileNotFoundError:
-            print(f"no cooldown state to clear ({path})")
+            if _clear_cooldowns():
+                print(f"cooldown state cleared: {path}")
+            else:
+                print(f"no cooldown state to clear ({path})")
         except OSError as e:
             print(f"failed to clear cooldown state ({path}): {e}", file=sys.stderr)
             sys.exit(1)
@@ -122,24 +123,20 @@ def main() -> None:
 
     rows: list[dict] = []
 
-    from search import _cooldown_path
-    try:
-        with open(_cooldown_path(), encoding="utf-8") as f:
-            cooldown_state = json.load(f) or {}
-    except (OSError, ValueError):
-        cooldown_state = {}
+    cooldown_state = _load_cooldowns()
     now_ms = int(time.time() * 1000)
 
     def cooldown_note(name: str) -> str:
         entry = cooldown_state.get(name) or {}
-        if entry.get("until", 0) <= now_ms:
+        if (not isinstance(entry, dict) or cd.as_int(entry.get("until")) <= now_ms
+                or not engine_cooldown_applies(name, entry)):
             return ""
-        reason = entry.get("reason", "recent failure")
-        # Say which failure class bought the cooldown: a quota cooldown is a
-        # config problem, a bot-wall cooldown is the network's fault.
-        kind = entry.get("cls") or ""
-        label = f"{kind}: {reason}" if kind and kind not in reason else reason
-        return f" [cooldown: {label}]"
+        # Same note as Node: failure class and remaining minutes, because a 6h
+        # auth bench and a 2m captcha bench are very different news.
+        mins = (cd.as_int(entry.get("until")) - now_ms + 59_999) // 60_000
+        kind = entry.get("kind")
+        prefix = f"{cd.describe_kind(kind)}; " if kind else ""
+        return f" [cooldown {mins}m: {prefix}{entry.get('reason') or 'recent failure'}]"
 
     KEY_URLS = {
         "BRAVE_API_KEY": "brave.com/search/api",
@@ -199,7 +196,9 @@ def main() -> None:
         fn, key, flags = ENGINES[name]
         optional_key = "optional_key" in flags
         backup = "backup" in flags
-        if key and not env.get(key) and not optional_key:
+        keys = engine_keys(name, env)
+        configured = env.get(key) if "setup_instance" in flags else keys
+        if key and not configured and not optional_key:
             missing = [key]
         else:
             missing = []
@@ -210,7 +209,22 @@ def main() -> None:
             return {"engine": name, "status": "SKIP", "ms": 0, "note": note}
         t0 = time.time()
         try:
-            results = fn(ctx)
+            if keys:
+                saved_keys = cooldown_state.get("__keys")
+                pool = cd.KeyPool(state=saved_keys.copy() if isinstance(saved_keys, dict) else None)
+
+                def attempt(credential, _index):
+                    return fn({**ctx, "env": {**env, key: credential}})
+
+                outcome = cd.with_key_retry(keys, attempt, pool=pool)
+                if not outcome["ok"]:
+                    if all("skipped" in attempt for attempt in outcome["tried"]):
+                        return {"engine": name, "status": "SKIP", "ms": int((time.time() - t0) * 1000),
+                                "note": "all configured keys are in cooldown"}
+                    raise outcome["error"]
+                results = outcome["value"]
+            else:
+                results = fn(ctx)
             note = f"{len(results)} result{'s' if len(results) != 1 else ''}"
             if backup:
                 note += " [backup]"
@@ -221,7 +235,10 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001 - every engine error is a report row
             kind = cd.classify_failure(e)
             # Error text carries keys and query strings; never print them raw.
-            msg = safe_text.redact_secrets(str(e))
+            message = str(e)
+            for credential in sorted(keys, key=len, reverse=True):
+                message = message.replace(credential, "[REDACTED]")
+            msg = safe_text.redact_secrets(message)
             return {"engine": name, "status": "FAIL", "ms": int((time.time() - t0) * 1000),
                     "kind": kind, "backup": backup,
                     "note": f"{msg} [{cd.describe_kind(kind)}]"

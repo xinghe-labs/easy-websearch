@@ -28,9 +28,11 @@ Layout, mirroring the Node twin (scripts/*.mjs):
 import concurrent.futures
 import json
 import os
+import queue
+import subprocess
 import sys
+import threading
 import time
-import urllib.parse
 
 import cli
 import cooldown as cd
@@ -65,7 +67,7 @@ from engines.api import (  # noqa: F401
 from engines.registry import (  # noqa: F401
     BACKUP_ENGINES_ENV, CATALOG, ENGINES, ENGINE_EXTRA_KEYS, _CATALOG_PATH, _ENGINE_FNS,
     _EXTRA, _ORPHANS, _assert_extra_matches, _engine_usable, _flags_for, available_engines,
-    engine_groups, engine_tier,
+    engine_groups, engine_keys, engine_tier,
 )
 from engines.scrape import (  # noqa: F401
     _BING_HOSTS, _DD_ENDPOINTS, _SO360_VARIANTS, _baidu_variants, _ddg_params,
@@ -78,7 +80,7 @@ from engines.scrape import (  # noqa: F401
 from http_io import (  # noqa: F401
     COOKIE_JAR, DESCRIPTIVE_UA, UA, _DIRECT_HOSTS, _HeaderInjector, _RETRYABLE_HTTP,
     _force_direct, _http_body_error, _http_text_real, http_text, http_text_final, parse_json,
-    retry_http_text, set_fetch_stub, set_force_direct, strip_tags,
+    retry_http_text, set_fetch_stub, set_force_direct, strip_tags, with_timeout_limit,
 )
 from query import (  # noqa: F401
     ROTATION_BUDGET, _extract_intl_query, _rotation_expired, _route_keywords, build_query,
@@ -89,29 +91,28 @@ from rank import (  # noqa: F401
     _looks_like_junk, _sanitize_results, fuse, normalize_url,
 )
 from state import (  # noqa: F401
-    COOLDOWN_MS_FIRST, COOLDOWN_MS_MAX, _cooldown_path, _load_cooldowns, _save_cooldowns,
-    build_key_pools, engine_benched,
+    COOLDOWN_MS_FIRST, COOLDOWN_MS_MAX, _cooldown_path, _load_cooldowns, _update_cooldowns,
+    build_key_pools, engine_benched, engine_cooldown_applies,
 )
 
 # ───────────────────────────────────────────────────────────── stage 1: parse ──
 # Keys handed to engines through ctx["env"]. Only what is actually set is
 # copied, so `"KEY" in ctx["env"]` is the "is this engine configured" test.
-ENV_KEYS = ("BRAVE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "EXA_API_KEY",
-            "FIRECRAWL_API_KEY", "BOCHA_API_KEY", "METASO_API_KEY", "LINKUP_API_KEY",
-            "OLLAMA_API_KEY", "ANYSEARCH_API_KEY", "KEENABLE_API_KEY",
-            "SEARXNG_BASE_URL", "GOOGLE_API_KEY", "GOOGLE_CX", "S2_API_KEY",
-            "GITEE_TOKEN")
+ENV_KEYS = {key for _, key, _ in ENGINES.values() if key} | {
+    cd.pool_env_name(name) for name, (_, key, flags) in ENGINES.items()
+    if key and "setup_instance" not in flags
+} | {key for keys in ENGINE_EXTRA_KEYS.values() for key in keys} | {"GOOGLE_CX"}
 
 
 def parse_args(argv=None):
-    """Parse argv, fold in the config file, and validate --engine names.
-
-    Returns the parser too: --fast compares --timeout against the *default* to
-    tell "user asked for 8s" from "user said nothing".
-    """
+    """Parse argv, fold in the config file, and validate --engine names."""
     parser = cli.build_parser()
     args = parser.parse_args(argv)
     cli.apply_config(args)
+    if args.read_only:
+        os.environ["EASY_WEB_SEARCH_READ_ONLY"] = "1"
+        os.environ["EASY_WEB_SEARCH_NO_CACHE"] = "1"
+        # Read-only gates ledger writes in state.py; the existing ledger is still read.
     # --direct is process-wide in the Node twin (setForceDirect in main()), so it
     # is set before any engine runs; every request then bypasses the proxy.
     if args.direct:
@@ -135,11 +136,12 @@ def build_context(args):
     env = {k: os.environ[k] for k in ENV_KEYS if os.environ.get(k)}
     return {"query": build_query(args), "n": args.num, "days": args.days,
             "time": tr.parse_time_range(args.since) or ({"days": args.days} if args.days > 0 else None),
-            "lang": args.lang.lower(), "timeout": args.timeout, "env": env}
+            "lang": args.lang.lower(), "timeout": args.timeout,
+            "timeout_limit": args.timeout_limit, "env": env}
 
 
 # ───────────────────────────────────────────────────────────── stage 2: route ──
-def route_engines(parser, args, ctx):
+def route_engines(args, ctx):
     """Choose the engine set, apply intent routing, drop cooled-down engines.
 
     Returns (engines, state, now_ms, cooldown_skipped). The cooldown ledger is
@@ -147,11 +149,6 @@ def route_engines(parser, args, ctx):
     """
     env = ctx["env"]
     if args.fast and not args.engine:
-        # --fast default timeout: 4s (the scrapers rotate endpoints on failure;
-        # the default 8s turned a dead ddg into a 16s wall). Explicit --timeout
-        # still wins.
-        if args.timeout == parser.get_default("timeout"):
-            args.timeout = 4
         engines = [(n, ENGINES[n][0]) for n in ("ddg", "bing", "examcp", "parallelmcp")
                    if n in ENGINES]
     else:
@@ -162,13 +159,6 @@ def route_engines(parser, args, ctx):
               f"Valid engines: {', '.join(ENGINES)}", file=sys.stderr)
         sys.exit(2)
 
-    # Skip engines in active cooldown (default selection only; explicit
-    # --engine always wins). Never skip down to zero engines.
-    state = {} if args.no_cooldown else _load_cooldowns()
-    now_ms = int(time.time() * 1000)
-    in_cooldown = [n for n, _ in engines
-                   if cd.as_int((state.get(n) or {}).get("until")) > now_ms]
-    cooldown_skipped = []
     if not args.engine:
         routed = route_auto(ctx["query"], env)
         for n in routed["engines"]:
@@ -179,9 +169,20 @@ def route_engines(parser, args, ctx):
             # ctx["query"] would drop the Chinese half of a mixed query for
             # every general-web engine.
             ctx["intl_query"] = routed["intl_query"]
+
+    # Check cooldowns after intent routing has added its engines. Always
+    # honor an explicit engine selection and keep a fallback if all are benched.
+    state = {} if args.no_cooldown else _load_cooldowns()
+    now_ms = int(time.time() * 1000)
+    in_cooldown = {}
+    cooldown_skipped = []
+    for name, _ in engines:
+        entry = state.get(name)
+        if (isinstance(entry, dict) and cd.as_int(entry.get("until")) > now_ms
+                and engine_cooldown_applies(name, entry)):
+            in_cooldown[name] = entry
     if not args.engine and in_cooldown and len(in_cooldown) < len(engines):
-        for n in in_cooldown:
-            entry = state.get(n) or {}
+        for n, entry in in_cooldown.items():
             kind = entry.get("kind") or cd.UNKNOWN
             mins = max(0, (cd.as_int(entry.get("until")) - now_ms) // 60000)
             cooldown_skipped.append({
@@ -190,77 +191,229 @@ def route_engines(parser, args, ctx):
                           f"{entry.get('reason', 'recent failure')})"),
             })
         engines = [(n, fn) for n, fn in engines if n not in in_cooldown]
-    return engines, state, now_ms, cooldown_skipped
+    return engines, state, cooldown_skipped
 
 
 # ─────────────────────────────────────────────────────────────── stage 3: run ──
-def run_engines(engines, ctx, state, args, now_ms):
-    """Run every engine concurrently and record per-engine status."""
-    key_pools = build_key_pools(ctx["env"])
+FAST_SEARCH_SECONDS = 4.0
+FAST_WORKER_FLAG = "--fast-worker"
+DEADLINE_EXCEEDED = "deadline_exceeded"
 
-    def _persist_key_state(next_state):
-        state["__keys"] = next_state
-        if not args.no_cooldown:
-            _save_cooldowns(state)
 
-    def run_engine(name, fn):
-        """One engine, one timeout, one classification. A keyed engine with a
-        pool retries on the next key when (and only when) the failure is about
-        the key."""
-        key_env = (ENGINES.get(name) or (None, None, None))[1]
-        keys = key_pools.get(key_env) if key_env else None
-        if not keys:
-            return fn(ctx), 1
-        # Threads share ctx; each attempt needs its own env view.
-        engine_ctx = {**ctx, "env": {**ctx["env"]}}
-        pool = cd.KeyPool(state=state.get("__keys") or {}, persist=_persist_key_state)
+class FastSearchWorkerError(RuntimeError):
+    """The fast runner failed before it could report engine outcomes."""
 
-        def attempt(key, _idx):
-            engine_ctx["env"][key_env] = key
-            return fn(engine_ctx)
 
-        res = cd.with_key_retry(keys, attempt, pool=pool)
-        # How many keys were actually tried — surfaced in JSON so a caller can
-        # tell "one attempt" from "we already burned the backup key".
-        attempts = sum(1 for t in res["tried"] if "skipped" not in t) + (1 if res["ok"] else 0)
-        if res["ok"]:
-            return res["value"], attempts
-        err = res["error"] if res["error"] is not None else RuntimeError(
-            "all configured keys are in cooldown")
-        # Metadata rides on a wrapper type: the original error stays reachable as
-        # .cause, so classification still sees its status and message.
-        raise cd.EngineFailure(str(err), cause=err, attempts=attempts) from err
+def _redact_engine_error(error, keys):
+    message = str(error)
+    for key in sorted(keys, key=len, reverse=True):
+        message = message.replace(key, "[REDACTED]")
+    return safe_text.redact_secrets(message)
+
+
+def _run_engine(fn, ctx, key_env, keys, pool, report_key):
+    timeout_limit = ctx.get("timeout_limit")
+    if not keys:
+        return with_timeout_limit(timeout_limit, fn, ctx), 1
+    # Threads share ctx; each attempt needs its own env view.
+    engine_ctx = {**ctx, "env": {**ctx["env"]}}
+    attempt_started = 0
+
+    def attempt(key, _idx):
+        nonlocal attempt_started
+        attempt_started = int(time.time() * 1000)
+        engine_ctx["env"][key_env] = key
+        return with_timeout_limit(timeout_limit, fn, engine_ctx)
+
+    def on_failure(error, kind, index):
+        if kind in (cd.AUTH, cd.RATE_LIMIT):
+            report_key({"id": cd._key_id(keys[index]), "at": int(time.time() * 1000),
+                        "kind": kind, "reset_ms": getattr(error, "reset_ms", None),
+                        "reason": _redact_engine_error(error, keys)})
+
+    res = cd.with_key_retry(keys, attempt, pool=pool, on_failure=on_failure)
+    # Do not count keys the pool skipped without using.
+    attempts = sum(1 for t in res["tried"] if "skipped" not in t) + (1 if res["ok"] else 0)
+    if res["ok"]:
+        report_key({"id": cd._key_id(keys[res["key_index"]]), "at": attempt_started})
+        return res["value"], attempts
+    if not attempts:
+        return [], 0
+    err = res["error"]
+    raise cd.EngineFailure(str(err), cause=err, attempts=attempts) from err
+
+
+def _engine_results(engines, ctx, key_state, report_keys=None):
+    """Yield sanitized engine statuses and the outcomes of attempted credentials."""
+
+    def run(name, fn):
+        started = time.monotonic()
+        _, key_env, flags = ENGINES[name]
+        keys = engine_keys(name, ctx["env"])
+        if key_env and "setup_instance" not in flags and "optional_key" not in flags and not keys:
+            return {"name": name, "ok": False, "count": 0, "ms": 0, "results": [], "skipped": True,
+                    "kind": cd.CONFIG, "error": f"missing key: set {key_env} or EASY_WEB_SEARCH_{name.upper()}_KEYS"}, []
+        pool = cd.KeyPool(state=key_state.copy()) if keys else None
+        outcomes = []
+
+        try:
+            # A fast worker reports known outcomes while later attempts are still running.
+            raw, attempts = _run_engine(fn, ctx, key_env, keys, pool, report_keys or outcomes.append)
+            results = _sanitize_results(raw)
+            status = {"name": name, "ok": bool(attempts), "count": len(results), "results": results, "error": ""}
+            if not attempts:
+                status.update(skipped=True, error="skipped (all configured keys are in cooldown)")
+            if attempts > 1:
+                status["attempts"] = attempts
+        except Exception as e:  # noqa: BLE001 - one engine must not kill the run
+            status = {"name": name, "ok": False, "count": 0, "results": [],
+                      "error": _redact_engine_error(e, keys),
+                      "kind": cd.classify_failure(e, keyless=not key_env)}
+            reset_ms = getattr(e, "reset_ms", None)
+            if reset_ms is not None:
+                status["reset_ms"] = reset_ms
+            if isinstance(e, cd.EngineFailure):
+                if e.attempts > 1:
+                    status["attempts"] = e.attempts
+        status["ms"] = int((time.monotonic() - started) * 1000)
+        status["completed_at"] = int(time.time() * 1000)
+        return status, outcomes
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(engines)) as executor:
+        futures = [executor.submit(run, name, fn) for name, fn in engines]
+        for future in concurrent.futures.as_completed(futures):
+            yield future.result()
+
+
+def _serve_fast_worker():
+    request = json.loads(sys.stdin.readline())
+
+    def exit_when_parent_disconnects():
+        # Block on the raw descriptor so interpreter shutdown never waits on a
+        # buffered stdin lock held by this daemon thread.
+        while os.read(sys.stdin.fileno(), 1):
+            pass
+        os._exit(1)
+
+    threading.Thread(target=exit_when_parent_disconnects, daemon=True).start()
+    set_force_direct(request["direct"])
+    engines = [(name, ENGINES[name][0]) for name in request["engines"]]
+    output_lock = threading.Lock()
+
+    def send(result):
+        with output_lock:
+            print(json.dumps(result), flush=True)
+
+    def send_key_outcome(outcome):
+        send((None, [outcome]))
+
+    for result in _engine_results(engines, request["ctx"], request["key_state"], send_key_outcome):
+        send(result)
+
+
+def _fast_results(engines, ctx, key_state, direct):
+    """Bound urllib and its DNS/redirect work by terminating the isolated worker."""
+    names = [name for name, _ in engines]
+    request = json.dumps({"engines": names, "ctx": ctx, "key_state": key_state, "direct": direct})
+    started = time.monotonic()
+    deadline = started + FAST_SEARCH_SECONDS
+    responses = queue.Queue()
+
+    try:
+        worker = subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), FAST_WORKER_FLAG],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8",
+        )
+    except OSError as error:
+        raise FastSearchWorkerError("could not start the search worker") from error
+
+    def send_request():
+        try:
+            worker.stdin.write(request + "\n")
+            worker.stdin.flush()
+        except OSError:
+            pass  # The worker may exit while the request is still being written.
+
+    def read_responses():
+        try:
+            with worker.stdout:
+                for line in worker.stdout:
+                    result = json.loads(line)
+                    responses.put((time.monotonic(), result))
+        except (OSError, ValueError):
+            pass
+        finally:
+            responses.put((time.monotonic(), None))
+
+    writer = threading.Thread(target=send_request, daemon=True)
+    reader = threading.Thread(target=read_responses, daemon=True)
+    writer.start()
+    reader.start()
+    outcomes = []
+    completed = set()
+    try:
+        while len(completed) < len(names):
+            try:
+                received_at, result = responses.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                break
+            if received_at > deadline:
+                break
+            if result is None:
+                raise FastSearchWorkerError("the search worker exited before reporting all results")
+            outcomes.append(result)
+            status, _ = result
+            if status is not None:
+                completed.add(status["name"])
+    finally:
+        if worker.poll() is None:
+            try:
+                worker.kill()
+            except ProcessLookupError:
+                pass
+        try:
+            worker.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            # A delayed OS exit still needs reaping without holding this call.
+            threading.Thread(target=worker.wait, daemon=True).start()
+        reader.join(timeout=0.05)
+        writer.join(timeout=0.05)
+        if not writer.is_alive():
+            try:
+                worker.stdin.close()
+            except OSError:
+                pass
+
+    elapsed = int((time.monotonic() - started) * 1000)
+    missing = [{"name": name, "ok": False, "count": 0, "results": [], "ms": elapsed,
+                "kind": DEADLINE_EXCEEDED, "error": "fast search deadline reached"}
+               for name in names if name not in completed]
+    return outcomes, missing
+
+
+def run_engines(engines, ctx, state, args):
+    """Run every engine concurrently and record completed outcomes."""
+    key_state = state.get("__keys")
+    if not isinstance(key_state, dict):
+        key_state = {}
+    if args.fast:
+        completed, missing = _fast_results(engines, ctx, key_state, args.direct)
+    else:
+        completed, missing = _engine_results(engines, ctx, key_state), []
 
     statuses = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(engines)) as ex:
-        futures = {}
-        for name, fn in engines:
-            # Record t0 at submit time — fut.result() only returns after the
-            # work is done, so timing around it always reports ~0ms.
-            futures[ex.submit(run_engine, name, fn)] = (name, time.time())
-        for fut in concurrent.futures.as_completed(futures):
-            name, t0 = futures[fut]
-            try:
-                raw, attempts = fut.result()
-                results = _sanitize_results(raw)
-                statuses.append({"name": name, "ok": True, "count": len(results),
-                                 "ms": int((time.time() - t0) * 1000), "results": results,
-                                 "error": "",
-                                 **({"attempts": attempts} if attempts > 1 else {})})
-            except Exception as e:  # noqa: BLE001 - one engine must not kill the run
-                key_env = (ENGINES.get(name) or (None, None, None))[1]
-                statuses.append({"name": name, "ok": False, "count": 0,
-                                 "ms": int((time.time() - t0) * 1000), "results": [],
-                                 # Error strings end up in JSON, logs and bug
-                                 # reports — mask credentials.
-                                 "error": safe_text.redact_secrets(str(e)),
-                                 "kind": cd.classify_failure(e, keyless=not key_env),
-                                 **(({"reset_ms": e.reset_ms} if e.reset_ms else {})
-                                    if isinstance(e, cd.EngineFailure) else {}),
-                                 **(({"attempts": e.attempts} if e.attempts > 1 else {})
-                                    if isinstance(e, cd.EngineFailure) else {})})
+    key_outcomes = []
+    for status, outcomes in completed:
+        if status is not None:
+            statuses.append(status)
+        key_outcomes.extend(outcomes)
 
-    _record_cooldowns(statuses, state, now_ms, args)
+    def update(latest):
+        wrote_keys = _record_key_outcomes(latest, key_outcomes)
+        return _record_cooldowns(statuses, latest) or wrote_keys
+
+    if not args.no_cooldown and (key_outcomes or any(not status.get("skipped") for status in statuses)):
+        _update_cooldowns(update, fast=args.fast)
 
     # "ok but zero hits" is not a failure. Label it so a caller never
     # mistakes an idle engine for a broken one.
@@ -275,83 +428,81 @@ def run_engines(engines, ctx, state, args, now_ms):
         for s in statuses:
             if s["ok"] and s["name"] not in tr.TIME_AWARE_ENGINES:
                 s["note"] = "time window not applied by this engine"
-    return statuses
+    order = {name: index for index, (name, _) in enumerate(engines)}
+    return sorted(statuses + missing, key=lambda status: order[status["name"]])
 
 
-def _record_cooldowns(statuses, state, now_ms, args):
-    """Persist cooldown bookkeeping: successes clear, failures arm a cooldown, and
+def _record_key_outcomes(state, outcomes):
+    key_pool = cd.KeyPool(state=state.get("__keys"))
+    for outcome in sorted(outcomes, key=lambda entry: entry["at"]):
+        key_pool.apply_outcome(outcome)
+    if key_pool.dirty:
+        if key_pool.state:
+            state["__keys"] = key_pool.state
+        else:
+            state.pop("__keys", None)
+    return key_pool.dirty
+
+
+def _record_cooldowns(statuses, state):
+    """Update cooldown bookkeeping: successes clear, failures arm a cooldown, and
     an engine that keeps answering with zero hits is benched too — a dead
     upstream (searxng whose own backends are rate-limited) should stop taking a
     slot on every run instead of costing seconds for nothing."""
     EMPTY_STREAK_LIMIT = 2
     dirty = False
     for s in statuses:
-        raw_prev = state.get(s["name"])
-        prev = raw_prev if isinstance(raw_prev, dict) else {}
-        if s["ok"] and s["count"] > 0:
-            if s["name"] in state:
-                del state[s["name"]]
-                dirty = True
+        if s.get("skipped"):
+            continue
+        name = s["name"]
+        completed_at = s["completed_at"]
+        previous = state.get(name)
+        previous = previous if isinstance(previous, dict) else {}
+        updated_at = cd.as_int(previous.get("updated_at"))
+        has_hits = s["ok"] and s["count"] > 0
+        recovered = previous.get("until") == 0 and not previous.get("zeros") and not previous.get("kind")
+        # A hit wins a tie at the clock's millisecond precision.
+        if ((updated_at > completed_at and (s["ok"] or recovered))
+                or (updated_at == completed_at and recovered and not has_hits)):
+            continue
+        prev = previous if engine_cooldown_applies(name, previous) else {}
+        if has_hits:
+            state[name] = {"until": 0, "updated_at": completed_at}
         elif s["ok"]:
             zeros = cd.as_int(prev.get("zeros")) + 1
             if zeros >= EMPTY_STREAK_LIMIT:
-                state[s["name"]] = {"until": now_ms + cd.cooldown_ms_for(cd.EMPTY),
-                                    "reason": f"no results in {zeros} consecutive queries",
-                                    "zeros": zeros, "kind": cd.EMPTY}
-                dirty = True
-            elif prev.get("zeros") != zeros:
-                state[s["name"]] = {**prev, "zeros": zeros}
-                dirty = True
+                state[name] = {"until": completed_at + cd.cooldown_ms_for(cd.EMPTY),
+                               "reason": f"no results in {zeros} consecutive queries",
+                               "zeros": zeros, "kind": cd.EMPTY, "updated_at": completed_at}
+            else:
+                state[name] = {**prev, "zeros": zeros, "updated_at": completed_at}
         else:
-            # Bench by failure kind: a dead key is hours, a 429 follows
-            # Retry-After, a captcha is minutes. Never shorten a longer bench
-            # already in place (a fresh timeout must not revive a 6h auth ban).
             kind = s.get("kind") or cd.classify_failure(s.get("error") or "")
+            if not engine_cooldown_applies(name, {"kind": kind}):
+                if previous and not prev:
+                    state[name] = {"until": 0, "updated_at": completed_at}
+                    dirty = True
+                continue
+            # Only an applicable prior cooldown can contribute its duration or failures.
             failures = cd.as_int(prev.get("failures")) + 1
             ms = cd.cooldown_ms_for(kind, failures, s.get("reset_ms"))
-            state[s["name"]] = {
-                "until": max(cd.as_int(prev.get("until")), now_ms + ms),
+            until = completed_at + ms
+            record = prev if cd.as_int(prev.get("until")) > until else {
+                "until": until,
                 "reason": safe_text.one_line(s.get("error") or "", 120),
-                "failures": failures,
                 "kind": kind,
             }
-            dirty = True
-    if dirty and not args.no_cooldown:
-        _save_cooldowns(state)
+            state[name] = {**record, "failures": failures, "updated_at": max(updated_at, completed_at)}
+        dirty = True
+    return dirty
 
 
 # ────────────────────────────────────────────────────────────── stage 4: rank ──
 def rank_results(statuses, ctx, args):
-    """Fuse the per-engine lists into one ranked list, then enforce the filters
-    engines only honour on a best-effort basis."""
+    """Apply site filters before fusing the per-engine ranks."""
     ok_results = [(s["name"], s["results"]) for s in statuses if s["ok"]]
-    ranked = fuse(ok_results)
-    # --site / --exclude-site are enforced HERE, not only by handing the site:
-    # operator to engines: vertical engines ignore it outright and bing does not
-    # always honour it, so "restrict to domain" was advisory.
-    if args.site or args.exclude_site:
-        def _host(u):
-            try:
-                return (urllib.parse.urlsplit(u).hostname or "").removeprefix("www.").lower()
-            except ValueError:
-                return ""
-
-        def _norm(d):
-            d = d.lower().removeprefix("http://").removeprefix("https://").removeprefix("www.")
-            return d.split("/")[0]
-
-        sites = [d for d in (_norm(s) for s in args.site) if d]
-        excluded = [d for d in (_norm(s) for s in args.exclude_site) if d]
-
-        def _in(h, d):
-            return h == d or h.endswith("." + d)
-
-        ranked = [r for r in ranked
-                  if (not sites or any(_in(_host(r["url"]), d) for d in sites))
-                  and not any(_in(_host(r["url"]), d) for d in excluded)]
-    # RRF only merges identical URLs. The same article on a mirror, a
-    # syndication partner and a content farm is still three hits eating three
-    # slots, so collapse near-duplicates before the final slice.
+    ranked = fusion.fuse_results(ok_results, sites=args.site, exclude_sites=args.exclude_site)
+    # Collapse syndicated copies with distinct URLs before the final slice.
     if not args.no_dedupe:
         ranked = fusion.dedupe_near_duplicates(ranked)
     filtered = [r for r in ranked if not _is_off_topic_scraped_hit(r, ctx["query"])]
@@ -359,7 +510,8 @@ def rank_results(statuses, ctx, args):
     # overflow moves to the end instead of being dropped.
     fused = fusion.diversify_by_domain(filtered, max_per_domain=args.max_per_domain)[: args.num]
     confidence = fusion.assess_confidence(
-        statuses=[{"ok": st["ok"], "kind": st.get("kind")} for st in statuses],
+        statuses=[{"ok": st["ok"], "kind": st.get("kind")} for st in statuses
+                  if st.get("kind") != DEADLINE_EXCEEDED and not st.get("skipped")],
         results=fused,
     )
     return fused, confidence
@@ -369,9 +521,11 @@ def rank_results(statuses, ctx, args):
 def render(fused, statuses, all_engines, confidence, ctx, args):
     """Print the ranked list (or JSON) and set the exit code."""
     answered = [st for st in statuses if st["ok"]]
-    failed_engines = [st["name"] for st in statuses if not st["ok"]]
+    cancelled_engines = [st["name"] for st in statuses if st.get("kind") == DEADLINE_EXCEEDED]
+    failed_engines = [st["name"] for st in statuses
+                      if not st["ok"] and st.get("kind") != DEADLINE_EXCEEDED and not st.get("skipped")]
     skipped_engines = [st["name"] for st in all_engines if st.get("skipped")]
-    all_failed = not answered
+    all_failed = bool(failed_engines) and not answered and not cancelled_engines
 
     if args.json:
         print(json.dumps({
@@ -385,8 +539,9 @@ def render(fused, statuses, all_engines, confidence, ctx, args):
             "engines_ok": [st["name"] for st in answered],
             "engines_failed": failed_engines,
             **({"engines_skipped": skipped_engines} if skipped_engines else {}),
-            "engines": [{k: s[k] for k in ("name", "ok", "count", "ms", "error", "note", "kind") if k in s}
-                        | ({"reset_ms": s["reset_ms"]} if s.get("reset_ms") else {})
+            **({"partial": True, "engines_cancelled": cancelled_engines} if cancelled_engines else {}),
+            "engines": [{k: s[k] for k in ("name", "ok", "count", "ms", "error", "note", "kind", "skipped") if k in s}
+                        | ({"reset_ms": s["reset_ms"]} if "reset_ms" in s else {})
                         | ({"attempts": s["attempts"]} if s.get("attempts", 0) > 1 else {})
                         for s in all_engines],
             # Same field order as the node twin so a diff of the two outputs
@@ -398,20 +553,32 @@ def render(fused, statuses, all_engines, confidence, ctx, args):
                          **({"duplicates": r["duplicates"]} if r.get("duplicates") else {})}
                         for i, r in enumerate(fused)],
         }, ensure_ascii=False, indent=2))
-        if all_failed:
+        if not answered:
             sys.exit(1)  # mirror the JS twin: scripts can branch on this
     else:
-        lines = "\n  ".join(
-            f"{s['name']}: {s['count']} results in {s['ms']}ms" + (f" [{s['note']}]" if s.get('note') else "") if s["ok"]
-            else f"{s['name']}: {s['error']}" if s["error"].startswith("skipped")
-            else (f"{s['name']}: FAILED ({s['error']}) in {s['ms']}ms"
-                  + (f" [{cd.describe_kind(s['kind'])}]" if s.get("kind") else ""))
-            for s in all_engines)
+        engine_lines = []
+        for status in all_engines:
+            elapsed = f"in {status['ms']}ms"
+            if status["ok"]:
+                description = f"{status['count']} results {elapsed}"
+                if status.get("note"):
+                    description += f" [{status['note']}]"
+            elif status.get("kind") == DEADLINE_EXCEEDED:
+                description = f"cancelled ({status['error']}) {elapsed}"
+            elif status["error"].startswith("skipped"):
+                description = status["error"]
+            else:
+                description = f"FAILED ({status['error']}) {elapsed}"
+                if status.get("kind"):
+                    description += f" [{cd.describe_kind(status['kind'])}]"
+            engine_lines.append(f"{status['name']}: {description}")
+        lines = "\n  ".join(engine_lines)
         print(f"engines:\n  {lines}\n")
         conf_notes = f" — {'; '.join(confidence['notes'])}" if confidence.get("notes") else ""
         print(f"confidence: {confidence['level']}{conf_notes}\n")
         if not fused:
-            print("No results from any engine.", file=sys.stderr)
+            message = "No results before the fast search deadline." if cancelled_engines else "No results from any engine."
+            print(message, file=sys.stderr)
             sys.exit(1)
         for i, r in enumerate(fused, 1):
             print(f"{i}. {r['title']}")
@@ -423,13 +590,20 @@ def render(fused, statuses, all_engines, confidence, ctx, args):
 
 def main(argv=None):
     safe_text.ensure_utf8_stdio()
-    parser, args = parse_args(argv)
+    _, args = parse_args(argv)
     ctx = build_context(args)
-    engines, state, now_ms, cooldown_skipped = route_engines(parser, args, ctx)
-    statuses = run_engines(engines, ctx, state, args, now_ms)
+    engines, state, cooldown_skipped = route_engines(args, ctx)
+    try:
+        statuses = run_engines(engines, ctx, state, args)
+    except FastSearchWorkerError as error:
+        print(f"Error: fast search failed: {error}", file=sys.stderr)
+        sys.exit(1)
     fused, confidence = rank_results(statuses, ctx, args)
     render(fused, statuses, cooldown_skipped + statuses, confidence, ctx, args)
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == [FAST_WORKER_FLAG]:
+        _serve_fast_worker()
+    else:
+        main()

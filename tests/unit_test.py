@@ -16,6 +16,7 @@ import sys
 # pyright: reportMissingImports=false, reportMissingModuleSource=false
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
 
+from cli import suggest_engine as _suggest_engine  # noqa: E402
 from cooldown import classify_failure, parse_key_list, parse_reset_delay  # noqa: E402
 from extra_engines import (  # noqa: E402
     claude_to_results,
@@ -33,6 +34,8 @@ from fuse import (  # noqa: E402
     dedupe_near_duplicates,
     diversify_by_domain,
     domain_of,
+    fuse_results,
+    page_url_key,
 )
 from http_io import strip_tags  # noqa: E402
 from identifiers import arxiv_identifier, doi_identifier, identify_query  # noqa: E402
@@ -65,11 +68,14 @@ from safe_text import (  # noqa: E402
 from search import (  # noqa: E402
     ENGINES,
     _arxiv_query_params,
+    _engine_results,
     _extract_intl_query,
     _force_direct,
     _http_body_error,
     _looks_like_junk,
+    _redact_engine_error,
     _searxng_base_and_auth,
+    build_context,
     build_key_pools,
     build_query,
     load_config,
@@ -151,6 +157,9 @@ eq("routeAuto: 新闻→bingnews + googlenews", route_auto("AI 最新新闻")["e
 eq("routeAuto: gitee 无 token 不路由", route_auto("开源仓库 推荐", {})["engines"], ["github"])
 eq("routeAuto: 无匹配→空", route_auto("今天天气")["engines"], [])
 eq("routeAuto: 空查询→空", route_auto("")["engines"], [])
+with open(os.path.join(os.path.dirname(__file__), "routing-cases.json"), encoding="utf-8") as routing_file:
+    for routing_query, routing_engines in json.load(routing_file):
+        eq(f"routeAuto: {routing_query}", route_auto(routing_query)["engines"], routing_engines)
 # ── route_auto: keyless vertical APIs (auto tier) ──
 # Explicit registry names are the strongest signal: no guesswork, no topic
 # words. Each assertion is scoped to the engine under test so an unrelated
@@ -222,6 +231,29 @@ eq("searxng noauth: header空", authorization2, "")
 eq("fuse: 去追踪参数保留业务参数", normalize_url("https://example.com/p?utm_source=x&q=1&fbclid=y"),
    "https://example.com/p?q=1")
 eq("fuse: 去片段", normalize_url("https://example.com/a#s"), "https://example.com/a")
+eq("page key: preserve content parameters, encoding, and order",
+   page_url_key("https://example.com/report?campaign=annual&ref=a%20b&utm_source=fixture&ref=a+b#intro"),
+   "https://example.com/report?campaign=annual&ref=a%20b&ref=a+b")
+eq("page key: explicit HTTP default port shares the ordinary key",
+   page_url_key("http://EXAMPLE.com:00080/report"), "http://example.com/report")
+eq("page key: explicit HTTPS default port shares the ordinary key",
+   page_url_key("https://EXAMPLE.com:00443/report"), "https://example.com/report")
+eq("fuse: keep ambiguous campaign parameters",
+   normalize_url("https://example.com/report?campaign=annual&campaign_id=2"),
+   "https://example.com/report?campaign=annual&campaign_id=2")
+
+_solo = "https://example.com/solo"
+_shared = "https://example.com/shared"
+_ranked = fuse_results([
+    ("first", [
+        {"url": f"{_solo}?utm_source=a"}, {"url": f"{_solo}?utm_source=b"},
+        {"url": _solo, "title": "Clean result title"}, {"url": _shared},
+    ]),
+    ("second", [{"url": _shared}]),
+])
+eq("fuse: consensus outranks repeated aliases from one engine", [hit["url"] for hit in _ranked], [_shared, _solo])
+eq("fuse: each engine contributes only its best rank", [hit["ranks"] for hit in _ranked], [[4, 1], [1]])
+eq("fuse: later alias can still improve the title", _ranked[1]["title"], "Clean result title")
 
 # ── identifiers ──
 eq("doi: 裸 DOI 小写化", doi_identifier("10.1145/3368089.3409742"), "10.1145/3368089.3409742")
@@ -257,16 +289,42 @@ eq("bypass: 公网站点走代理", _force_direct("https://example.com/"), False
 eq("date: article:published_time",
    extract_page_date('<meta property="article:published_time" content="2026-02-28T10:00:00Z">')["date"],
    "2026-02-28")
-eq("date: modified 优先于 published",
+eq("date: legacy modified priority still exposes both page dates",
    extract_page_date('<meta property="article:published_time" content="2020-01-01">'
-                     '<meta property="article:modified_time" content="2026-03-01">')["date_kind"],
-   "modified")
-eq("date: 中文年月日", extract_page_date('<meta name="date" content="2026年3月1日">')["date"], "2026-03-01")
+                     '<meta property="article:modified_time" content="2026-03-01">'),
+   {"date": "2026-03-01", "date_kind": "modified", "published_date": "2020-01-01", "modified_date": "2026-03-01"})
+eq("date: JSON-LD keeps legacy published priority and retains the modified date",
+   extract_page_date('<script type="application/ld+json">'
+                     '{"datePublished":"2020-01-01","dateModified":"2026-03-01"}</script>'),
+   {"date": "2020-01-01", "date_kind": "published", "published_date": "2020-01-01", "modified_date": "2026-03-01"})
+eq("date: modified itemprop is never an explicit publication date",
+   extract_page_date('<time itemprop="dateModified" datetime="2026-03-01">'),
+   {"date": "2026-03-01", "date_kind": "modified", "modified_date": "2026-03-01"})
+eq("date: bare time is not an explicit publication date when modified metadata is present",
+   extract_page_date('<meta property="article:modified_time" content="2026-03-01"><time datetime="2026-03-01">'),
+   {"date": "2026-03-01", "date_kind": "modified", "modified_date": "2026-03-01"})
+eq("date: generic date in Chinese is legacy only", extract_page_date('<meta name="date" content="2026年3月1日">'),
+   {"date": "2026-03-01", "date_kind": "published"})
+_unqualified_dc_date = '<meta name="dc.date" content="2026-03-01">'
+eq("date: unqualified Dublin Core date is legacy only", extract_page_date(_unqualified_dc_date),
+   {"date": "2026-03-01", "date_kind": "published"})
+eq("date: qualified Dublin Core date takes precedence for explicit publication",
+   extract_page_date(_unqualified_dc_date + '<meta name="dc.date.issued" content="2020-01-01">'),
+   {"date": "2026-03-01", "date_kind": "published", "published_date": "2020-01-01"})
+_created_date = '<script type="application/ld+json">{"dateCreated":"2026-03-01"}</script>'
+eq("date: JSON-LD creation is legacy only", extract_page_date(_created_date),
+   {"date": "2026-03-01", "date_kind": "published"})
+eq("date: explicit JSON-LD publication can follow legacy creation",
+   extract_page_date(_created_date + '<script type="application/ld+json">{"datePublished":"2020-01-01"}</script>'),
+   {"date": "2026-03-01", "date_kind": "published", "published_date": "2020-01-01"})
 eq("date: epoch 秒", extract_page_date('<meta name="pubdate" content="1772000000">')["date"],
    "2026-02-25")
 eq("date: <time datetime>", extract_page_date('<time datetime="2026-01-15">')["date"], "2026-01-15")
 eq("date: 无日期返回 None", extract_page_date("<html><body>hi</body></html>")["date"], None)
 eq("date: epoch 0 当无效", extract_page_date('<meta name="date" content="0">')["date"], None)
+with open(os.path.join(os.path.dirname(__file__), "page-date-cases.json"), encoding="utf-8") as date_file:
+    for date_case in json.load(date_file):
+        eq(f"date: {date_case['name']}", extract_page_date("".join(date_case["html"])), date_case["expected"])
 eq("classify: 403 有 key 算 auth", classify_failure("HTTP 403", 403), "auth")
 eq("classify: 403 无 key 降为 blocked", classify_failure("HTTP 403", 403, keyless=True), "blocked")
 # arXiv 的导出 API 对机房 IP 整体 403，真实请求验不了，所以把参数构造单独抽出来断言。
@@ -326,7 +384,7 @@ def _q_level(specs):
 
 q_insuff = _q_level([["https://a.test/1", {}], ["https://b.test/1", {}]])
 eq("fuse: 2 来源=insufficient", q_insuff["level"], "insufficient")
-ok("fuse: insufficient 提示来源不足", "only 2 distinct sources" in q_insuff["notes"])
+ok("fuse: insufficient 提示链接较少", "only 2 distinct URLs" in q_insuff["notes"])
 
 q_weak_none = _q_level([["https://a.test/1", {}], ["https://b.test/1", {}], ["https://a.test/2", {}]])
 eq("fuse: 无正文=weak", q_weak_none["level"], "weak")
@@ -336,7 +394,7 @@ q_weak_one = _q_level([
     ["https://a.test/3", {"fetched": True}],
 ])
 eq("fuse: 单域=weak", q_weak_one["level"], "weak")
-ok("fuse: 单域提示", "all hits from 1 domain(s) — no independent confirmation" in q_weak_one["notes"])
+ok("fuse: 单域提示", "all hits from 1 domain(s)" in q_weak_one["notes"])
 
 q_fair = _q_level([
     ["https://a.test/1", {"fetched": True}],
@@ -368,6 +426,19 @@ eq("fuse: 无日期 strong 的 dated=0", q_strong_undated["dated"], 0)
 ok("fuse: 无日期 strong 仍提示新鲜度",
    "no fetched page carries a publish date — freshness unverified" in q_strong_undated["notes"])
 
+updated_date = {"fetched": True, "date": "2026-12-15", "date_kind": "modified"}
+freshness_note = "no fetched page carries a publish date — freshness unverified"
+one_url = "https://a.test/report"
+ok("fuse: 只有更新时间时提示缺少发布日期", freshness_note in _q_level([[one_url, updated_date]])["notes"])
+ok("fuse: 同时有发布日期时不提示缺失",
+   freshness_note not in _q_level([[one_url, {**updated_date, "published_date": "2020-01-01"}]])["notes"])
+cross_engine_coverage = assess_evidence_quality(
+    evidence=_evidence_of([[one_url, {"engines": ["ddg", "bing"]}]]),
+    cross_hits=[{"url": one_url, "count": 2}],
+)
+eq("fuse: 多引擎命中同一链接只计一个链接", cross_engine_coverage["sources"], 1)
+ok("fuse: 交叉命中描述检索覆盖", "URLs returned by 2+ engines: 1" in cross_engine_coverage["notes"])
+
 # ── safe-text: 代理对安全截断 ──
 cut = truncate_text("aaaaa😀bbbbb", 6)
 eq("safe: 截断不产生孤立代理", bool(re.search(r"[\ud800-\udbff](?![\udc00-\udfff])|(?:[^\ud800-\udbff]|^)[\udc00-\udfff]", cut)), False)
@@ -376,6 +447,27 @@ eq("safe: 估算 token", estimate_tokens("hello world"), 3)
 eq("safe: 估算中文 token", estimate_tokens("中文"), 2)
 eq("safe: 打码 sk- 前缀", redact_secrets("key=sk-abcdefghijklmnopqrstuvwxyz").startswith("key=sk-a"), True)
 eq("safe: 打码 Bearer", "abcdefghijklmnopqrstu" in redact_secrets("Authorization: Bearer abcdefghijklmnopqrstu"), False)
+
+# ── engine error redaction: a keyed engine failure never echoes the raw key ──
+eq("search: _redact_engine_error masks keys",
+   _redact_engine_error(RuntimeError("rejected unittest-secret-key-0001"),
+                        ["unittest-secret-key-0001"]), "rejected [REDACTED]")
+
+
+def _unittestredact_fn(ctx):
+    raise RuntimeError("rejected unittest-secret-key-0001")
+
+
+ENGINES["unittestredact"] = (_unittestredact_fn, "UNITTESTREDACT_API_KEY", frozenset())
+try:
+    _redact_ctx = {"query": "q", "n": 1, "timeout_limit": 5,
+                   "env": {"EASY_WEB_SEARCH_UNITTESTREDACT_KEYS": "unittest-secret-key-0001"}}
+    _redact_status = list(_engine_results([("unittestredact", _unittestredact_fn)], _redact_ctx, {}))[0][0]
+    eq("search: engine error redacts key with [REDACTED]", _redact_status["error"], "rejected [REDACTED]")
+    ok("search: engine error never leaks raw key", "unittest-secret-key-0001" not in _redact_status["error"])
+    eq("search: keyed engine failure is not ok", _redact_status["ok"], False)
+finally:
+    ENGINES.pop("unittestredact", None)
 
 # ── cooldown: 失败分类与 reset 解析 ──
 eq("cooldown: 429→rate_limit", classify_failure("429 Too Many Requests"), "rate_limit")
@@ -447,10 +539,10 @@ _inline_md = html_to_markdown("<p>Run <code>cargo test</code> now.</p>")
 ok("page: 内联 <code> 渲染为反引号", "`cargo test`" in _inline_md)
 eq("date: citation_date 斜杠日期",
    extract_page_date('<meta name="citation_date" content="2023/05/17">'),
-   {"date": "2023-05-17", "date_kind": "published"})
+   {"date": "2023-05-17", "date_kind": "published", "published_date": "2023-05-17"})
 eq("date: 中文可见发布时间",
    extract_page_date("<p>发布时间：2026-12-02 13:59</p>"),
-   {"date": "2026-12-02", "date_kind": "published"})
+   {"date": "2026-12-02", "date_kind": "published", "published_date": "2026-12-02"})
 eq("date: 单位数月日补零",
    extract_page_date('<meta name="citation_date" content="2026-3-5">')["date"], "2026-03-05")
 eq("date: 可见更新时间标为 modified",
@@ -566,6 +658,10 @@ eq("keypool: 单 key 不建池", build_key_pools({"BRAVE_API_KEY": "only"}), {})
 # ── 时间窗口：一份输入，十一种 provider 方言 ──
 eq("time: week 是相对窗口", parse_time_range("week")["days"], 7)
 eq("time: 12h 折成半天", parse_time_range("12h")["days"], 0.5)
+eq("time: very short relative windows retain precision", parse_time_range("0.001h")["days"], 0.001 * (1 / 24))
+eq("time: fractional boundary selects the next bucket", searxng_time_range(parse_time_range("2.00001d")), "week")
+eq("time: provider units round half up", keenable_published_after(parse_time_range("2.5d")), "3d")
+eq("time: date-only providers round half up", start_date_of({"days": 2.5}), iso_days_ago(3))
 eq("time: 2mo 折成 60 天", parse_time_range("2mo")["days"], 60)
 eq("time: 1y 折成 365 天", parse_time_range("1y")["days"], 365)
 eq("time: 绝对日期进 after", parse_time_range("2026-01-01")["after"], "2026-01-01")
@@ -575,6 +671,8 @@ eq("time: 空串当没给", parse_time_range(""), None)
 eq("time: JSON 形状与 node 一致", json.dumps(parse_time_range("week"), sort_keys=True), '{"days": 7}')
 eq("time: 半天序列化为 0.5", json.dumps(parse_time_range("12h"), sort_keys=True), '{"days": 0.5}')
 eq("time: 窗口天数可反推", days_of({"after": iso_days_ago(3)}), 3)
+eq("time: pre-epoch date windows preserve calendar days",
+   days_of({"after": "1900-01-02"}) - days_of({"after": "1900-01-03"}), 1)
 eq("time: 起点优先用绝对日期", start_date_of({"after": "2026-01-01"}), "2026-01-01")
 eq("time: 相对窗口转成起点日期", start_date_of({"days": 2}), iso_days_ago(2))
 eq("time: 四档归并 day", approximate_time_range(2), "day")
@@ -712,6 +810,15 @@ ok("safe: 预清洗路径保留真实截断字数",
    _omitted.search(fence_untrusted(_real_trunc, sanitize=False)) is not None)
 ok("safe: 默认围栏仍会抹除省略标记",
    _omitted.search(fence_untrusted(_real_trunc)) is None)
+_excerpt_answer = "OMEGA FUNDING: approved amount is 428 units."
+for _position, _prefix in (("start", ""), ("middle", "Administrative appendix. " * 27),
+                           ("unicode", "\u0130" * 600 + " ")):
+    _final_block = _prefix + _excerpt_answer + " " + "Appendix boilerplate describes the administrative review. " * 16
+    _body = "\n\n".join(["Routine introductory material with technical descriptions. " * 18,
+                           "Routine operational background covers standard accounting topics. " * 18, _final_block])
+    _excerpt = smart_truncate(_body, 1500, query="OMEGA FUNDING approved amount")
+    ok(f"safe: 保留长末段 {_position} 匹配句", _excerpt_answer in _excerpt)
+    ok(f"safe: 长末段 {_position} 摘录遵守预算", len(_excerpt) <= 1500)
 
 # ── server.mjs: tools/list schema（需要 node 运行时，缺失则跳过）──
 import shutil  # noqa: E402
@@ -761,6 +868,8 @@ _fetch_args = build_fetch_parser().parse_args(
     ["--timeout", "10", "--allow-private", "https://example.com"])
 eq("fetch: flag before URL keeps the URL", _fetch_args.url, "https://example.com")
 eq("fetch: --timeout seconds", _fetch_args.timeout, 10)
+_huge_fetch = build_fetch_parser().parse_args(["--timeout", "9007199254740991", "https://example.com"])
+eq("fetch: huge --timeout is capped", _huge_fetch.timeout_limit, 2147483)
 eq("fetch: --allow-private parsed", _fetch_args.allow_private, True)
 _fetch_help = subprocess.run(
     [sys.executable, os.path.join(_scripts_dir, "fetch.py"), "--help"],
@@ -775,6 +884,30 @@ _research_bogus = subprocess.run(
     [sys.executable, os.path.join(_scripts_dir, "research.py"), "q", "--bogus-flag"],
     capture_output=True, encoding="utf-8", errors="replace", timeout=60)
 eq("research: unknown flag exits 2", _research_bogus.returncode, 2)
+_bad_engine = subprocess.run(
+    [sys.executable, "-B", os.path.join(_scripts_dir, "search.py"), "q", "--engine", "ddgx"],
+    capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+eq("cli: unknown engine exits 2", _bad_engine.returncode, 2)
+ok("cli: unknown engine prints did-you-mean", 'did you mean "ddg"' in _bad_engine.stderr)
+eq("cli: unknown engine suggests closest name", _suggest_engine("ddgx"), "ddg")
+eq("cli: no suggestion for an unrelated name", _suggest_engine("qqqqqqqq"), None)
+for _command in ("search", "research"):
+    for _value in ("garbage", "", "2026-02-30"):
+        _run = subprocess.run(
+            [sys.executable, os.path.join(_scripts_dir, f"{_command}.py"), "q",
+             "--since", _value, "--engine", "invalid-engine"],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+        ok(f"{_command}: invalid --since {json.dumps(_value)} fails before provider routing",
+           _run.returncode == 2 and "argument --since:" in _run.stderr)
+_, _legacy_days = parse_args(["q", "--days", "10"])
+eq("search: legacy --days is still used", build_context(_legacy_days)["time"], {"days": 10})
+_, _fractional_days = parse_args(["q", "--days", "0.5"])
+eq("search: fractional --days is preserved", build_context(_fractional_days)["time"], {"days": 0.5})
+_, _since_wins = parse_args(["q", "--since", "12h", "--days", "10"])
+eq("search: valid --since takes precedence over legacy --days",
+   build_context(_since_wins)["time"], {"days": 0.5})
+_leap_day = build_research_parser().parse_args(["q", "--since", "2024-02-29"])
+eq("research: a valid leap day is accepted", parse_time_range(_leap_day.since), {"after": "2024-02-29"})
 
 # ── cli.py: config file defaults + comma-separated site filters ──
 import tempfile  # noqa: E402
@@ -785,15 +918,22 @@ try:
     os.makedirs(os.path.join(_cfg_tmp, "easy-websearch"))
     with open(os.path.join(_cfg_tmp, "easy-websearch", "config.json"),
               "w", encoding="utf-8-sig") as _cfg_file:
-        json.dump({"n": 7, "lang": "zh"}, _cfg_file)
+        json.dump({"n": 7, "lang": "zh", "timeout": 1.25, "direct": True, "noDedupe": True}, _cfg_file)
     os.environ["XDG_CONFIG_HOME"] = _cfg_tmp
     _cfg = load_config()
     eq("cli: load_config 读取带 UTF-8 BOM 的默认 n", _cfg.get("n"), 7)
     eq("cli: load_config 读取默认 lang", _cfg.get("lang"), "zh")
     _, _cfg_args = parse_args(["q"])
     eq("cli: parse_args 合并 config 默认值", [_cfg_args.num, _cfg_args.lang], [7, "zh"])
-    _, _override_args = parse_args(["q", "-n", "10"])
+    eq("cli: apply search transport and dedupe defaults",
+       [_cfg_args.timeout, _cfg_args.direct, _cfg_args.no_dedupe], [1.25, True, True])
+    eq("cli: config leaves the explicit timeout cap unset", _cfg_args.timeout_limit, None)
+    _, _override_args = parse_args(["q", "-n", "10", "--timeout", "3"])
     eq("cli: 显式 -n 10 覆盖 config.n", _override_args.num, 10)
+    eq("cli: explicit timeout overrides config and bounds attempts",
+       [_override_args.timeout, _override_args.timeout_limit], [3, 3])
+    _, _huge = parse_args(["q", "--timeout", "9007199254740991"])
+    eq("cli: huge --timeout is capped", _huge.timeout_limit, 2147483)
 finally:
     if _prev_xdg is None:
         os.environ.pop("XDG_CONFIG_HOME", None)
@@ -869,7 +1009,7 @@ _research_excerpt = "trusted truncation … [123 chars omitted] …"
 _research_tokens = attach_fetch_results(_research_attachments, [
     {"url": "https://example.com/page?utm_source=fetch", "ok": True,
      "excerpt": _research_excerpt, "via": "direct", "cached": True,
-     "date": "2026-01-01", "date_kind": "published"},
+     "date": "2026-01-01", "date_kind": "modified", "published_date": "2020-01-01", "modified_date": "2026-01-01"},
     {"url": "https://example.com/failed", "ok": False, "reason": "blocked"},
 ])
 for _i, _r in enumerate(_research_attachments[0]["results"][:2]):
@@ -877,7 +1017,7 @@ for _i, _r in enumerate(_research_attachments[0]["results"][:2]):
         **_research_hit("page?utm_source=x" if _i else "page"), "fetched": True,
         "content_excerpt": fence_untrusted(_research_excerpt, source=_r["url"], sanitize=False),
         "fetch_via": "direct", "from_cache": True,
-        "date": "2026-01-01", "date_kind": "published",
+        "date": "2026-01-01", "date_kind": "modified", "published_date": "2020-01-01", "modified_date": "2026-01-01",
     })
 eq("research: token budget is sum of fenced excerpts", _research_tokens,
    sum(estimate_tokens(_r["content_excerpt"])
@@ -886,6 +1026,13 @@ eq("research: fetch failure is visible", _research_attachments[0]["results"][2][
    "blocked")
 eq("research: unmatched URL unchanged", _research_attachments[0]["results"][3],
    _research_hit("missing"))
+_research_legacy_date = [{"results": [_research_hit("page")]}]
+attach_fetch_results(_research_legacy_date, [
+    {"url": "https://example.com/page", "ok": True, "excerpt": _research_excerpt,
+     "cached": True, "date": "2026-01-01", "date_kind": "published"},
+])
+ok("research: legacy-only cached dates do not acquire explicit date fields",
+   "published_date" not in _research_legacy_date[0]["results"][0])
 _research_default_failure = [{"results": [_research_hit("failed")]}]
 eq("research: failed fetch costs no tokens",
    attach_fetch_results(_research_default_failure,
@@ -1036,7 +1183,8 @@ ok("page: Wikipedia Jump/60 languages 外壳被剥离",
 # 7) Multi-agent Round 1-3 regression tests
 _single_sub = [{
     "subQuery": "SQLite WAL",
-    "engines": ["degoog", "examcp", "parallelmcp", "so360"],
+    "engine_statuses": [{"name": name, "ok": True, "count": 1}
+                        for name in ("degoog", "examcp", "parallelmcp", "so360")],
     "results": [
         {"url": "https://sqlite.org/wal.html", "engines": ["degoog", "examcp"]},
         {"url": "https://sqlite.org/pragma.html", "engines": ["parallelmcp", "so360"]},
@@ -1047,6 +1195,11 @@ eq("research: 单子查询四引擎应聚合出 4 个引擎状态", len(_ev_stat
 _ev_conf = assess_confidence(statuses=_ev_statuses, results=_single_sub[0]["results"])
 ok("research: 单子查询四引擎不误报 only 1 engine answered",
    not any("only 1 engine" in n for n in _ev_conf["notes"]))
+eq("research: 有一个子查询成功时合并该引擎的后续失败", engine_statuses_from_evidence([
+    {"engine_statuses": [{"name": "degoog", "ok": False, "count": 0, "kind": "server"}]},
+    {"engine_statuses": [{"name": "degoog", "ok": True, "count": 0},
+                         {"name": "examcp", "ok": False, "count": 0, "kind": "timeout"}]},
+]), [{"name": "degoog", "ok": True, "count": 0}, {"name": "examcp", "ok": False, "count": 0, "kind": "timeout"}])
 eq("http: strip_tags 清除原始与实体编码 HTML 注释",
    strip_tags("<b>Hi</b><!-- c --> &lt;!-- --&gt; World"), "Hi World")
 _ent_md = html_to_markdown("<p>A&nbsp;&ndash;&nbsp;B &times; 2 &middot; &para; &rarr; C</p>")
@@ -1336,6 +1489,7 @@ try:
         "APPDATA": _e2e_app,
     })
     _e2e_env.pop("DSH_HOME", None)
+    _e2e_env.pop("CODEX_HOME", None)
     for _key in ("BRAVE_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "EXA_API_KEY",
                  "FIRECRAWL_API_KEY", "BOCHA_API_KEY", "METASO_API_KEY",
                  "LINKUP_API_KEY", "OLLAMA_API_KEY"):
@@ -1369,6 +1523,9 @@ try:
         eq("setup: TOML backup is the original bytes", _fh.read(), _e2e_codex_original)
 
     _server_path = os.path.join(_skill_dest, "server.mjs").replace("\\", "/")
+    _cursor_server_path = os.path.join(_e2e_home, ".cursor", "skills", "easy-websearch", "server.mjs").replace("\\", "/")
+    _opencode_server_path = os.path.join(_e2e_xdg, "opencode", "skills", "easy-websearch", "server.mjs").replace("\\", "/")
+    _dsh_server_path = os.path.join(_e2e_home, ".dsh", "skills", "easy-websearch", "server.mjs").replace("\\", "/")
     with open(_e2e_claude_config, encoding="utf-8", newline="") as _fh:
         _claude_cfg = json.load(_fh)
     eq("setup: JSON entry points at the installed copy",
@@ -1380,9 +1537,11 @@ try:
 
     with open(_e2e_codex_config, encoding="utf-8", newline="") as _fh:
         _codex_text = _fh.read()
+    _codex_server = os.path.join(os.path.dirname(_e2e_codex_config), "skills",
+                                 "easy-websearch", "server.mjs").replace("\\", "/")
     ok("setup: TOML entry written with portable path",
        "[mcp_servers.easy-websearch]" in _codex_text
-       and f'args = ["{_server_path}"]' in _codex_text)
+       and f'args = ["{_codex_server}"]' in _codex_text)
     ok("setup: TOML comment + sibling preserved",
        "# keep" in _codex_text and "[mcp_servers.other]" in _codex_text)
     eq("setup: TOML entry header is unique",
@@ -1392,12 +1551,12 @@ try:
               encoding="utf-8", newline="") as _fh:
         _cursor_cfg = json.load(_fh)
     eq("setup: Cursor config created", _cursor_cfg["mcpServers"]["easy-websearch"],
-       {"command": "node", "args": [_server_path]})
+       {"command": "node", "args": [_cursor_server_path]})
     with open(os.path.join(_e2e_xdg, "opencode", "opencode.json"),
               encoding="utf-8", newline="") as _fh:
         _opencode_cfg = json.load(_fh)
     eq("setup: OpenCode local entry created", _opencode_cfg["mcp"]["easy-websearch"],
-       {"type": "local", "command": ["node", _server_path], "enabled": True})
+       {"type": "local", "command": ["node", _opencode_server_path], "enabled": True})
 
     ok("setup: --all backs up pre-existing DSH cordis.patch.yml",
        os.path.exists(_e2e_dsh_config + ".bak"))
@@ -1409,7 +1568,7 @@ try:
        "# dsh keep" in _dsh_text
        and "- id: other-plugin" in _dsh_text
        and "id: mcp-easy-websearch" in _dsh_text
-       and f'- "{_server_path}"' in _dsh_text)
+       and f'- "{_dsh_server_path}"' in _dsh_text)
 
     _list_env = dict(_e2e_env)
     _list_env["BRAVE_API_KEY"] = "sentinel-key-12345"

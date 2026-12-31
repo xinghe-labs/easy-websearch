@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import re
 
 from engines.registry import ENGINES, engine_groups
+from time_range import parse_time_range
 
 # Env aliases: the same key is often exported under a different name than the
 # one we read (KIMI_API_KEY vs MOONSHOT_API_KEY, GOOGLE_CSE_API_KEY vs
@@ -54,6 +57,10 @@ ENGINE_ALIASES = {
     "context7_docs": "context7", "deepwiki_mcp": "deepwiki",
     "brave_search": "brave", "tavily_search": "tavily", "firecrawl_search": "firecrawl",
 }
+
+# Shared with cli.mjs: 2,147,483,000 ms stays inside a 32-bit millisecond timer
+# (Node's setTimeout overflows to 1 ms above 2^31-1) and inside settimeout().
+MAX_TIMEOUT_SECONDS = 2_147_483
 
 
 def resolve_engine_name(raw: str) -> str | None:
@@ -108,25 +115,74 @@ class _CommaAppendAction(argparse.Action):
         setattr(namespace, self.dest, current)
 
 
+class _TimeoutAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        values = min(values, MAX_TIMEOUT_SECONDS)
+        setattr(namespace, self.dest, values)
+        namespace.timeout_limit = values
+
+
+def parse_unsigned_integer(value):
+    if not re.fullmatch(r"\+?[0-9]+", value.strip()):
+        raise argparse.ArgumentTypeError("expected a nonnegative whole number")
+    number = int(value)
+    if number > (1 << 53) - 1:
+        raise argparse.ArgumentTypeError("integer is too large")
+    return number
+
+
+def parse_positive_integer(value):
+    number = parse_unsigned_integer(value)
+    if number == 0:
+        raise argparse.ArgumentTypeError("expected a positive whole number")
+    return number
+
+
+def add_timeout_argument(parser, default=8):
+    parser.set_defaults(timeout_limit=None)
+    parser.add_argument("--timeout", type=parse_positive_integer, action=_TimeoutAction, default=default,
+                        help=f"per-attempt timeout in seconds (default {default})")
+
+
+def parse_since_flag(value):
+    if parse_time_range(value) is None:
+        raise argparse.ArgumentTypeError(
+            "use a time window such as 7d, week, or a calendar date in YYYY-MM-DD format")
+    return value
+
+
+def parse_days_flag(value: str):
+    if not re.fullmatch(r"\+?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value.strip()):
+        raise argparse.ArgumentTypeError("use a nonnegative number of days, or --since for values like 3d")
+    days = float(value)
+    if not math.isfinite(days):
+        raise argparse.ArgumentTypeError("use a finite number of days")
+    return int(days) if days.is_integer() else days
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="easy-websearch: multi-engine web search")
     p.add_argument("query", nargs="+")
-    p.add_argument("-n", "--num", type=int, default=None)
-    p.add_argument("--days", type=int, default=None)
-    p.add_argument("--since", default="")
+    p.add_argument("-n", "--num", type=parse_positive_integer, default=None,
+                   help="maximum results, a positive integer (default 10)")
+    p.add_argument("--days", type=parse_days_flag, default=None,
+                   help="time window in days (fractions allowed)")
+    p.add_argument("--since", type=parse_since_flag)
     p.add_argument("--site", action=_CommaAppendAction, default=[])
     p.add_argument("--exclude-site", dest="exclude_site", action=_CommaAppendAction, default=[])
     p.add_argument("--lang", default="")
     p.add_argument("--engine", default="")
-    p.add_argument("--timeout", type=int, default=8)
+    add_timeout_argument(p)
     p.add_argument("--no-cooldown", action="store_true")
+    p.add_argument("--read-only", action="store_true",
+                   help="disable page caching and cooldown/state writes")
     p.add_argument("--fast", action="store_true",
-                   help="quick lookup: ddg, bing, examcp, parallelmcp")
+                   help="return completed results after at most 4s of engine work")
     p.add_argument("--direct", action="store_true",
                    help="bypass any proxy for all engines")
     p.add_argument("--no-dedupe", dest="no_dedupe", action="store_true",
                    help="keep near-duplicate hits (syndicated copies)")
-    p.add_argument("--max-per-domain", dest="max_per_domain", type=int, default=None,
+    p.add_argument("--max-per-domain", dest="max_per_domain", type=parse_unsigned_integer, default=None,
                    help="cap hits per site in the head of the list (default 3, 0 = off)")
     p.add_argument("--json", action="store_true")
     p.epilog = usage_epilog()
@@ -156,14 +212,24 @@ def apply_config(args, cfg: dict | None = None):
         args.num = cfg.get("n", 10)
     if args.days is None:
         args.days = cfg.get("days", 0)
-    if not args.direct and cfg.get("direct"):
+    if cfg.get("direct") is True:
         args.direct = True
+    if args.timeout_limit is None:
+        timeout = cfg.get("timeout")
+        if isinstance(timeout, (int, float, str)):
+            try:
+                seconds = float(parse_days_flag(str(timeout)))
+            except (argparse.ArgumentTypeError, ValueError, OverflowError):
+                pass
+            else:
+                if seconds > 0 and math.isfinite(seconds * 1000):
+                    args.timeout = min(seconds, MAX_TIMEOUT_SECONDS)
     if not args.engine and cfg.get("engines"):
         args.engine = cfg["engines"]
     # Default 3, config-overridable, flag wins — same precedence as the node twin.
     if args.max_per_domain is None:
         args.max_per_domain = cfg.get("maxPerDomain", 3)
-    if not args.no_dedupe and cfg.get("noDedupe"):
+    if cfg.get("noDedupe") is True:
         args.no_dedupe = True
     return args
 

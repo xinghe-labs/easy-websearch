@@ -406,7 +406,7 @@ async function engineSo360(ctx) {
     if (lastErr && rotationExpired(deadline)) break;
     const { url: buildUrl, referer, parse } = variant;
     try {
-      const { status, body, retryAfterMs } = await fetchText(buildUrl(ctx.query, adv), {
+      const { status, body, retryAfterMs } = await retryFetch(buildUrl(ctx.query, adv), {
         timeout: ctx.timeout,
         headers: { referer },
       });

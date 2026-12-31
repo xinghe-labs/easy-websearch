@@ -72,7 +72,7 @@ easy-websearch doctor
 
 | | Built-in web tools | Single-engine skills | **easy-websearch** |
 | --- | --- | --- | --- |
-| Works with zero API keys | Agent-dependent | Usually no | ✅ 9 keyless defaults + 15 intent verticals |
+| Works with zero API keys | Agent-dependent | Usually no | ✅ 9 keyless defaults + 25 intent verticals |
 | Survives blocks & rate limits | Uncontrolled | ❌ Single point of failure | ✅ Per-engine failover + RRF fusion + typed cooldown |
 | Chinese sources | Inconsistent | Rarely tuned | ✅ `cn-zh` / `zh-CN` tuning, Baidu + Juejin/CSDN/知乎 reachable |
 | Source transparency | Hidden | Partial | ✅ Per-engine status + per-hit engine attribution + confidence gate |
@@ -100,12 +100,14 @@ All three shapes share the exact same 84-engine pool, filters, page cache, and c
 | Flag | Behavior |
 | --- | --- |
 | `setup --list` | Zero-write preview: detected Skill dirs, MCP clients, Node/Python versions, proxy status, configured key count |
-| `setup --all` | Installs Skill into detected dirs **and** registers MCP in detected clients |
+| `setup --all` | Installs Skill into the native directories of detected MCP clients **and** registers those clients |
 | `setup` | Installs Skill only (default, backward-compatible) |
 | `setup --mcp` | Registers MCP only |
 | `setup --mcp --client claude-code,codex,cursor` | Targets specific clients (`claude-code`, `claude-desktop`, `cursor`, `codex`, `opencode`, `gemini`, `dsh`) |
 | `setup --all --no-doctor` | Offline deploy (skips network doctor; still checks local MCP handshake) |
 | `setup --all --uninstall` | Removes `easy-websearch` Skill folders and MCP config entries cleanly |
+
+For a detected client with an MCP config or ready config directory, `--all` creates its native Skill directory on first install and points that client's MCP entry to the installed copy. An explicit `--client` works the same way with clients that do not exist yet. An explicit `--dir` overrides the Skill destination.
 
 **Auto-detected targets:**
 - **Skill directories (11)**: `~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, `~/.pi/agent/skills`, `$XDG_CONFIG_HOME/opencode/skills`, `~/.cursor/skills`, `~/.gemini/skills`, `$DSH_HOME/skills` (`~/.dsh/skills`), plus project `./.claude/skills`, `./.agents/skills`, and `./.dsh/skills`.
@@ -118,16 +120,20 @@ All three shapes share the exact same 84-engine pool, filters, page cache, and c
   - **Gemini CLI** (`~/.gemini/settings.json` → `mcpServers`)
   - **DeepSeek Harness (DSH)** (`~/.dsh/cordis.patch.yml` or `$DSH_HOME/cordis.patch.yml` → `@deepseek-ai/dsh-mcp-client`)
 
+When `CODEX_HOME` is set, setup uses `$CODEX_HOME/skills` and
+`$CODEX_HOME/config.toml` for Codex installation, detection, and removal.
+
 ### 2. MCP server (`server.mjs` / `easy-websearch-mcp`)
 
 Speaks JSON-RPC 2.0 over stdio and exposes **4 tools**:
 
 | Tool | Purpose | Key parameters |
 | --- | --- | --- |
-| `web_search` | Multi-engine RRF-fused search | `query`, `lang` (`zh`/`en`), `n`, `engines`, `site`, `exclude_site`, `since`, `fast`, `direct`, `no_cooldown`, `no_dedupe`, `max_per_domain`, `timeout` |
-| `read_page` | URL → clean Markdown | `url`, `max_chars` (default `8000`), `direct`, `timeout`; returns a trusted `[via · chars · date]` header outside the untrusted content fence |
-| `deep_research` | Multi-round evidence pack | `question`, `queries`, `depth`, `lang`, `since`, `engines`, `site`, `exclude_site`, `direct`, `max_searches`, `max_fetches` (`0` = search only), `no_cache`, `excerpt_chars`, `timeout` |
-| `engine_status` | Inventory, cooldowns & live probe | `probe` (`true` for live check), `direct`, `clear_cooldown` (`true` to reset cooldowns) |
+| `web_search` | Multi-engine RRF-fused search | `query`, `lang` (`zh`/`en`), `n`, `engines`, `site`, `exclude_site`, `since`, `fast`, `direct`, `no_cooldown`, `no_dedupe`, `max_per_domain`, `timeout`, `read_only` |
+| `read_page` | URL → clean Markdown | `url`, `max_chars` (default `8000`), `direct`, `timeout`, `read_only`; returns a trusted `[via · chars · date]` header outside the untrusted content fence |
+| `deep_research` | Multi-round evidence pack | `question`, `queries`, `depth`, `lang`, `since`, `engines`, `site`, `exclude_site`, `direct`, `max_searches`, `max_fetches` (`0` = search only), `no_cache`, `excerpt_chars`, `timeout`, `read_only` |
+
+Pass `read_only: true` when a run must not write files. It disables page caching and cooldown/key-pool state writes. `no_cache` disables page caching only.
 
 Manual configuration (if you don't use `setup --all` / `--mcp`):
 
@@ -138,7 +144,7 @@ Manual configuration (if you don't use `setup --all` / `--mcp`):
   "mcpServers": {
     "easy-websearch": {
       "command": "npx",
-      "args": ["-y", "easy-websearch-mcp"]
+      "args": ["-y", "easy-websearch", "mcp-serve"]
     }
   }
 }
@@ -181,14 +187,15 @@ args = ["mcp-serve"]
         command: npx
         args:
           - "-y"
-          - "easy-websearch-mcp"
+          - "easy-websearch"
+          - "mcp-serve"
 ```
 
 Quick stdio smoke test:
 
 ```bash
 echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"web_search","arguments":{"query":"webgpu","n":3}}}' \
-  | npx -y easy-websearch-mcp
+  | npx -y easy-websearch mcp-serve
 ```
 
 ### 3. CLI (`easy-websearch` / Node / Python)
@@ -215,6 +222,10 @@ easy-websearch fetch --allow-private "http://127.0.0.1:3000/docs" --json
 # Multi-round deep research (with 6h page cache, cross-hits & quality gate)
 easy-websearch research "compare local LLM deployment options" --depth 2 --max-fetches 4 --json
 ```
+
+Fast search uses a 4-second deadline for engine work. It returns completed hits
+and adds `partial: true` and `engines_cancelled` to JSON if some engines were still
+running. The MCP `web_search` tool uses the same deadline with `fast: true`.
 
 Save personal defaults in `~/.config/easy-websearch/config.json` (or `$XDG_CONFIG_HOME/easy-websearch/config.json`; CLI flags always win; UTF-8 BOM supported on Windows):
 
@@ -259,7 +270,7 @@ Enable `json` under `search.formats` in SearXNG's `settings.yml`. Full guide: [d
 ## How it works
 
 1. **RRF fusion & dedupe**: Each engine contributes `1 / (60 + rank)` after URL normalization (tracking params stripped, Bing `/ck/a` and DDG `/l/?uddg=` decoded). Near-duplicate syndicated articles collapse to the highest-ranked copy, and results are interleaved by domain (default max 3 per domain in the head; overflow moves to the tail).
-2. **Typed failure cooldown**: Failing engines are benched by failure class instead of burning every future request — **1–2m** (escalating up to 5–15m) for transient network/timeout/server errors, **5–30m** for anti-bot blocks, **1–30m** (or `Retry-After`) for rate limits, and **6h** for invalid API keys/config. Override anytime with `--no-cooldown`, `--engine <name>`, or `doctor --clear-cooldown`.
+2. **Typed failure cooldown**: Network, timeout, and server failures start at **1–2m** (escalating up to 5–15m). Anti-bot blocks cool down for **5–30m**, rate limits for **1–30m** (or `Retry-After`), and invalid credentials or configuration for **6h**. Credential failures cool the affected key, leaving other keys available. `--engine <name>` overrides engine cooldowns. Use `--no-cooldown` to bypass cooldowns for one search or `doctor --clear-cooldown` to reset the ledger.
 3. **5-step page reader & safety**: `fetch` / `read_page` runs **direct HTML→Markdown → Exa MCP (keyless) → Parallel MCP (keyless) → Firecrawl (keyed) → r.jina.ai**. Direct extraction preserves `<pre><code>` fenced blocks and multiline tables, enforces a 5 MB streaming body cap, rejects non-readable binary types and masked 404s, blocks loopback/private/metadata SSRF targets (override with `--allow-private`), and wraps returned page text in `<<<UNTRUSTED PAGE CONTENT>>>` fences.
 
 ---
@@ -281,14 +292,14 @@ scripts/
   setup.mjs / setup.py         one-command Skill + MCP installer
   page.mjs / page.py           HTML→Markdown, boilerplate/date extraction, reader chain
   engines/catalog.json         single source of truth for all 84 engines
-tests/                         offline parity suite (10 suites) + live e2e matrix (64 checks)
+tests/                         offline parity suite + live e2e matrix
 ```
 
 Run the full offline parity suite locally (no network required; runs in CI on Ubuntu 22.04 Python 3.9, Ubuntu latest, macOS, and Windows):
 
 ```bash
-bash tests/parity.sh           # 10 suites: 431 Node + 430 Python unit tests, 37/37 corpus (100% recall/precision), 32 engine snapshots, catalog checks
-bash tests/e2e.sh              # 64 live end-to-end checks
+bash tests/parity.sh           # unit, parser, research, corpus, snapshot, and catalog checks
+bash tests/e2e.sh              # 63 live end-to-end checks
 ```
 
 ---

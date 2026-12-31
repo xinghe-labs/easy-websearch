@@ -22,95 +22,55 @@
  *   --exclude-site foo.com  drop a domain (repeatable)
  *   --max-searches 8      search budget cap (default 8)
  *   --max-fetches 12      fetch budget cap (default 12)
- *   --timeout 8           per-engine timeout (seconds)
+ *   --timeout 8           per-attempt timeout for searches and page reads (seconds)
  *   --json                machine-readable output
  *   --direct              bypass proxy for all requests
  */
 import {
-  ENGINES, availableEngines, normalizeUrl, setForceDirect, engineBenched,
+  availableEngines, setForceDirect, engineBenched, makeRunner, recordCooldowns,
 } from "./search.mjs";
-import { applyKeyAliases, resolveEngineName } from "./cli.mjs";
+import { applyKeyAliases, parseSinceFlag, parseTimeoutFlag, parseUnsignedInteger, resolveEngineName } from "./cli.mjs";
 import { buildQuery, routeAuto } from "./query.mjs";
-import { installKeyPools, KEY_POOLS, loadCooldowns } from "./state.mjs";
-import { KeyPool } from "./cooldown.mjs";
+import { loadCooldowns, updateCooldowns } from "./state.mjs";
+import { isEngineAvailable } from "./engines/registry.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { fetchReadable } from "./page.mjs";
-import { fuseResults, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQuality, assessConfidence } from "./fuse.mjs";
+import { fetchReadable, jinaUpstreamError, pageDateFields } from "./page.mjs";
+import {
+  fuseResults, filterBySite, researchResultUrlKey, pageUrlKey, dedupeNearDuplicates, diversifyByDomain,
+  evidenceSourceUrl, assessEvidenceQuality, assessConfidence,
+} from "./fuse.mjs";
 import { isOffTopicScrapedHit } from "./rank.mjs";
-import { smartTruncate, stripForgedMarkers, truncateText, estimateTokens, redactSecrets, fenceUntrusted } from "./safe-text.mjs";
+import { smartTruncate, stripForgedMarkers, truncateText, estimateTokens, redactSecrets, fenceUntrusted, oneLine } from "./safe-text.mjs";
 import { cacheGet, cacheSet, cacheEnabled } from "./cache.mjs";
-import { classifyFailure } from "./cooldown.mjs";
-import { parseTimeRange, daysOf } from "./time-range.mjs";
+import { daysOf } from "./time-range.mjs";
 
 
 // ─────────────────────────────── pure helpers (import-safe) ──
 /**
- * Domain of a result URL the way `search` measures it: lowercase host, no
- * `www.`, "" for anything unparsable. Kept here (not inlined in the CLI) so a
- * test can import the same rule the pipeline uses.
- */
-function siteHostOf(url) {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "").toLowerCase();
-  } catch {
-    return "";
-  }
-}
-/** A `--site` argument reduced to a bare domain: no scheme, no www., no path. */
-function siteNorm(domain) {
-  return String(domain || "")
-    .toLowerCase()
-    .replace(/^https?:\/\//, "")
-    .replace(/^www\./, "")
-    .replace(/\/.*$/, "");
-}
-/**
- * Enforce --site / --exclude-site on already-fused results. Same semantics as
- * `search.mjs`: a site matches itself and every sub-domain (`h === d ||
- * h.endsWith("." + d)`), because handing `site:` to the engines is advisory —
- * vertical engines ignore it and bing does not always honour it.
- */
-function filterBySite(results, sites, excludeSites) {
-  const wanted = (sites || []).map(siteNorm).filter(Boolean);
-  const excluded = (excludeSites || []).map(siteNorm).filter(Boolean);
-  if (!wanted.length && !excluded.length) return results || [];
-  const inDomain = (h, d) => h === d || h.endsWith("." + d);
-  return (results || []).filter((r) => {
-    const h = siteHostOf(r.url);
-    if (wanted.length && !wanted.some((d) => inDomain(h, d))) return false;
-    if (excluded.some((d) => inDomain(h, d))) return false;
-    return true;
-  });
-}
-
-/**
- * Attach fetch results to search results by normalised URL, so a clean URL and
- * its tracking-parameter variant resolve to the same fetched page. Mutates the
+ * Attach fetch results by page URL, preserving host, format, and version while
+ * sharing the fetch with tracking-parameter variants. Mutates the
  * result rows in place and returns the estimated token cost of the excerpts it
  * attached (the caller adds it to its budget).
  */
 function attachFetchResults(searchResults, fetchResults) {
-  const fetchByUrl = new Map((fetchResults || []).filter(Boolean).map((f) => [normalizeUrl(f.url), f]));
+  const fetchByUrl = new Map((fetchResults || []).filter(Boolean).map((f) => [pageUrlKey(f.url), f]));
   let tokens = 0;
   for (const sr of searchResults || []) {
     for (const r of (sr && sr.results) || []) {
-      const f = fetchByUrl.get(normalizeUrl(r.url));
+      const f = fetchByUrl.get(pageUrlKey(r.url));
       if (f && f.ok) {
         r.fetched = true;
         // Fence page text: it is attacker-controlled data, and a reader must be
         // able to tell where the tool's words end and the page's begin.
         // The body was pre-cleaned before truncation, so skip the second pass:
         // it would erase smartTruncate's real omitted-character count.
-        r.content_excerpt = fenceUntrusted(f.excerpt, { source: r.url, sanitize: false });
+        r.content_excerpt = fenceUntrusted(f.excerpt, { source: f.final_url || r.url, sanitize: false });
+        if (f.final_url && f.final_url !== r.url) r.final_url = f.final_url;
         if (f.via) r.fetch_via = f.via;
         if (f.cached) r.from_cache = true;
-        // The page's own date — the only freshness evidence in the pack.
-        if (f.date) {
-          r.date = f.date;
-          r.date_kind = f.date_kind;
-        }
+        Object.assign(r, pageDateFields(f));
         tokens += estimateTokens(r.content_excerpt);
       }
       // A failed page fetch must be visible: the agent is told to read
@@ -124,31 +84,43 @@ function attachFetchResults(searchResults, fetchResults) {
   return tokens;
 }
 
+function evidenceHits(evidence) {
+  const hits = new Map();
+  for (const sr of evidence || []) {
+    const seen = new Set();
+    for (const r of sr?.results || []) {
+      const source = evidenceSourceUrl(r);
+      const key = pageUrlKey(source);
+      if (!hits.has(key)) hits.set(key, { url: r.url, source, engines: new Set(), seen: 0 });
+      const hit = hits.get(key);
+      if (r.url === key) {
+        hit.url = key;
+        hit.source = source;
+      }
+      if (!seen.has(key)) hit.seen++;
+      seen.add(key);
+      for (const engine of r.engines || []) hit.engines.add(engine);
+    }
+  }
+  return [...hits].map(([key, hit]) => ({ key, ...hit, engines: [...hit.engines].sort() }));
+}
+
 /**
  * Cross-hit analysis over a finished evidence pack. Agreement is counted per
  * *engine*, not per sub-query: one engine returning a URL in three sub-queries
- * is still one confirmation. Ties break on sub-query appearances, then URL
+ * is still one hit. A group displays an eligible result URL, preferring its
+ * canonical URL if available. Ties break on sub-query appearances, then the canonical URL
  * (UTF-16 code-unit order, same as Python's utf-16-be byte order).
  */
-function computeCrossHits(evidence) {
-  const hits = new Map();
-  for (const sr of evidence || []) {
-    for (const r of (sr && sr.results) || []) {
-      const key = normalizeUrl(r.url);
-      if (!hits.has(key)) hits.set(key, { engines: new Set(), count: 0 });
-      const h = hits.get(key);
-      h.count++;
-      for (const e of r.engines || []) h.engines.add(e);
-    }
-  }
-  return [...hits.entries()]
-    .filter(([, h]) => h.engines.size >= 2)
-    .map(([url, h]) => ({ url, engines: [...h.engines].sort(), count: h.engines.size, seen: h.count }))
+function computeCrossHits(evidence, hits = evidenceHits(evidence)) {
+  return hits
+    .filter((hit) => hit.engines.length >= 2)
+    .map((hit) => ({ ...hit, count: hit.engines.length }))
     .sort((a, b) => {
       if (b.count !== a.count) return b.count - a.count;
       if (b.seen !== a.seen) return b.seen - a.seen;
-      if (a.url === b.url) return 0;
-      return a.url < b.url ? -1 : 1;
+      if (a.key === b.key) return 0;
+      return a.key < b.key ? -1 : 1;
     })
     .slice(0, 15)
     .map((hit) => ({ url: hit.url, engines: hit.engines, count: hit.count }));
@@ -165,37 +137,34 @@ function computeCoverage(evidence) {
   return coverage;
 }
 
-/**
- * Per-engine statuses for `assessConfidence`, aggregated across sub-queries.
- * Passing one entry per sub-query made `max_searches: 1` claim "only 1 engine
- * answered" even when four engines corroborated the hits.
- */
+/** Count each engine once, using a successful response if any query got one. */
 function engineStatusesFromEvidence(evidence) {
-  const seen = new Set();
+  const byName = new Map();
   for (const sr of evidence || []) {
-    for (const name of (sr && sr.engines) || []) seen.add(name);
-    for (const r of (sr && sr.results) || []) {
-      for (const name of (r && r.engines) || []) seen.add(name);
+    for (const status of sr?.engine_statuses || []) {
+      if (status.skipped) continue;
+      const previous = byName.get(status.name);
+      if (!previous || (status.ok && !previous.ok)) byName.set(status.name, status);
     }
   }
-  return [...seen].map((name) => ({ name, ok: true }));
+  return [...byName.values()];
 }
 
 
 // ────────────────────────────────────────────── CLI ──
-const USAGE = 'Usage: node scripts/research.mjs "question" [--queries "q1,q2,q3"] [--depth 2] [--lang zh] [--since 7d] [--engine ddg,bing] [--site example.com] [--exclude-site foo.com] [--max-searches 8] [--max-fetches 12] [--timeout 8] [--excerpt-chars 2000] [--no-cache] [--json] [--direct]';
+const USAGE = 'Usage: node scripts/research.mjs "question" [--queries "q1,q2,q3"] [--depth 2] [--lang zh] [--since 7d] [--engine ddg,bing] [--site example.com] [--exclude-site foo.com] [--max-searches 8] [--max-fetches 12] [--timeout 8] [--excerpt-chars 2000] [--no-cache] [--read-only] [--json] [--direct]';
 const VALUE_FLAGS = new Set([
   "--queries", "--depth", "--lang", "--since", "--engine", "--site", "--exclude-site",
   "--max-searches", "--max-fetches", "--timeout", "--excerpt-chars",
 ]);
-const KNOWN_FLAGS = new Set([...VALUE_FLAGS, "--no-cache", "--json", "--direct", "--help", "-h"]);
+const KNOWN_FLAGS = new Set([...VALUE_FLAGS, "--no-cache", "--read-only", "--json", "--direct", "--help", "-h"]);
 
 function newFlags() {
   return {
-    queries: "", depth: 2, lang: "", since: "", engines: "",
+    queries: null, depth: 2, lang: "", since: "", engines: "",
     site: [], excludeSite: [],
     maxSearches: 8, maxFetches: 12, timeout: 8, json: false, direct: false,
-    excerptChars: 2000, noCache: false,
+    excerptChars: 2000, noCache: false, readOnly: false,
   };
 }
 
@@ -204,9 +173,13 @@ function newFlags() {
  * for help. Kept out of the module body so importing this file (tests do) never
  * parses a foreign process's argv.
  */
-function parseNonNegInt(raw, fallback) {
-  const n = parseInt(raw, 10);
-  return Number.isNaN(n) ? fallback : Math.max(n, 0);
+function parseNonNegInt(raw, flag) {
+  const n = parseUnsignedInteger(raw);
+  if (n === null) {
+    console.error(`Invalid value for ${flag}. Use a nonnegative whole number.`);
+    process.exit(2);
+  }
+  return n;
 }
 
 function pushSites(list, raw) {
@@ -221,8 +194,11 @@ function parseCli(argv) {
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    // --help must never be treated as a question: it would launch a full
-    // research run against the literal word "--help".
+    if (a === "--") { rest.push(...argv.slice(i + 1)); break; }
+    // An attached value is opaque, including an empty string or a leading '-'.
+    if (a.startsWith("--queries=")) { flags.queries = a.slice("--queries=".length); continue; }
+    // Before the delimiter, --help must never be treated as a question: it
+    // would launch a full research run against the literal word "--help".
     if (a === "--help" || a === "-h") { console.log(USAGE); return null; }
     // Same validation contract as `search`: reject a typo before any network
     // call, and never let a value flag swallow the next flag as its value.
@@ -234,18 +210,25 @@ function parseCli(argv) {
       console.error(`Missing value for option: ${a}\n${USAGE}`);
       process.exit(2);
     }
-    if (a === "--queries") flags.queries = argv[++i] || "";
-    else if (a === "--depth") flags.depth = parseNonNegInt(argv[++i], 2);
+    if (a === "--queries") flags.queries = argv[++i];
+    else if (a === "--depth") flags.depth = parseNonNegInt(argv[++i], a);
     else if (a === "--lang") flags.lang = argv[++i] || "";
-    else if (a === "--since") flags.since = argv[++i] || "";
+    else if (a === "--since") {
+      flags.since = argv[++i];
+      flags.time = parseSinceFlag(flags.since);
+    }
     else if (a === "--engine") flags.engines = argv[++i] || "";
     else if (a === "--site") pushSites(flags.site, argv[++i]);
     else if (a === "--exclude-site") pushSites(flags.excludeSite, argv[++i]);
-    else if (a === "--max-searches") flags.maxSearches = parseInt(argv[++i], 10) || 8;
-    else if (a === "--max-fetches") flags.maxFetches = parseNonNegInt(argv[++i], 12);
-    else if (a === "--timeout") flags.timeout = parseInt(argv[++i], 10) || 8;
-    else if (a === "--excerpt-chars") flags.excerptChars = parseInt(argv[++i], 10) || 2000;
+    else if (a === "--max-searches") flags.maxSearches = parseNonNegInt(argv[++i], a);
+    else if (a === "--max-fetches") flags.maxFetches = parseNonNegInt(argv[++i], a);
+    else if (a === "--timeout") {
+      flags.timeoutLimit = parseTimeoutFlag(argv[++i]);
+      flags.timeout = flags.timeoutLimit / 1000;
+    }
+    else if (a === "--excerpt-chars") flags.excerptChars = parseNonNegInt(argv[++i], a);
     else if (a === "--no-cache") flags.noCache = true;
+    else if (a === "--read-only") flags.readOnly = true;
     else if (a === "--json") flags.json = true;
     else if (a === "--direct") flags.direct = true;
     else rest.push(a);
@@ -299,18 +282,9 @@ async function main() {
     process.exit(2);
   }
 
-  // Same startup contract as `search`: env aliases first, then key pools, so
-  // availability checks and the engines agree about what is configured. A pool
-  // ("k1,k2") becomes its first usable key — an engine sends the variable
-  // verbatim as a header, so the comma list would be one bogus token.
   applyKeyAliases();
-  installKeyPools();
   const keyState = loadCooldowns();
-  const keyPool = new KeyPool({ state: keyState.__keys && typeof keyState.__keys === "object" ? keyState.__keys : {} });
-  for (const [keyEnv, pool] of KEY_POOLS) {
-    const fresh = pool.keys.find((k) => !keyPool.isCooling(k));
-    if (fresh) process.env[keyEnv] = fresh;
-  }
+  const keyOutcomes = [];
 
   let explicitEngines = null;
   if (flags.engines) {
@@ -323,30 +297,34 @@ async function main() {
     explicitEngines = resolved;
   }
 
-  if (flags.noCache) process.env.EASY_WEB_SEARCH_NO_CACHE = "1";
-  // One window object for every sub-search: research is where "latest" matters
-  // most, and the quality gate can only vouch for freshness if the searches were
-  // actually filtered.
-  flags.time = parseTimeRange(flags.since);
+  if (flags.readOnly) {
+    process.env.EASY_WEB_SEARCH_READ_ONLY = "1";
+    process.env.EASY_WEB_SEARCH_NO_CACHE = "1";
+  } else if (flags.noCache) {
+    process.env.EASY_WEB_SEARCH_NO_CACHE = "1";
+  }
   if (flags.direct || process.env.EASY_WEB_SEARCH_DIRECT === "1") setForceDirect(true);
 
   // --site / --exclude-site ride into every sub-query with buildQuery's rules;
-  // the fused list is filtered again below because engine-side `site:` is only
+  // the returned URLs are filtered locally because engine-side `site:` is only
   // advisory.
-  const rawSubQueries = flags.queries
-    ? flags.queries.split(",").map(s => s.trim()).filter(Boolean).slice(0, 6)
-    : defaultSubQueries(question);
+  const plannedQueries = flags.queries === null
+    ? defaultSubQueries(question)
+    : flags.queries.split(",").map(s => s.trim()).filter(Boolean);
+  if (!plannedQueries.length) {
+    console.error("--queries requires at least one nonempty query.");
+    process.exit(2);
+  }
+  const rawSubQueries = plannedQueries.slice(0, Math.max(0, flags.maxSearches));
   const subQueries = flags.site.length || flags.excludeSite.length
     ? rawSubQueries.map((q) => buildQuery({ query: q, site: flags.site, excludeSite: flags.excludeSite }))
     : rawSubQueries;
 
-  const budget = { searches: 0, fetches: 0, fetch_failures: 0, cache_hits: 0, tokens: 0 };
+  const budget = { searches: subQueries.length, fetches: 0, fetch_failures: 0, cache_hits: 0, tokens: 0 };
 
   // ─────────────────────────────────────────── searching ──
   async function runSearch(subQuery) {
-    if (budget.searches >= flags.maxSearches) return null;
-    budget.searches++;
-    const engineCtx = { query: subQuery, n: 5, days: daysOf(flags.time), time: flags.time, lang: flags.lang, timeout: flags.timeout * 1000, engines: "", json: true, site: flags.site.slice(), excludeSite: flags.excludeSite.slice(), direct: flags.direct, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k.endsWith('_API_KEY') || k === 'SEARXNG_BASE_URL')) };
+    const engineCtx = { query: subQuery, n: 5, days: daysOf(flags.time), time: flags.time, lang: flags.lang, timeout: flags.timeout * 1000, timeoutLimit: flags.timeoutLimit, engines: "", json: true, site: flags.site.slice(), excludeSite: flags.excludeSite.slice(), direct: flags.direct, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k.endsWith('_API_KEY') || k === 'SEARXNG_BASE_URL')) };
 
     // Default pool first; without an explicit --engine the intent router wakes
     // the vertical engines this sub-query actually needs (and hands them the
@@ -356,9 +334,7 @@ async function main() {
     if (!explicitEngines) {
       const routed = routeAuto(subQuery);
       for (const n of routed.engines) {
-        const e = ENGINES[n];
-        if (!e || names.includes(n)) continue;
-        if (typeof e === "object" && e.key && !process.env[e.key] && !e.optionalKey) continue;
+        if (names.includes(n) || !isEngineAvailable(n)) continue;
         // A deep run is expensive; skip engines the search path already benched.
         if (engineBenched(n)) continue;
         names.push(n);
@@ -366,78 +342,58 @@ async function main() {
       if (routed.engines.length) engineCtx.intlQuery = routed.intlQuery;
       names = names.filter((name) => !engineBenched(name));
     }
-    if (!names.length) return { subQuery, results: [], engines_used: [] };
+    const runEngine = makeRunner(engineCtx, keyState.__keys, outcome => keyOutcomes.push(outcome));
+    const statuses = await Promise.all(names.map(runEngine));
 
-    const statuses = await Promise.all(names.map(async (name) => {
-      const e = ENGINES[name];
-      const fn = typeof e === "function" ? e : e.fn;
-      const t0 = Date.now();
-      try {
-        const results = await fn(engineCtx);
-        return { name, ok: true, results, ms: Date.now() - t0 };
-      } catch (err) {
-        return { name, ok: false, results: [], ms: Date.now() - t0, error: redactSecrets(err.message), kind: classifyFailure(err) };
-      }
-    }));
-
-    // RRF fusion — shared with the CLI so a research hit and a search hit rank
-    // the same way. Then collapse near-duplicates, stop one site from owning
-    // every slot, and drop off-topic scraped junk before the 8-hit cut, exactly
-    // like the search main path.
-    const fused = filterBySite(
-      diversifyByDomain(
-        dedupeNearDuplicates(fuseResults(statuses.filter(s => s.ok), { rrfK: 60 })),
-        { maxPerDomain: 3 },
-      ),
-      flags.site,
-      flags.excludeSite,
-    )
+    const ranked = fuseResults(statuses.filter(s => s.ok), {
+      sites: flags.site, excludeSites: flags.excludeSite, urlKey: researchResultUrlKey,
+    });
+    const fused = diversifyByDomain(dedupeNearDuplicates(ranked), { maxPerDomain: 3 })
       .filter(r => !isOffTopicScrapedHit(r, subQuery))
       .slice(0, 8)
       .map(r => ({ title: r.title, url: r.url, snippet: r.snippet, score: r.score, engines: r.engines }));
-    return { subQuery, results: fused, engines_used: statuses.map(s => s.name) };
+    return {
+      subQuery,
+      results: fused,
+      engines_used: statuses.filter(s => !s.skipped).map(s => s.name),
+      engine_statuses: statuses.map(({ results, completedAt, ...status }) => ({ ...status, count: results.length })),
+    };
   }
 
   // ─────────────────────────────────────────── fetching ──
-  async function fetchPage(url) {
-    if (budget.fetches >= flags.maxFetches) return null;
-    // Cache first: a follow-up question on the same topic re-fetches the same
-    // pages, and re-downloading them is slow and rate-limit bait. The key is the
-    // normalised URL so a tracking-parameter variant hits the same cache entry.
-    const cacheKey = `page:${normalizeUrl(url)}`;
-    const cached = cacheGet(cacheKey);
-    if (cached) {
-      budget.cache_hits++;
-      return { ...cached, cached: true };
-    }
-    budget.fetches++;
+  const fetchCap = Math.max(flags.excerptChars * 5, 20000);
+  const readLimitUnit = "utf16-code-units";
+  const allowFinalUrl = flags.site.length || flags.excludeSite.length
+    ? (url) => Boolean(url && filterBySite([{ url }], flags.site, flags.excludeSite).length)
+    : undefined;
+  const canReuse = (page) => typeof page?.content === "string" &&
+    (page.via !== "r.jina.ai" || !jinaUpstreamError(page.content)) &&
+    (!allowFinalUrl || (page.via === "direct" && allowFinalUrl(page.final_url)));
+  function readCachedPage(key) {
+    const complete = cacheGet(`${key}:complete`);
+    if (canReuse(complete) && complete.truncated === false) return complete;
+    const capped = cacheGet(`${key}:${readLimitUnit}`);
+    if (canReuse(capped) && capped.truncated === true &&
+        Number.isFinite(capped.read_limit) && capped.read_limit >= fetchCap) return capped;
+    return null;
+  }
+
+  async function fetchPage(url, cacheKey) {
     try {
-      // Same chain as `fetch.mjs` (direct → keyless readers → firecrawl → jina).
-      // A bare direct fetch here meant an evidence pack routinely reported
-      // "0 pages fetched" for sites that block datacenter IPs.
-      // Fetch a wider slice than excerptChars so smartTruncate actually sees
-      // the full article and can pick query-relevant middle paragraphs instead
-      // of being short-circuited by a head-only cut.
-      const fetchCap = Math.max(flags.excerptChars * 5, 20000);
       const got = await fetchReadable(url, {
-        timeout: Math.max(flags.timeout * 1500, 12000),
+        timeout: flags.timeoutLimit,
+        defaultTimeout: 12000,
         maxChars: fetchCap,
-        direct: flags.direct,
+        direct: flags.direct, allowFinalUrl,
       });
       if (!got.ok) return { url, ok: false, reason: redactSecrets(got.error || "fetch failed") };
-      // Keep the head plus the blocks that mention the question, not just the
-      // first N chars of a page whose answer is in the middle.
-      // Clean the page's own forged framing before truncation: smartTruncate's
-      // real "… [N chars omitted] …" marker is ours and must survive the fence.
-      const excerpt = smartTruncate(stripForgedMarkers(got.content), flags.excerptChars, { query: question });
-      const value = { url, ok: true, chars: got.chars, via: got.via, excerpt };
-      // The page's own date is the only freshness evidence in the pack.
-      if (got.date) {
-        value.date = got.date;
-        value.date_kind = got.date_kind;
-      }
-      cacheSet(cacheKey, value);
-      return value;
+      const page = {
+        content: stripForgedMarkers(got.content), via: got.via,
+        truncated: got.truncated, read_limit: fetchCap, ...pageDateFields(got),
+        ...(got.final_url ? { final_url: got.final_url } : {}),
+      };
+      cacheSet(`${cacheKey}:${got.truncated ? readLimitUnit : "complete"}`, page);
+      return { ...page, url, ok: true };
     } catch (e) {
       // Page fetch errors carry URLs (and sometimes credentials in them) — mask.
       return { url, ok: false, reason: redactSecrets(e.message) };
@@ -445,38 +401,59 @@ async function main() {
   }
 
   // ─────────────────────────────────────────── main loop ──
-  // Phase 1: parallel searches
-  const searchPromises = subQueries.map(q => runSearch(q));
-  const searchResults = await Promise.all(searchPromises);
-  const evidence = searchResults.filter(Boolean);
+  const evidence = await Promise.all(subQueries.map(runSearch));
+  if (keyOutcomes.length) updateCooldowns(state => recordCooldowns(state, [], keyOutcomes));
 
   // Phase 2: pick top URLs per sub-query → fetch
   const fetchTargets = [];
   const seen = new Set();
+  const depth = flags.maxFetches > 0 ? flags.depth : 0;
   for (const sr of evidence) {
-    for (const r of sr.results.slice(0, flags.depth)) {
-      const norm = normalizeUrl(r.url);
+    for (const r of sr.results.slice(0, depth)) {
+      const norm = pageUrlKey(r.url);
       if (seen.has(norm)) continue;
       seen.add(norm);
       fetchTargets.push(r.url);
     }
   }
-  const fetchResults = await Promise.all(fetchTargets.slice(0, flags.maxFetches).map(fetchPage));
+  const fetchResults = [];
+  const toFetch = [];
+  for (const url of fetchTargets) {
+    // Earlier keys could reuse a page read through a proxy with a different request path.
+    // Share complete pages. Keep reads capped in different units in separate entries.
+    const key = `page:v7:${pageUrlKey(url)}`;
+    const cached = readCachedPage(key);
+    if (cached) {
+      budget.cache_hits++;
+      fetchResults.push({ ...cached, url, ok: true, cached: true });
+    } else if (toFetch.length < flags.maxFetches) {
+      toFetch.push([url, key]);
+    }
+  }
+  budget.fetches = toFetch.length;
+  fetchResults.push(...await Promise.all(toFetch.map(([url, key]) => fetchPage(url, key))));
   // Count failures per fetch attempt (not per attachment: one URL can appear
   // under several sub-queries).
-  for (const f of fetchResults) if (f && !f.ok) budget.fetch_failures++;
+  for (const f of fetchResults) {
+    if (f.ok) {
+      f.excerpt = smartTruncate(f.content, flags.excerptChars, { query: question });
+    } else {
+      budget.fetch_failures++;
+    }
+  }
 
   // Phase 3: attach fetch results to evidence (normalised URL, so variants share).
   budget.tokens += attachFetchResults(evidence, fetchResults);
 
   // Phase 4: cross-hit analysis and per-engine coverage.
-  const crossHits = computeCrossHits(evidence);
+  const hits = evidenceHits(evidence);
+  const crossHits = computeCrossHits(evidence, hits);
 
   // ─────────────────────────────────────────── output ──
   const quality = assessEvidenceQuality({ evidence, crossHits, fetchStats: { failures: budget.fetch_failures } });
   const confidence = assessConfidence({
     statuses: engineStatusesFromEvidence(evidence),
-    results: evidence.flatMap(e => e.results || []),
+    results: hits.map(({ source, engines }) => ({ url: source, engines })),
   });
   const evidencePack = {
     question,
@@ -484,8 +461,6 @@ async function main() {
     evidence,
     cross_hits: crossHits,
     budget_used: budget,
-    // "Is this pack strong enough to write a cited answer from?" — answered
-    // before the agent spends tokens reading excerpts.
     quality,
     confidence,
     cache_enabled: cacheEnabled(),
@@ -498,14 +473,18 @@ async function main() {
   if (flags.json) {
     console.log(JSON.stringify(evidencePack, null, 2));
   } else {
-    const subLabel = evidence.length < subQueries.length
-      ? `${evidence.length}/${subQueries.length}`
-      : `${evidence.length}`;
     console.log(`═══ research: ${question} ═══`);
-    console.log(`子查询 ${subLabel} 个 · 搜索 ${budget.searches} 次 · 抓取 ${budget.fetches} 页 · 缓存命中 ${budget.cache_hits} · 交叉命中 ${crossHits.length} 个 URL`);
-    console.log(`证据质量: ${quality.level}（${quality.sources} 个来源 / ${quality.domains} 个域名 / ${quality.fetched} 页正文）${quality.notes.length ? ` — ${quality.notes.join("；")}` : ""}\n`);
+    console.log(`子查询 ${subQueries.length} 个 · 搜索 ${budget.searches} 次 · 抓取 ${budget.fetches} 页 · 缓存命中 ${budget.cache_hits} · 交叉命中 ${crossHits.length} 个 URL`);
+    console.log(`检索覆盖: ${quality.level}（${quality.sources} 个链接 / ${quality.domains} 个域名 / ${quality.fetched} 页正文）${quality.notes.length ? ` — ${quality.notes.join("；")}` : ""}\n`);
     for (const sr of evidence) {
       console.log(`── ${sr.subQuery} ──`);
+      if (!sr.results.length) {
+        const answered = sr.engine_statuses.filter(s => s.ok).length;
+        console.log(answered ? `  ${answered} 个引擎已响应，未保留结果` : "  无引擎成功响应");
+      }
+      for (const status of sr.engine_statuses) {
+        if (!status.ok) console.log(`  ${status.name}: ${status.error}`);
+      }
       const shown = (sr.results || []).slice(0, 5);
       for (const r of shown) {
         console.log(`  ${r.title}`);
@@ -520,7 +499,7 @@ async function main() {
       }
     }
     if (crossHits.length) {
-      console.log(`\n── 交叉命中（多引擎共同认可）──`);
+      console.log(`\n── 交叉命中（多个引擎返回同一链接）──`);
       for (const c of crossHits.slice(0, 5)) console.log(`  ${c.count}× ${c.url}`);
     }
     console.log(`预算: 搜索 ${budget.searches}/${flags.maxSearches} · 抓取 ${budget.fetches}/${flags.maxFetches}${budget.fetch_failures ? `（失败 ${budget.fetch_failures}）` : ""}`);

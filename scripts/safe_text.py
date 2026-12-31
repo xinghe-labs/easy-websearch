@@ -159,48 +159,84 @@ def smart_truncate(text, max_chars, query="", head_chars=0, tail_chars=0):
     if len(src) <= limit:
         return src
 
+    def marker(omitted):
+        return f"… [{omitted} chars omitted] …"
+
+    # Reserve room for each omission marker and its blank lines when choosing text.
+    gap_budget = len(marker(len(src))) + 4
+    if limit <= gap_budget + 2:
+        return truncate_text(src, limit)
+
     blocks = _split_blocks(src)
-    if len(blocks) <= 1:
-        head = head_chars or int(limit * 0.75)
-        tail = tail_chars or max(0, limit - head - 12)
-        h = truncate_text(src, head, marker="")
-        t = src[max(0, len(src) - tail):] if tail > 0 else ""
-        omitted = len(src) - len(h) - len(t)
-        return f"{h}\n\n… [{omitted} chars omitted] …\n\n{strip_lone_surrogates(t)}"
+    one_block = len(blocks) <= 1
+    head_budget = head_chars or min(int(limit * (0.75 if one_block else 0.35)), 2000)
+    head = truncate_text(src if one_block else blocks[0], min(head_budget, limit - gap_budget), marker="")
+    remainder = limit - len(head) - gap_budget
+    tail_budget = min(remainder, max(0, tail_chars or (remainder if one_block else min(int(limit * 0.15), 800))))
+    last = src if one_block else blocks[-1]
+    tail = strip_lone_surrogates(last[-tail_budget:]) if tail_budget else ""
+    if one_block:
+        return "\n\n".join(filter(None, (head, marker(len(src) - len(head) - len(tail)), tail)))
 
     terms = _query_terms(query)
-    scored = [(i, b, _score_block(b, terms)) for i, b in enumerate(blocks)]
-    head_budget = head_chars or min(int(limit * 0.35), 2000)
-    tail_budget = tail_chars or min(int(limit * 0.15), 800)
-    chosen = {0, len(blocks) - 1}
-    used = len(blocks[0]) + len(blocks[-1])
+    last_index = len(blocks) - 1
+    # The saved head and tail may omit a relevant part of either boundary block.
+    candidates = [blocks[0][len(head):], *blocks[1:-1], last[:len(last) - len(tail)]]
+    scored = [(i, len(block), _score_block(block, terms)) for i, block in enumerate(candidates)]
+    ranked = sorted((item for item in scored if item[2] > 0 or 0 < item[0] < last_index),
+                    key=lambda item: -item[2])
+    has_matches = bool(ranked and ranked[0][2] > 0)
+    chosen = {}
+    available = remainder - len(tail)
+    for i, length, score in ranked:
+        if has_matches and score == 0:
+            break
+        start, end = 0, length
+        cost = length + gap_budget
+        if cost > available:
+            # Keep matching text when its whole block exceeds the remaining budget.
+            window = available - 2 * gap_budget
+            if score == 0 or window <= 0:
+                continue
+            passage = candidates[i]
+            match = re.search("|".join(map(re.escape, terms)), passage, re.IGNORECASE)
+            if not match:
+                continue
+            start = max(0, min(match.start() - window // 4, len(passage) - window))
+            end = start + window
+            if _is_low(ord(passage[start])):
+                start += 1
+            if _is_high(ord(passage[end - 1])):
+                end -= 1
+            if start >= end:
+                continue
+            cost = end - start + 2 * gap_budget
+        chosen[i] = (start, end)
+        available -= cost
 
-    ranked = sorted((x for x in scored if x[0] not in (0, len(blocks) - 1)),
-                    key=lambda x: -x[2])
-    for i, b, _ in ranked:
-        if used + len(b) + 8 > limit:
-            continue
-        chosen.add(i)
-        used += len(b) + 8
-
-    parts = []
-    prev = -1
+    parts = [head] if head else []
     omitted = 0
-    for i, b in enumerate(blocks):
+    for i, block in enumerate(candidates):
         if i not in chosen:
-            omitted += len(b)
+            omitted += len(block)
             continue
-        if prev != -1 and i > prev + 1:
-            parts.append(f"… [{omitted} chars omitted] …")
-            omitted = 0
-        parts.append(b)
-        prev = i
+        start, end = chosen[i]
+        omitted += start
+        if omitted:
+            parts.append(marker(omitted))
+        excerpt = block[start:end]
+        if i == 0 and head and start == 0:
+            parts[0] += excerpt
+        else:
+            parts.append(excerpt)
+        omitted = len(block) - end
     if omitted:
-        parts.append(f"… [{omitted} chars omitted] …")
-    out = "\n\n".join(parts)
-    if len(out) > limit + head_budget + tail_budget:
-        out = truncate_text(out, limit)
-    return out
+        parts.append(marker(omitted))
+    if tail and chosen.get(last_index, (0, -1))[1] == len(candidates[last_index]):
+        parts[-1] += tail
+    elif tail:
+        parts.append(tail)
+    return "\n\n".join(parts)
 
 
 def _mask_token(t):

@@ -18,6 +18,8 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { fork } from "node:child_process";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import {
   parseArgs, printHelp, resolveEngineName, suggestEngine, applyKeyAliases,
@@ -27,14 +29,16 @@ import{  buildQuery, routeAuto, extractIntlQuery } from "./query.mjs";
 import{  fuse, isOffTopicScrapedHit, looksLikeJunk } from "./rank.mjs";
 import {
   fetchText, setForceDirect, stripTags, parseJson, httpBodyError,
-  shouldBypassProxyUrl, DEFAULT_TIMEOUT,
+  shouldBypassProxyUrl, withTimeoutLimit,
 } from "./http.mjs";
-import{  normalizeUrl, dedupeNearDuplicates, diversifyByDomain, assessConfidence } from "./fuse.mjs";
 import {
-  classifyFailure, cooldownMsFor, describeKind, FAILURE_KIND, KeyPool, numOr,
+  normalizeUrl, fuseResults, dedupeNearDuplicates, diversifyByDomain, assessConfidence,
+} from "./fuse.mjs";
+import {
+  classifyFailure, cooldownMsFor, describeKind, FAILURE_KIND, keyId, KeyPool, numOr, resolveKeys,
 } from "./cooldown.mjs";
 import {
-  cooldownPath, loadCooldowns, saveCooldowns, engineBenched, installKeyPools, KEY_POOLS,
+  cooldownPath, loadCooldowns, updateCooldowns, engineBenched, engineCooldownApplies, installKeyPools,
 } from "./state.mjs";
 import{  redactSecrets, oneLine, truncateText } from "./safe-text.mjs";
 import{  TIME_AWARE_ENGINES } from "./time-range.mjs";
@@ -45,6 +49,9 @@ import {
 } from "./engines/scrape.mjs";
 
 const USAGE_HINT = 'Usage: node search.mjs "query" [-n 10] [--days 7] [--site d] [--engine ddg,bing] [--json]';
+const FAST_SEARCH_TIMEOUT = 4000;
+const FAST_WORKER_FLAG = "--fast-worker";
+const DEADLINE_KIND = "deadline_exceeded";
 
 // Env aliases are applied before anything reads a key, so availability checks
 // and the engines themselves agree about what is configured.
@@ -80,11 +87,11 @@ function parseStage(argv) {
     console.error("Error: query is required\n" + USAGE_HINT + "\nRun with --help for details.");
     process.exit(2);
   }
-  // --fast is for quick lookups: its pool is small but the scrapers rotate
-  // endpoints on failure, so the default 8s timeout turned a dead ddg into a
-  // 16s wall. Quick lookups want a short fuse by default.
   setForceDirect(args.direct || process.env.EASY_WEB_SEARCH_DIRECT === "1");
-  if (args.fast && args.timeout === DEFAULT_TIMEOUT) args.timeout = 4000;
+  if (args.readOnly) {
+    process.env.EASY_WEB_SEARCH_READ_ONLY = "1";
+    process.env.EASY_WEB_SEARCH_NO_CACHE = "1";
+  }
   if (args.engines) {
     const requested = args.engines.split(",").map((s) => s.trim()).filter(Boolean);
     const resolved = [];
@@ -149,7 +156,8 @@ function routeStage(args) {
   // --engine always wins). Never skip down to zero engines.
   const state = args.noCooldown ? {} : loadCooldowns();
   const now = Date.now();
-  const inCooldown = engines.filter((n) => numOr(state[n] && state[n].until) > now);
+  const inCooldown = engines.filter((n) => numOr(state[n] && state[n].until) > now
+    && engineCooldownApplies(n, state[n]));
   const cooldownSkipped = [];
   if (!args.engines && inCooldown.length && inCooldown.length < engines.length) {
     for (const n of inCooldown) {
@@ -165,60 +173,142 @@ function routeStage(args) {
  * One engine, one timeout, one classification. A keyed engine with a pool
  * retries on the next key when (and only when) the failure is about the key.
  */
-function makeRunner(ctx, args, state) {
-  const keyPool = new KeyPool({
-    state: state.__keys && typeof state.__keys === "object" ? state.__keys : {},
-    persist: function (next) {
-      state.__keys = next;
-      if (!args.noCooldown) saveCooldowns(state);
-    },
-  });
+function makeRunner(ctx, keyState, publishKeyOutcome) {
+  const keyPool = new KeyPool({ state: { ...keyState } });
   return async function (name) {
-    // Idempotent and lazy on purpose: the pool must exist wherever an engine is
-    // actually invoked, so this cannot drift out of sync with the run path the
-    // way a one-shot call in main() did.
-    installKeyPools();
     const e = ENGINES[name];
     const fn = typeof e === "function" ? e : e.fn;
-    const keyEnv = typeof e === "object" ? e.key : null;
-    const pool = keyEnv ? KEY_POOLS.get(keyEnv) : null;
-    const t0 = Date.now();
+    const keyEnv = e.key;
+    const keys = keyEnv && e.setup !== "instance" ? resolveKeys(name, keyEnv) : [];
+    if (keyEnv && e.setup !== "instance" && !e.optionalKey && !keys.length) {
+      return { name, ok: false, count: 0, ms: 0, results: [], skipped: true,
+        kind: FAILURE_KIND.CONFIG, error: `missing key: set ${keyEnv} or EASY_WEB_SEARCH_${name.toUpperCase()}_KEYS` };
+    }
+    const started = performance.now();
     let attempts = 0;
-    let lastErr = null;
-    const maxAttempts = pool ? Math.min(pool.keys.length, 3) : 1;
-    while (attempts < maxAttempts) {
+    let failure;
+
+    function record(outcome) {
+      keyPool.applyOutcome(outcome);
+      publishKeyOutcome?.(outcome);
+    }
+
+    for (const key of keys.length ? keys : [null]) {
+      if (attempts >= 3) break;
+      if (key && keyPool.isCooling(key)) continue;
       attempts++;
+      const attemptStarted = Date.now();
+      const attemptCtx = key ? { ...ctx, env: { ...ctx.env, [keyEnv]: key } } : ctx;
       try {
-        const results = await fn(ctx);
-        if (keyEnv && pool) keyPool.succeed(process.env[keyEnv]);
-        const row ={  name: name, ok: true, count: results.length, ms: Date.now() - t0, results: results, error: "" };
-        if (attempts > 1) row.attempts = attempts;
-        return row;
+        const results = await withTimeoutLimit(ctx.timeoutLimit, () => fn(attemptCtx));
+        if (key) record({ id: keyId(key), at: attemptStarted });
+        const completedAt = Date.now();
+        return { name, ok: true, count: results.length, ms: Math.floor(performance.now() - started),
+          completedAt, results, error: "", attempts };
       } catch (err) {
-        lastErr = err;
-        const kind = classifyFailure(err, undefined,{  keyless: !keyEnv });
-        if (keyEnv && pool) {
-          keyPool.fail(process.env[keyEnv], kind,{  resetMs: err.resetMs === undefined ? null : err.resetMs, reason: err.message });
-        }
-        // Another key helps only for a dead or exhausted credential. A block,
-        // a timeout or a 5xx would fail identically with the next key.
-        if (!pool || (kind !== FAILURE_KIND.AUTH && kind !== FAILURE_KIND.RATE_LIMIT)) break;
-        const next = keyPool.pick(pool.keys.filter((k) => k !== process.env[keyEnv]));
-        if (!next) break;
-        process.env[keyEnv] = next;
+        const kind = classifyFailure(err, undefined, { keyless: !keyEnv });
+        const message = String(err?.message ?? err);
+        const error = redactSecrets(key ? message.replaceAll(key, "[REDACTED]") : message);
+        const resetMs = err?.resetMs;
+        failure = { kind, error, resetMs };
+        if (!key || (kind !== FAILURE_KIND.AUTH && kind !== FAILURE_KIND.RATE_LIMIT)) break;
+        record({ id: keyId(key), kind, at: Date.now(), reason: error, resetMs });
       }
     }
-    const kind = classifyFailure(lastErr, undefined,{  keyless: !keyEnv });
-    const row = {
-      name: name, ok: false, count: 0, ms: Date.now() - t0, results: [],
-      // Error strings end up in JSON, logs and bug reports — mask credentials.
-      error: redactSecrets(lastErr && lastErr.message ? lastErr.message : "unknown error"),
-      kind: kind,
-    };
-    if (lastErr && lastErr.resetMs) row.resetMs = lastErr.resetMs;
-    if (attempts > 1) row.attempts = attempts;
-    return row;
+    if (!attempts) {
+      return { name, ok: false, count: 0, ms: 0, results: [], skipped: true,
+        error: "skipped (all configured keys are in cooldown)" };
+    }
+    const retryPending = failure && (failure.kind === FAILURE_KIND.AUTH || failure.kind === FAILURE_KIND.RATE_LIMIT)
+      && keys.some((key) => !keyPool.isCooling(key));
+    const completedAt = Date.now();
+    return { name, ok: false, count: 0, ms: Math.floor(performance.now() - started),
+      completedAt, results: [], attempts, ...failure,
+      ...(retryPending ? { note: "credential retry limit reached; other keys remain available for the next search" } : {}) };
   };
+}
+
+function runFastWorker() {
+  // An outer caller can kill the search command before its own deadline.
+  // Exit on IPC disconnect so no engine work survives a dead parent.
+  process.once("disconnect", () => process.exit());
+  process.once("message", async ({ ctx, engines, keyState, noCooldown }) => {
+    const publish = (message) => {
+      if (process.connected) process.send(message, () => {});
+    };
+    try {
+      setForceDirect(ctx.direct || process.env.EASY_WEB_SEARCH_DIRECT === "1");
+      const publishOutcome = noCooldown ? null : (keyOutcome) => publish({ keyOutcome });
+      const runEngine = makeRunner(ctx, keyState, publishOutcome);
+      await Promise.all(engines.map(async (name) => {
+        publish({ status: await runEngine(name) });
+      }));
+    } catch (err) {
+      publish({ error: redactSecrets(err.message) });
+    }
+  });
+}
+
+/** Isolate engine work so the deadline can also stop DNS and stalled redirects. */
+function runFastPool(ctx, engines, keyState, publishOutcome) {
+  return new Promise((resolve, reject) => {
+    const deadline = performance.now() + FAST_SEARCH_TIMEOUT;
+    const child = fork(fileURLToPath(import.meta.url), [FAST_WORKER_FLAG], {
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+      execArgv: [],
+    });
+    const completed = new Map();
+    let expired = false;
+    let stopping = false;
+    let workerError;
+
+    function stop() {
+      if (stopping) return;
+      stopping = true;
+      clearTimeout(timer);
+      child.kill("SIGKILL");
+    }
+
+    function expire() {
+      expired = true;
+      stop();
+    }
+
+    function fail(err) {
+      if (stopping) return;
+      workerError = err;
+      stop();
+    }
+
+    const timer = setTimeout(expire, Math.max(0, Math.ceil(deadline - performance.now())));
+    child.on("message", (message) => {
+      if (stopping) return;
+      if (performance.now() >= deadline) { expire(); return; }
+      if (message.status) {
+        completed.set(message.status.name, message.status);
+        if (completed.size === engines.length) stop();
+      } else if (message.keyOutcome) {
+        publishOutcome?.(message.keyOutcome);
+      } else if (message.error) {
+        fail(new Error(message.error));
+      }
+    });
+    child.on("error", fail);
+    child.on("close", () => {
+      clearTimeout(timer);
+      if (!expired && completed.size !== engines.length) {
+        reject(workerError || new Error("fast search worker exited before reporting all engines"));
+        return;
+      }
+      resolve(engines.map((name) => completed.get(name) ?? {
+        name, ok: false, count: 0, ms: FAST_SEARCH_TIMEOUT, results: [],
+        kind: DEADLINE_KIND, error: "fast search deadline reached",
+      }));
+    });
+    child.send({ ctx, engines, keyState, noCooldown: !publishOutcome }, (err) => {
+      if (err) fail(err);
+    });
+  });
 }
 
 /**
@@ -228,46 +318,15 @@ function makeRunner(ctx, args, state) {
  * instead of costing seconds for nothing.
  */
 async function runStage(ctx, engines, args, state) {
-  const runEngine = makeRunner(ctx, args, state);
-  const statuses = await Promise.all(engines.map(runEngine));
-
-  const EMPTY_STREAK_LIMIT = 2;
-  let dirty = false;
-  for (const s of statuses) {
-    const prev = state[s.name];
-    if (s.ok && s.count > 0) {
-      if (prev) {
-        delete state[s.name];
-        dirty = true;
-      }
-    } else if (s.ok) {
-      const zeros = (prev && prev.zeros ? prev.zeros : 0) + 1;
-      if (zeros >= EMPTY_STREAK_LIMIT) {
-        state[s.name] = {
-          until: Date.now() + cooldownMsFor(FAILURE_KIND.EMPTY),
-          reason: "no results in " + zeros + " consecutive queries",
-          kind: FAILURE_KIND.EMPTY,
-          zeros: zeros,
-        };
-        dirty = true;
-      } else if (!prev || prev.zeros !== zeros) {
-        state[s.name] = Object.assign({}, prev || {}, { zeros: zeros });
-        dirty = true;
-      }
-    } else {
-      // The bench length follows the failure kind: a 401 is a dead credential
-      // (6h), a 429 uses the server's Retry-After when present, a captcha is
-      // minutes. Never shorten a cooldown that is already running — a transient
-      // blip must not override a 6h auth bench.
-      const failures = (prev && prev.failures ? prev.failures : 0) + 1;
-      const kind = s.kind || classifyFailure(s.error);
-      const ms = cooldownMsFor(kind, failures, s.resetMs === undefined ? null : s.resetMs);
-      const until = Math.max(numOr(prev && prev.until), Date.now() + ms);
-      state[s.name] ={  until: until, reason: oneLine(s.error, 120), failures: failures, kind: kind };
-      dirty = true;
-    }
+  const keyOutcomes = [];
+  const publishOutcome = args.noCooldown ? null : (outcome) => keyOutcomes.push(outcome);
+  const statuses = args.fast && engines.length
+    ? await runFastPool(ctx, engines, state.__keys, publishOutcome)
+    : await Promise.all(engines.map(makeRunner(ctx, state.__keys, publishOutcome)));
+  const attempted = statuses.some((status) => !status.skipped && status.kind !== DEADLINE_KIND);
+  if (!args.noCooldown && (attempted || keyOutcomes.length)) {
+    updateCooldowns((fresh) => recordCooldowns(fresh, statuses, keyOutcomes), { fast: args.fast });
   }
-  if (dirty && !args.noCooldown) saveCooldowns(state);
 
   // "ok but zero hits" is not a failure. Label it so a caller never mistakes
   // an idle engine for a broken one.
@@ -286,41 +345,71 @@ async function runStage(ctx, engines, args, state) {
   return statuses;
 }
 
+function recordCooldowns(state, statuses, keyOutcomes) {
+  const EMPTY_STREAK_LIMIT = 2;
+  const keyPool = new KeyPool({ state: state.__keys });
+  for (const outcome of keyOutcomes) keyPool.applyOutcome(outcome);
+  let dirty = keyPool.dirty;
+  if (keyPool.dirty) {
+    if (Object.keys(keyPool.state).length) state.__keys = keyPool.state;
+    else delete state.__keys;
+  }
+  for (const s of statuses) {
+    if (s.skipped || s.kind === DEADLINE_KIND) continue;
+    const previous = state[s.name];
+    const updatedAt = numOr(previous?.updated_at);
+    const hasHits = s.ok && s.count > 0;
+    const recovered = previous?.until === 0 && !previous.zeros && !previous.kind;
+    // Another process may have committed a newer result while a peer engine
+    // was still running. A hit wins ties at the clock's millisecond precision.
+    if ((updatedAt > s.completedAt && (s.ok || recovered)) ||
+        (updatedAt === s.completedAt && recovered && !hasHits)) continue;
+    const prev = engineCooldownApplies(s.name, previous) ? previous : undefined;
+    if (hasHits) {
+      state[s.name] = { until: 0, updated_at: s.completedAt };
+    } else if (s.ok) {
+      const zeros = numOr(prev?.zeros) + 1;
+      if (zeros >= EMPTY_STREAK_LIMIT) {
+        state[s.name] = {
+          until: s.completedAt + cooldownMsFor(FAILURE_KIND.EMPTY),
+          reason: "no results in " + zeros + " consecutive queries",
+          kind: FAILURE_KIND.EMPTY,
+          zeros,
+          updated_at: s.completedAt,
+        };
+      } else {
+        state[s.name] = { ...prev, zeros, updated_at: s.completedAt };
+      }
+    } else {
+      const kind = s.kind || classifyFailure(s.error);
+      if (!engineCooldownApplies(s.name, { kind })) {
+        if (previous && !prev) {
+          state[s.name] = { until: 0, updated_at: s.completedAt };
+          dirty = true;
+        }
+        continue;
+      }
+      // Only an applicable prior cooldown can contribute its duration or failures.
+      const failures = numOr(prev?.failures) + 1;
+      const ms = cooldownMsFor(kind, failures, s.resetMs ?? null);
+      const until = s.completedAt + ms;
+      const record = numOr(prev?.until) > until ? prev : { until, reason: oneLine(s.error, 120), kind };
+      state[s.name] = { ...record, failures, updated_at: Math.max(updatedAt, s.completedAt) };
+    }
+    dirty = true;
+  }
+  return dirty;
+}
+
 // ──────────────────────────────────────────────────── stage 4: render ----
 /**
- * Fuse, filter, then print. The visible page is ten *different* hits when ten
+ * Filter, fuse, then print. The visible page is ten *different* hits when ten
  * exist: syndicated copies collapse and one site cannot own every slot.
  */
 function renderStage(args, ctx, statuses, allEngines) {
-  let ranked = fuse(statuses.filter((s) => s.ok));
-  // --site / --exclude-site are enforced HERE, not only by handing the site:
-  // operator to engines: vertical engines ignore it outright (juejin, csdn,
-  // github...) and bing does not always honour it, so "restrict to domain"
-  // was advisory. Filtering the fused set makes the promise true for every
-  // engine.
-  if (args.site.length || args.excludeSite.length) {
-    const hostOf = function (u) {
-      try {
-        return new URL(u).hostname.replace(/^www\./, "").toLowerCase();
-      } catch (e) {
-        return "";
-      }
-    };
-    const norm = function (d) {
-      return d.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
-    };
-    const sites = args.site.map(norm).filter(Boolean);
-    const excluded = args.excludeSite.map(norm).filter(Boolean);
-    const inDomain = function (h, d) {
-      return h === d || h.endsWith("." + d);
-    };
-    ranked = ranked.filter(function (r) {
-      const h = hostOf(r.url);
-      if (sites.length && !sites.some((d) => inDomain(h, d))) return false;
-      if (excluded.some((d) => inDomain(h, d))) return false;
-      return true;
-    });
-  }
+  let ranked = fuseResults(statuses.filter((s) => s.ok), {
+    sites: args.site, excludeSites: args.excludeSite,
+  });
   // Collapse syndicated copies (the same article on a mirror, a partner or a
   // content farm) and stop one site from owning every slot. Both run before
   // the -n cut so the visible page is ten *different* hits when ten exist.
@@ -328,20 +417,24 @@ function renderStage(args, ctx, statuses, allEngines) {
   ranked = diversifyByDomain(ranked,{  maxPerDomain: args.maxPerDomain });
   const fused = ranked.filter((r) => !isOffTopicScrapedHit(r, ctx.query)).slice(0, args.n);
 
-  const answered = statuses.filter((st) => st.ok);
-  const failedEngines = statuses.filter((st) => !st.ok).map((st) => st.name);
+  const completed = statuses.filter((st) => !st.skipped && st.kind !== DEADLINE_KIND);
+  const cancelledEngines = statuses.filter((st) => st.kind === DEADLINE_KIND).map((st) => st.name);
+  const partial = cancelledEngines.length > 0;
+  const answered = completed.filter((st) => st.ok);
+  const failedEngines = completed.filter((st) => !st.ok).map((st) => st.name);
   const skippedEngines = allEngines.filter((st) => st.skipped).map((st) => st.name);
-  const allFailed = answered.length === 0;
+  const allFailed = !partial && completed.length > 0 && answered.length === 0;
   // How far should the caller trust this set? Assess over engines actually
   // attempted on this request so cooldown-skipped engines do not contradict
   // `engines_failed` (matching search.py).
-  const confidence = assessConfidence({ statuses, results: fused });
+  const confidence = assessConfidence({ statuses: completed, results: fused });
 
   if (args.json) {
     const engines = allEngines.map(function (st) {
       const row ={  name: st.name, ok: st.ok, count: st.count, ms: st.ms, error: st.error };
       if (!st.ok && st.kind) row.kind = st.kind;
-      if (st.resetMs) row.reset_ms = st.resetMs;
+      if (st.skipped) row.skipped = true;
+      if (st.resetMs != null) row.reset_ms = st.resetMs;
       if (st.attempts > 1) row.attempts = st.attempts;
       if (st.note) row.note = st.note;
       return row;
@@ -363,20 +456,22 @@ function renderStage(args, ctx, statuses, allEngines) {
       engines_ok: answered.map((st) => st.name),
       engines_failed: failedEngines,
       ...(skippedEngines.length ? { engines_skipped: skippedEngines } : {}),
+      ...(partial ? { partial: true, engines_cancelled: cancelledEngines } : {}),
       // kind/reset_ms let a caller tell "quota exhausted, retry in 2m" from
       // "captcha wall, try another engine" without parsing English.
       engines: engines,
       confidence: confidence,
       results: results,
     }, null, 2));
-    if (allFailed) process.exitCode = 1;
+    if (answered.length === 0) process.exitCode = 1;
     return;
   }
   const engineLine = allEngines
     .map(function (s) {
       let state;
       if (s.ok) state = s.count + " results";
-      else if (s.count === 0 && s.ms === 0 && s.error.startsWith("skipped")) state = s.error;
+      else if (s.kind === DEADLINE_KIND) state = "cancelled (" + s.error + ")";
+      else if (s.skipped) state = s.error;
       else state = "FAILED (" + s.error + ")";
       const note = s.note ? " [" + s.note + "]" : "";
       return s.name + ": " + state + " in " + s.ms + "ms" + note;
@@ -388,7 +483,7 @@ function renderStage(args, ctx, statuses, allEngines) {
   const confNotes = confidence.notes.length ? " — " + confidence.notes.join("; ") : "";
   console.log("confidence: " + confidence.level + confNotes + "\n");
   if (fused.length === 0) {
-    console.error("No results from any engine.");
+    console.error(partial ? "No results before the fast search deadline." : "No results from any engine.");
     process.exit(1);
   }
   for (const [i, r] of fused.entries()) {
@@ -404,7 +499,15 @@ async function main() {
   const args = parseStage(process.argv.slice(2));
   if (!args) return;
   const routed = routeStage(args);
-  const statuses = await runStage(routed.ctx, routed.engines, args, routed.state);
+  let statuses;
+  try {
+    statuses = await runStage(routed.ctx, routed.engines, args, routed.state);
+  } catch (err) {
+    if (!args.fast) throw err;
+    console.error("Error: fast search failed: " + redactSecrets(err.message));
+    process.exitCode = 1;
+    return;
+  }
   renderStage(args, routed.ctx, statuses, routed.cooldownSkipped.concat(statuses));
 }
 
@@ -416,13 +519,16 @@ function isEntryScript(metaUrl) {
   };
   return norm(fileURLToPath(metaUrl)) === norm(process.argv[1]);
 }
-if (isEntryScript(import.meta.url)) await main();
+if (isEntryScript(import.meta.url)) {
+  if (process.send && process.argv[2] === FAST_WORKER_FLAG) runFastWorker();
+  else await main();
+}
 
 // Public surface kept at the old path: doctor.mjs, research.mjs, server.mjs and
 // the test suites import from here, and moving the code is not a reason to make
 // them all change their imports.
 export {
-  ENGINES, availableEngines, parseArgs, buildQuery, looksLikeJunk, isOffTopicScrapedHit,
+  ENGINES, availableEngines, parseArgs, buildQuery, looksLikeJunk, isOffTopicScrapedHit, makeRunner, recordCooldowns,
   cooldownPath, searxngBaseAndAuth, setForceDirect, shouldBypassProxyUrl, routeAuto,
   extractIntlQuery,
   fetchText, stripTags, parseJson, normalizeUrl, fuse, httpBodyError,

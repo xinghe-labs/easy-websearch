@@ -4,7 +4,7 @@
  * Zero npm dependencies. Node >= 18.
  *
  * Usage:
- *   node fetch.mjs <url> [--json] [--timeout 15] [--max-chars 20000] [--direct] [--allow-private]
+ *   node fetch.mjs <url> [--json] [--timeout 15] [--max-chars 20000] [--read-only] [--direct] [--allow-private]
  *
  * Strategy (reliability-first), implemented in page.mjs so research.mjs shares
  * exactly the same chain:
@@ -18,20 +18,22 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fetchReadable } from "./page.mjs";
+import { MAX_TIMEOUT_SECONDS, parseUnsignedInteger } from "./cli.mjs";
 import { fenceUntrusted } from "./safe-text.mjs";
 
-const USAGE = "Usage: node fetch.mjs <url> [--json] [--timeout 15] [--max-chars 20000] [--direct] [--allow-private]";
+const USAGE = "Usage: node fetch.mjs <url> [--json] [--timeout 15] [--max-chars 20000] [--read-only] [--direct] [--allow-private]";
 const HELP = `${USAGE}
 Options:
   --json           machine-readable output
   --timeout <sec>  per-attempt timeout (default 15)
   --max-chars <n>  max content length (default 20000)
+  --read-only      disable page caching and cooldown/state writes
   --direct         bypass any proxy for this request
   --allow-private  allow localhost/private addresses (SSRF guard off)
   -h, --help       show this help`;
 
 const VALUE_FLAGS = new Set(["--timeout", "--max-chars"]);
-const BOOLEAN_FLAGS = new Set(["--json", "--direct", "--allow-private", "--help", "-h"]);
+const BOOLEAN_FLAGS = new Set(["--json", "--read-only", "--direct", "--allow-private", "--help", "-h"]);
 
 /**
  * argv in, a fetch request out. A positional URL may appear before or after
@@ -42,7 +44,7 @@ const BOOLEAN_FLAGS = new Set(["--json", "--direct", "--allow-private", "--help"
 function parseFetchArgs(argv) {
   const parsed = {
     url: "", timeout: 15000, maxChars: 20000,
-    json: false, direct: false, allowPrivate: false, help: false, error: "",
+    json: false, readOnly: false, direct: false, allowPrivate: false, help: false, error: "",
   };
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
@@ -59,9 +61,15 @@ function parseFetchArgs(argv) {
           return parsed;
         }
         const value = argv[++i];
-        if (a === "--timeout") parsed.timeout = (parseInt(value, 10) || 15) * 1000;
-        else parsed.maxChars = parseInt(value, 10) || 20000;
+        const count = parseUnsignedInteger(value);
+        if (count === null || (a === "--timeout" && count === 0)) {
+          parsed.error = `Invalid value for ${a}. Use ${a === "--timeout" ? "a positive" : "a nonnegative"} whole number.`;
+          return parsed;
+        }
+        if (a === "--timeout") parsed.timeoutLimit = parsed.timeout = Math.min(count, MAX_TIMEOUT_SECONDS) * 1000;
+        else parsed.maxChars = count;
       } else if (a === "--json") parsed.json = true;
+      else if (a === "--read-only") parsed.readOnly = true;
       else if (a === "--direct") parsed.direct = true;
       else if (a === "--allow-private") parsed.allowPrivate = true;
       continue;
@@ -89,10 +97,14 @@ async function main() {
   // The SSRF guard reads this env var at call time; setting it here keeps the
   // flag scoped to this process.
   if (parsed.allowPrivate) process.env.EASY_WEB_SEARCH_ALLOW_PRIVATE = "1";
+  if (parsed.readOnly) {
+    process.env.EASY_WEB_SEARCH_READ_ONLY = "1";
+    process.env.EASY_WEB_SEARCH_NO_CACHE = "1";
+  }
   const direct = parsed.direct || process.env.EASY_WEB_SEARCH_DIRECT === "1";
 
   const out = await fetchReadable(parsed.url, {
-    timeout: parsed.timeout,
+    timeout: parsed.timeoutLimit,
     maxChars: parsed.maxChars,
     direct,
   });

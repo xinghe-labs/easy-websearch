@@ -2,7 +2,7 @@ name: unit-parity
 
 # Offline test matrix run in BOTH runtimes (node + python twins): pure
 # functions, SERP parser snapshots, the extraction corpus, and engine snapshots
-# (22 recorded real responses replayed through the real engines).
+# (32 recorded real responses replayed through the real engines).
 #
 # Engine markup drift is the failure mode this exists for: a provider changes
 # its HTML, the parser tests still pass because their fixtures are trimmed by

@@ -93,9 +93,11 @@ a key into a command line, log, or file; never spend paid quota just to
 "verify a key works".
 
 Any `*_API_KEY` may hold **several keys** separated by comma, semicolon or
-newline. The engine rotates through them, and a key that answers 401/402/429 is
-benched for 30-60 min while the remaining keys keep working — so one saturated
-free tier does not take the engine down:
+newline. The engine rotates through them on authentication or quota failures.
+Cooldowns apply to individual keys: authentication failures use the credential
+cooldown, and rate limits honor the server's reset hint. Node search attempts
+up to three usable keys per run; unused keys remain available on the next run
+while failed keys cool down:
 
 ```bash
 export BRAVE_API_KEY="key1,key2,key3"
@@ -114,3 +116,8 @@ If the user's environment has an HTTP(S)_PROXY set, both runtimes honor it
 automatically (Node via a built-in CONNECT tunnel; Python via urllib).
 `NO_PROXY`/`no_proxy` is honored in both (comma-separated suffixes, `*`, CIDR
 and `host:port` forms); `localhost`, `127.0.0.1` and `::1` always go direct.
+
+## Engine feasibility notes
+
+Probe evidence, rejected candidates and version history for individual engines
+live in [engine-notes.md](engine-notes.md).

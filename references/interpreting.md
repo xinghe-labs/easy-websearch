@@ -16,18 +16,26 @@ this file holds the detail for diagnosing a surprising result set.
 - A failed engine (`ddg: FAILED (HTTP 202)`) is normal and non-fatal: fusion
   continues with the rest. Do not retry the whole search because one engine
   failed.
+- In fast mode, `partial: true` means the search reached its 4-second deadline.
+  The engines listed in `engines_cancelled` have `kind: "deadline_exceeded"`.
+  Completed failures appear in `engines_failed`. A deadline cancellation leaves
+  the engine's cooldown state as it was.
 - All engines failed → report the errors; suggest setting an API key.
-- Engines marked `skipped (cooldown: 30m auth)` failed recently; the cooldown
-  avoids re-burning requests on them (state:
-  `$XDG_CACHE_HOME/easy-websearch/cooldowns.json`). The bench length follows the
-  failure: 10 min for timeout/bot wall/5xx, 30 min for `auth` or `quota`, 60 min
-  for `rate_limit` — or the provider's `Retry-After` / `X-RateLimit-Reset` when
-  that names a longer window. Reset with `node scripts/doctor.mjs
-  --clear-cooldown`; override with `--engine <name>` or `--no-cooldown` when the
-  user asks to retry. An engine that answers with **zero hits twice in a row**
+- Engines marked `skipped (cooldown 360m, bad or missing credentials: HTTP 401)`
+  failed recently; the cooldown avoids re-burning requests on them (state:
+  `$XDG_CACHE_HOME/easy-websearch/cooldowns.json`). The first failure benches
+  for 1–2 min (rate limit 1m, network 1m, timeout/server 2m) or 5 min (anti-bot
+  block); repeats escalate to the cap (rate limit 30m, anti-bot 30m, timeout
+  10m, network 5m, server 15m). `auth` and config problems bench 6h. A
+  provider `Retry-After` / `X-RateLimit-Reset` hint replaces the policy length
+  (at least 1s). Reset with `node scripts/doctor.mjs --clear-cooldown`.
+  `--engine <name>` bypasses the engine cooldown.
+  `--no-cooldown` also bypasses recorded credential cooldowns. An engine that
+  answers with **zero hits twice in a row**
   is benched for 5 minutes too — a dead upstream should not keep costing a slot
-  on every run. With a multi-key pool only the key that failed is benched;
-  `doctor` shows `1/3 keys benched`.
+  on every run. Credential failures in a multi-key pool bench the affected
+  key. If every configured key is cooling down, the engine appears in
+  `engines_skipped` with the reason `all configured keys are in cooldown`.
 
 ## Why a result set looks thin
 
@@ -40,9 +48,8 @@ this file holds the detail for diagnosing a surprising result set.
   academic terms, 什么是/百科, repo/源码, ...). That is why a medical question no
   longer returns React interview posts from a tech blog. `--engine` always
   overrides the routing.
-- **`--site` / `--exclude-site` are enforced on the fused set**, so the filter
-  holds for every engine even though vertical engines ignore the `site:`
-  operator internally.
+- **`--site` / `--exclude-site` apply to each provider's returned URL before
+  fusion.** The filters apply even when a provider ignores `site:` in its query.
 - **Deduplication**: near-duplicate hits (the same article syndicated on five
   sites) collapse into the highest-ranked copy, and a single domain is capped at
   3 of the returned hits so one site cannot fill the list. Nothing is deleted —
@@ -65,18 +72,17 @@ identifier passed through as `id_list` instead of being searched as a phrase.
 `https://doi.org/…` and `arxiv.org/pdf/<id>v2.pdf` normalise to one hit, so the
 same paper reported by three engines collapses to one row.
 
-## `confidence` is a hint, not a verdict
+## Retrieval coverage
 
-`confidence: {level, score, notes}` (and `quality` in a research pack) describe
-**the evidence**, not the truth. Use it to decide whether to hedge, not as
-something to report. `high` on a single domain still means one domain.
+`confidence: {level, score, notes}` summarizes engine responses, shared URLs,
+and domain spread. Research `quality` counts distinct URLs, domains, and pages
+read. Check claim support by reading the original material and identifying
+which sources independently corroborate it.
 
 ## When things look broken
 
-- **Wall clock**: a normal call is 2-4s. If one `search` call runs past ~15s, do
-  not retry the same query — switch to `--engine ddg,bing` for a fast answer, or
-  tell the user the network is slow and give them what you have. A single slow
-  engine should not cost the user three identical attempts.
+- **Wall clock**: use `--fast` when response time matters. It allows four seconds
+  for engines to respond, then ranks the results already collected.
 - **Two consecutive anomalies** → run `doctor` once and report which engine is
   down, which key is missing, whether the proxy is detected. Don't keep
   re-rolling keywords.

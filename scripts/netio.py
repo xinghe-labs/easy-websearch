@@ -173,6 +173,25 @@ def is_private_host(hostname):
     return not is_public_address(host)
 
 
+def page_request_url(url):
+    """Normalize the HTTP authority while preserving urllib's request path and query."""
+    parts = urlsplit(url)
+    host = parts.hostname
+    if parts.scheme not in ("http", "https") or not host:
+        raise ValueError("invalid HTTP URL")
+    if ":" in host:
+        host = f"[{host}]"
+    port = parts.port
+    if port is not None and port != (443 if parts.scheme == "https" else 80):
+        host += f":{port}"
+    userinfo, separator, _ = parts.netloc.rpartition("@")
+    path = parts.path or "/"
+    base = f"{parts.scheme}://{userinfo}{separator}{host}{path}"
+    if parts.query or url.partition("#")[0].endswith("?"):
+        return f"{base}?{parts.query}"
+    return base
+
+
 def assert_public_url(url, allow_private=None):
     """Raise RuntimeError when `url` must not be fetched (scheme + literal host)."""
     if allow_private is None:

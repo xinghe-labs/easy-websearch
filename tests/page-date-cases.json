@@ -1,0 +1,377 @@
+[
+  {
+    "name": "invalid metadata yields to the next valid tag",
+    "html": [
+      "<meta property='article:published_time' content='2021-02-31'>",
+      "<meta itemprop='datePublished' content='2024-02-29'>",
+      "<meta property='article:modified_time' content='2024/02/30'>",
+      "<meta property='article:modified_time' content='2024/03/01'>"
+    ],
+    "expected": {
+      "date": "2024-03-01",
+      "date_kind": "modified",
+      "published_date": "2024-02-29",
+      "modified_date": "2024-03-01"
+    }
+  },
+  {
+    "name": "a malformed RFC date does not roll into the next month",
+    "html": [
+      "<meta property='article:published_time' content='Tue, 31 Feb 2026 12:34:56 GMT'>",
+      "<meta itemprop='datePublished' content='2024-02-29'>"
+    ],
+    "expected": {
+      "date": "2024-02-29",
+      "date_kind": "published",
+      "published_date": "2024-02-29"
+    }
+  },
+  {
+    "name": "numeric slash, dot, and mixed dates use calendar validation",
+    "html": [
+      "<meta property='article:published_time' content='2/30/2026'>",
+      "<meta property='article:published_time' content='2026.02.30'>",
+      "<meta property='article:published_time' content='2026-02/30'>",
+      "<meta itemprop='datePublished' content='2024.02/29'>",
+      "<meta property='article:modified_time' content='3/1/2024'>"
+    ],
+    "expected": {
+      "date": "2024-03-01",
+      "date_kind": "modified",
+      "published_date": "2024-02-29",
+      "modified_date": "2024-03-01"
+    }
+  },
+  {
+    "name": "out-of-range RFC dates yield to the next valid tag",
+    "html": [
+      "<meta name='description' content='Fri, 01 Jan 9999 10:00:00 GMT'>",
+      "<meta property='article:published_time' content='Mon, 01 Jan 1500 10:00:00 GMT'>",
+      "<meta itemprop='datePublished' content='2024-02-29'>"
+    ],
+    "expected": {
+      "date": "2024-02-29",
+      "date_kind": "published",
+      "published_date": "2024-02-29"
+    }
+  },
+  {
+    "name": "invalid visible dates are ignored",
+    "html": [
+      "<p>Published on 2026-02-29</p>",
+      "<p>Updated on 2024年4月31日</p>",
+      "<p>Updated on 2024年5月1日</p>"
+    ],
+    "expected": {
+      "date": "2024-05-01",
+      "date_kind": "modified",
+      "modified_date": "2024-05-01"
+    }
+  },
+  {
+    "name": "invalid datetime yields to the next valid time tag",
+    "html": [
+      "<time datetime='2026-02-30'></time>",
+      "<time datetime='2024-02-29' itemprop='datePublished'></time>"
+    ],
+    "expected": {
+      "date": "2024-02-29",
+      "date_kind": "published",
+      "published_date": "2024-02-29"
+    }
+  },
+  {
+    "name": "an unqualified article time keeps its legacy precedence",
+    "html": [
+      "<article><header><time datetime='2020-01-01'></time></header></article>",
+      "<script type='application/ld+json'>{\"@type\":\"Article\",\"dateModified\":\"2026-02-10\"}</script>"
+    ],
+    "expected": {
+      "date": "2020-01-01",
+      "date_kind": "published",
+      "modified_date": "2026-02-10"
+    }
+  },
+  {
+    "name": "comment dates do not become page dates",
+    "html": [
+      "<article><header><time itemprop='dateModified' datetime='2026-02-10'></time></header><p>Undated article.</p></article>",
+      "<section id='comments'><time itemprop='datePublished' datetime='2026-06-01'></time>",
+      "<p>Published on 2026-06-01</p></section>"
+    ],
+    "expected": {
+      "date": "2026-02-10",
+      "date_kind": "modified",
+      "modified_date": "2026-02-10"
+    }
+  },
+  {
+    "name": "invalid JSON-LD dates yield to later documents and keys",
+    "html": [
+      "<script type='application/ld+json'>{\"datePublished\":\"2023-02-29\"}</script>",
+      "<script type='application/ld+json'>",
+      "{\"datePublished\":\"2024-02-29\",\"dateModified\":\"2024-02-30\",\"lastReviewed\":\"2024-03-01\"}",
+      "</script>"
+    ],
+    "expected": {
+      "date": "2024-02-29",
+      "date_kind": "published",
+      "published_date": "2024-02-29",
+      "modified_date": "2024-03-01"
+    }
+  },
+  {
+    "name": "the referenced main article wins over a preceding review and another article",
+    "html": [
+      "<script type='application/ld+json'>{\"@type\":\"Review\",\"datePublished\":\"2026-01-01\"}</script>",
+      "<script type='application/ld+json'>{\"@graph\":[",
+      "{\"@type\":\"NewsArticle\",\"@id\":\"#related\",\"mainEntityOfPage\":\"/different-page\",\"datePublished\":\"2025-01-01\"},",
+      "{\"@type\":\"WebPage\",\"mainEntity\":{\"@id\":\"#article\"}},",
+      "{\"@type\":[\"Thing\",\"https://schema.org/NewsArticle\"],\"@id\":\"#article\",",
+      "\"datePublished\":\"2020-01-01\",\"dateModified\":\"2026-03-01\"}",
+      "]}</script>"
+    ],
+    "expected": {
+      "date": "2020-01-01",
+      "date_kind": "published",
+      "published_date": "2020-01-01",
+      "modified_date": "2026-03-01"
+    }
+  },
+  {
+    "name": "an embedded review, comment, or related article cannot fill a missing page date",
+    "html": [
+      "<script type='application/ld+json'>{\"@type\":\"BlogPosting\",\"dateModified\":\"2026-03-01\",",
+      "\"review\":{\"@type\":\"Review\",\"datePublished\":\"2026-01-01\"},",
+      "\"comment\":{\"@type\":\"Comment\",\"datePublished\":\"2026-01-02\"},",
+      "\"mentions\":[{\"@type\":\"Article\",\"datePublished\":\"2026-01-03\"}]}</script>"
+    ],
+    "expected": {
+      "date": "2026-03-01",
+      "date_kind": "modified",
+      "modified_date": "2026-03-01"
+    }
+  },
+  {
+    "name": "a standalone review retains its own dates",
+    "html": [
+      "<script type='application/ld+json'>{\"@type\":\"Review\",",
+      "\"datePublished\":\"2024-02-29\",\"dateModified\":\"2026-03-01\",",
+      "\"itemReviewed\":{\"@type\":\"Article\",\"datePublished\":\"2020-01-01\"}}</script>"
+    ],
+    "expected": {
+      "date": "2024-02-29",
+      "date_kind": "published",
+      "published_date": "2024-02-29",
+      "modified_date": "2026-03-01"
+    }
+  },
+  {
+    "name": "separate JSON-LD records can supply dates for the same article",
+    "html": [
+      "<script type='application/ld+json'>",
+      "{\"@type\":\"Article\",\"@id\":\"#article\",\"datePublished\":\"2020-01-01\"}</script>",
+      "<script type='application/ld+json'>",
+      "{\"@type\":\"Article\",\"@id\":\"#article\",\"dateModified\":\"2026-03-01\"}</script>"
+    ],
+    "expected": {
+      "date": "2020-01-01",
+      "date_kind": "published",
+      "published_date": "2020-01-01",
+      "modified_date": "2026-03-01"
+    }
+  },
+  {
+    "name": "the main entity can be a standalone review",
+    "html": [
+      "<script type='application/ld+json'>{\"@graph\":[",
+      "{\"@type\":\"Article\",\"datePublished\":\"2020-01-01\"},",
+      "{\"@type\":\"WebPage\",\"mainEntity\":{\"@id\":\"#review\"}},",
+      "{\"@type\":\"Review\",\"@id\":\"#review\",\"datePublished\":\"2024-02-29\"}",
+      "]}</script>"
+    ],
+    "expected": {
+      "date": "2024-02-29",
+      "date_kind": "published",
+      "published_date": "2024-02-29"
+    }
+  },
+  {
+    "name": "canonical article wins over an unrelated mainEntityOfPage",
+    "html": [
+      "<link rel='canonical' href='https://article.example.test/current'>",
+      "<script type='application/ld+json'>{\"@graph\":[",
+      "{\"@type\":\"Article\",\"@id\":\"https://article.example.test/current#article\",\"datePublished\":\"2020-01-01\"},",
+      "{\"@type\":\"NewsArticle\",\"mainEntityOfPage\":{\"@id\":\"https://other.example.test/related\"},\"datePublished\":\"2026-12-01\"}",
+      "]}</script>"
+    ],
+    "expected": {
+      "date": "2020-01-01",
+      "date_kind": "published",
+      "published_date": "2020-01-01"
+    }
+  },
+  {
+    "name": "a canonical URL with only foreign articles has no article date",
+    "html": [
+      "<link rel='canonical' href='https://article.example.test/current'>",
+      "<script type='application/ld+json'>{\"@type\":\"Article\",\"mainEntityOfPage\":\"https://other.example.test/related\",\"datePublished\":\"2026-12-01\"}</script>"
+    ],
+    "expected": { "date": null, "date_kind": null }
+  },
+  {
+    "name": "comment and related metadata cannot fill a missing publication date",
+    "html": [
+      "<article><meta itemprop='dateModified' content='2026-02-10'></article>",
+      "<section id='comments'><meta itemprop='datePublished' content='2026-12-01'></section>",
+      "<section class='related-posts'><meta itemprop='datePublished' content='2026-11-01'></section>"
+    ],
+    "expected": {
+      "date": "2026-02-10",
+      "date_kind": "modified",
+      "modified_date": "2026-02-10"
+    }
+  },
+  {
+    "name": "schema Comment and related itemprop scopes need no CSS class to be excluded",
+    "html": [
+      "<article><p>Undated article.</p></article>",
+      "<div itemscope itemtype='https://schema.org/Comment'><meta itemprop='datePublished' content='2026-12-01'></div>",
+      "<section itemprop='relatedArticle'><meta itemprop='dateModified' content='2026-11-01'></section>"
+    ],
+    "expected": { "date": null, "date_kind": null }
+  },
+  {
+    "name": "article metadata remains available when comment metadata is excluded",
+    "html": [
+      "<head><meta property='article:published_time' content='2020-01-01'></head>",
+      "<article><meta itemprop='dateModified' content='2026-02-10'></article>",
+      "<div itemscope itemtype='https://schema.org/Comment'><meta itemprop='dateModified' content='2026-12-01'></div>"
+    ],
+    "expected": {
+      "date": "2026-02-10",
+      "date_kind": "modified",
+      "published_date": "2020-01-01",
+      "modified_date": "2026-02-10"
+    }
+  },
+  {
+    "name": "string mainEntity references choose the primary article",
+    "html": [
+      "<link rel='canonical' href='https://article.example.test/current'>",
+      "<script type='application/ld+json'>{\"@graph\":[",
+      "{\"@type\":\"Article\",\"@id\":\"#related\",\"url\":\"https://article.example.test/current\",\"datePublished\":\"2026-12-01\"},",
+      "{\"@type\":\"WebPage\",\"mainEntity\":\"#article\"},",
+      "{\"@type\":\"Article\",\"@id\":\"#article\",\"datePublished\":\"2020-01-01\"}",
+      "]}</script>"
+    ],
+    "expected": {
+      "date": "2020-01-01",
+      "date_kind": "published",
+      "published_date": "2020-01-01"
+    }
+  },
+  {
+    "name": "absolute mainEntity references resolve relative article IDs",
+    "html": [
+      "<link rel='canonical' href='https://article.example.test/current'>",
+      "<script type='application/ld+json'>{\"@graph\":[",
+      "{\"@type\":\"Article\",\"@id\":\"#related\",\"url\":\"https://article.example.test/current\",\"datePublished\":\"2026-12-01\"},",
+      "{\"@type\":\"WebPage\",\"mainEntity\":{\"@id\":\"https://article.example.test/current#article\"}},",
+      "{\"@type\":\"Article\",\"@id\":\"#article\",\"datePublished\":\"2020-01-01\"}",
+      "]}</script>"
+    ],
+    "expected": {
+      "date": "2020-01-01",
+      "date_kind": "published",
+      "published_date": "2020-01-01"
+    }
+  },
+  {
+    "name": "separate relative and absolute IDs retain both article dates",
+    "html": [
+      "<link rel='canonical' href='https://article.example.test/current'>",
+      "<script type='application/ld+json'>",
+      "{\"@type\":\"Article\",\"@id\":\"#article\",\"datePublished\":\"2020-01-01\"}</script>",
+      "<script type='application/ld+json'>",
+      "{\"@type\":\"Article\",\"@id\":\"https://article.example.test/current#article\",\"dateModified\":\"2026-03-01\"}</script>"
+    ],
+    "expected": {
+      "date": "2020-01-01",
+      "date_kind": "published",
+      "published_date": "2020-01-01",
+      "modified_date": "2026-03-01"
+    }
+  },
+  {
+    "name": "invalid named dates with punctuation and short years do not roll over",
+    "html": [
+      "<meta property='article:published_time' content='Feb 30/2026'>",
+      "<meta property='article:published_time' content='Feb 30.2026'>",
+      "<meta property='article:published_time' content='2026 Feb. 30'>",
+      "<meta property='article:published_time' content='Feb/30/2026'>",
+      "<meta property='article:published_time' content='2026/Feb/30'>",
+      "<meta property='article:published_time' content='2026Feb30'>",
+      "<meta property='article:published_time' content='31 Feb 26 12:00 UTC'>",
+      "<meta property='article:published_time' content='0068 Feb 02 12:00:00 GMT'>",
+      "<meta property='article:published_time' content='29 February 2024'>"
+    ],
+    "expected": {
+      "date": "2024-02-29",
+      "date_kind": "published",
+      "published_date": "2024-02-29"
+    }
+  },
+  {
+    "name": "valid month-first named dates retain both publication and modification",
+    "html": [
+      "<meta property='article:published_time' content='February 29, 2024'>",
+      "<meta property='article:modified_time' content='2026Feb28'>"
+    ],
+    "expected": {
+      "date": "2026-02-28",
+      "date_kind": "modified",
+      "published_date": "2024-02-29",
+      "modified_date": "2026-02-28"
+    }
+  },
+  {
+    "name": "named timestamps retain timezone normalization",
+    "html": [
+      "<meta property='article:published_time' content='Wed, 28 Feb 2024 23:30:00 -0200'>",
+      "<meta property='article:modified_time' content='Wed Feb 28 12:34:56 2024'>"
+    ],
+    "expected": {
+      "date": "2024-02-28",
+      "date_kind": "modified",
+      "published_date": "2024-02-29",
+      "modified_date": "2024-02-28"
+    }
+  },
+  {
+    "name": "related aside dates are ignored and the article byline is retained",
+    "html": [
+      "<aside><time datetime='2026-11-01'>Nov 1, 2026</time></aside>",
+      "<article><header><time itemprop='datePublished' datetime='2020-01-01'></time></header>",
+      "<p>Article text</p><footer><time itemprop='dateModified' datetime='2024-06-03'></time></footer></article>"
+    ],
+    "expected": {
+      "date": "2020-01-01",
+      "date_kind": "published",
+      "published_date": "2020-01-01",
+      "modified_date": "2024-06-03"
+    }
+  },
+  {
+    "name": "invalid year-first named month dates do not roll over",
+    "html": [
+      "<meta property='article:published_time' content='2026 Feb 30'>",
+      "<meta property='article:published_time' content='2024 Feb 29'>"
+    ],
+    "expected": {
+      "date": "2024-02-29",
+      "date_kind": "published",
+      "published_date": "2024-02-29"
+    }
+  }
+]

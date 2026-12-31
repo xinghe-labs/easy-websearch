@@ -18,12 +18,14 @@ import email.utils
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
+from http.client import IncompleteRead
 from http.cookiejar import CookieJar
 from urllib.request import (
-    BaseHandler,
     HTTPCookieProcessor,
     HTTPRedirectHandler,
     ProxyHandler,
@@ -34,9 +36,14 @@ from netio import (
     assert_public_resolution,
     assert_public_url,
     decode_body,
+    page_request_url,
     private_network_allowed,
     should_bypass_proxy,
 )
+from time_range import is_calendar_date
+import cooldown as cd
+from http_io import HttpResponseBody, deadline_handlers
+from state import _load_cooldowns, _update_cooldowns
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -100,13 +107,6 @@ def binary_kind(content_type):
     return ""
 
 
-def _declared_length(value):
-    try:
-        return int(str(value).strip())
-    except (TypeError, ValueError):
-        return -1
-
-
 def _read_capped(fp, max_bytes):
     """Read `fp` in chunks, refusing to hold more than `max_bytes` in memory.
 
@@ -166,15 +166,16 @@ class _GuardedRedirects(HTTPRedirectHandler):
         self._direct = direct
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        newurl = page_request_url(newurl)
         if not private_network_allowed():
             _guard_url(newurl, self._direct)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _opener(direct):
-    # Explicit list type: pyright otherwise infers list[ProxyHandler] from the
-    # first element and rejects appending the redirect/cookie handlers.
-    handlers: list[BaseHandler] = [ProxyHandler({})] if direct else []
+def _opener(direct, deadline):
+    handlers = deadline_handlers(deadline)
+    if direct:
+        handlers.append(ProxyHandler({}))
     handlers.append(_GuardedRedirects(direct))
     handlers.append(HTTPCookieProcessor(_COOKIE_JAR))
     return build_opener(*handlers)
@@ -198,10 +199,12 @@ def _read_error_body(err, max_bytes):
 def fetch_text(url, method="GET", headers=None, body=None, timeout=DEFAULT_TIMEOUT,
                max_bytes=MAX_BODY_BYTES):
     """Fetch an http(s) URL, return (status, decoded_body, final_url)."""
+    deadline = time.monotonic() + timeout
     # Explicit scheme allowlist before anything touches the network. netio does
     # the same check; keeping it local makes the urllib call site auditable.
     if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
         raise RuntimeError(f"disallowed URL scheme (want http/https): {url[:80]}")
+    url = page_request_url(url)
     direct = _FORCE_DIRECT or should_bypass_proxy(
         urllib.parse.urlsplit(url).hostname or "")
     _guard_url(url, direct)
@@ -218,21 +221,29 @@ def fetch_text(url, method="GET", headers=None, body=None, timeout=DEFAULT_TIMEO
         url, data=data if method.upper() != "GET" else None,
         headers=merged, method=method.upper())
     try:
-        with _opener(direct).open(req, timeout=timeout) as r:  # noqa: S310
+        with _opener(direct, deadline).open(req, timeout=timeout) as r:  # noqa: S310
             content_type = r.headers.get("content-type", "") or ""
             # Refuse a binary body before spending a byte of the budget on it.
             kind = binary_kind(content_type)
             if kind:
                 raise BinaryBodyError(content_type, kind)
-            if _declared_length(r.headers.get("content-length")) > max_bytes:
+            # HTTPResponse uses None for unbounded framing and zero for no-body responses.
+            expected_length = r.length
+            if expected_length is not None and expected_length > max_bytes:
                 raise BodyTooLargeError(max_bytes)
-            raw = _read_capped(r, max_bytes)
+            try:
+                raw = _read_capped(r, max_bytes)
+            except IncompleteRead as error:
+                raise RuntimeError("incomplete HTTP response body") from error
+            if expected_length is not None and len(raw) != expected_length:
+                raise RuntimeError("incomplete HTTP response body")
             charset = ""
             try:
                 charset = r.headers.get_content_charset() or ""
             except AttributeError:
                 charset = ""
-            return r.status, decode_body(raw, f"charset={charset}" if charset else ""), r.geturl()
+            text = decode_body(raw, f"charset={charset}" if charset else "")
+            return r.status, text, r.geturl()
     except urllib.error.HTTPError as e:
         _content_type, raw = _read_error_body(e, max_bytes)
         charset = ""
@@ -240,7 +251,8 @@ def fetch_text(url, method="GET", headers=None, body=None, timeout=DEFAULT_TIMEO
             charset = e.headers.get_content_charset() or ""
         except AttributeError:
             charset = ""
-        return e.code, decode_body(raw, f"charset={charset}" if charset else ""), url
+        text = decode_body(raw, f"charset={charset}" if charset else "")
+        return e.code, HttpResponseBody(text, e.headers), e.geturl() or url
 
 
 # ------------------------------------------------- html -> markdown ----
@@ -396,7 +408,7 @@ def _block_end(html, start, name):
         pos = m.end()
 
 
-def _drop_boilerplate(html):
+def _drop_boilerplate(html, drop_tags=_DROP_TAGS):
     """Remove chrome blocks.
 
     An article's own <header> (h1 + byline, no nav) is kept: dropping every
@@ -419,7 +431,7 @@ def _drop_boilerplate(html):
         if not hidden and name not in _BLOCK_TAGS:
             continue
         by_attr = hidden or _is_boilerplate_attr(m.group(0))
-        if not by_attr and name not in _DROP_TAGS:
+        if not by_attr and name not in drop_tags:
             continue
         end = _block_end(html, m.end(), name)
         # An unclosed block is more likely a truncated page than chrome: leaving
@@ -575,6 +587,44 @@ def html_to_markdown(html):
     return text
 
 
+_NOT_FOUND_LABEL = re.compile(
+    r"(?:page not found|not found|(?:该|此)?(?:页面|网页)不存在|(?:找不到|未找到)(?:该)?页面)[.!。！]?", re.I,
+)
+_NOT_FOUND_NOTICES = (
+    re.compile(
+        r"(?:the (?:requested )?|this |that )(?:page|document|resource|file|url)"
+        r"(?:(?: you (?:are|were)| you['’]re) looking for)? "
+        r"(?:could not be found|was not found|does not exist|is no longer available|has been removed)\b", re.I,
+    ),
+    re.compile(
+        r"we (?:cannot|could not|can['’]t|couldn['’]t) find "
+        r"(?:the (?:requested )?|this |that )?(?:page|document|resource|file|url)\b", re.I,
+    ),
+    re.compile(r"(?:您(?:所)?(?:请求|访问|查找)的|该|此)?(?:页面|网页)(?:不存在|已删除)"),
+)
+
+
+def _is_not_found_label(value):
+    title = re.sub(r"^(?:error\s+)?404(?:\s*[-:：–—]\s*|\s+|$)", "", value, flags=re.I)
+    label = re.split(r"\s+[-–—]\s+|[|｜]", title, maxsplit=1)[0].strip()
+    return (not label and value != title) or _NOT_FOUND_LABEL.fullmatch(label) is not None
+
+
+def _is_soft_404(html, markdown):
+    # A missing-page notice in the lead distinguishes templates from articles
+    # that explain the HTTP status, even when they have the same title.
+    lead = re.search(r"^(?![#>])\S[^\r\n]*", markdown, re.M)
+    notice = re.sub(r"^(?:sorry|抱歉)[,.!，。！\s]+", "", lead[0], flags=re.I) if lead else ""
+    if notice and not (any(pattern.match(notice) for pattern in _NOT_FOUND_NOTICES)
+                       or _is_not_found_label(notice)):
+        return False
+    heading = re.search(r"^# +([^\r\n]+)", markdown, re.M)
+    if heading and _is_not_found_label(heading[1]):
+        return True
+    title = re.search(r"<title\b[^>]*>([\s\S]*?)</title>", html, re.I)
+    return bool(title and _is_not_found_label(_inline(title[1])))
+
+
 # ------------------------------------------- keyless MCP readers ----
 def _mcp_fetch_text(url, tool_name, args, timeout):
     payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -582,7 +632,7 @@ def _mcp_fetch_text(url, tool_name, args, timeout):
     status, body, _ = fetch_text(url, method="POST", body=json.dumps(payload),
                                  headers={"content-type": "application/json",
                                           "accept": "application/json, text/event-stream"},
-                                 timeout=max(timeout, 20))
+                                 timeout=timeout)
     if status != 200:
         return None
     parsed = None
@@ -601,12 +651,16 @@ def _mcp_fetch_text(url, tool_name, args, timeout):
             parsed = json.loads(body)
         except ValueError:
             return None
-    if isinstance(parsed, dict) and (parsed.get("error") or (parsed.get("result") or {}).get("isError")):
+    if not isinstance(parsed, dict) or parsed.get("error"):
         return None
-    try:
-        return parsed["result"]["content"][0]["text"]
-    except (KeyError, IndexError, TypeError):
+    result = parsed.get("result")
+    if not isinstance(result, dict) or result.get("isError"):
         return None
+    content = result.get("content")
+    if not isinstance(content, list) or not content or not isinstance(content[0], dict):
+        return None
+    text = content[0].get("text")
+    return text if isinstance(text, str) else None
 
 
 _EXA_FETCH_ERROR_RE = re.compile(
@@ -615,19 +669,32 @@ _EXA_FETCH_ERROR_RE = re.compile(
 )
 
 
+def jina_upstream_error(body):
+    boundary = re.search(r"^Markdown Content:[ \t]*\r?$", body, re.I | re.M)
+    header = body[:boundary.start()] if boundary else body[:600]
+    warn = re.search(r"^Warning:\s*(Target URL returned error\s+[45]\d\d\b[^\r\n]*)",
+                     header, re.I | re.M)
+    return warn[1] if warn else ""
+
+
 def _extract_reader_date(text):
     head = str(text or "")[:600]
     m = re.search(r"(?:^|\n|\s)Published(?:\s+Time)?:\s*([^\n]+)", head, re.I)
     day = _to_day(m.group(1)) if m else None
-    return {"date": day, "date_kind": "published"} if day else {"date": None, "date_kind": None}
+    return ({"date": day, "date_kind": "published", "published_date": day}
+            if day else {"date": None, "date_kind": None})
 
 
 def _exa_fetch(url, max_chars, timeout):
+    # Read enough to recognize a usable response before applying the output cap.
+    read_limit = max(max_chars, 100)
     text = _mcp_fetch_text("https://mcp.exa.ai/mcp?tools=web_fetch_exa", "web_fetch_exa",
-                           {"urls": [url], "maxCharacters": max_chars}, timeout)
+                           {"urls": [url], "maxCharacters": read_limit}, timeout)
     if not text or len(text) < 100 or _EXA_FETCH_ERROR_RE.search(text.strip()):
         return None
-    return {"via": "exa-mcp", "content": text, **_extract_reader_date(text)}
+    # A response at the requested ceiling may already have been cut upstream.
+    return {"via": "exa-mcp", "content": text, "truncated": len(text) >= max_chars,
+            **_extract_reader_date(text)}
 
 
 def _parallel_fetch(url, max_chars, timeout):
@@ -640,11 +707,18 @@ def _parallel_fetch(url, max_chars, timeout):
         inner = json.loads(text)
     except ValueError:
         return None
-    hit = (inner.get("results") or [{}])[0]
-    content = "\n\n".join(hit.get("excerpts") or []).strip()
+    results = inner.get("results") if isinstance(inner, dict) else None
+    if not isinstance(results, list) or not results or not isinstance(results[0], dict):
+        return None
+    hit = results[0]
+    excerpts = hit.get("excerpts")
+    if not isinstance(excerpts, list) or not all(isinstance(item, str) for item in excerpts):
+        return None
+    content = "\n\n".join(excerpts).strip()
     if len(content) < 100:
         return None
-    head = f"# {hit['title']}\n\n" if hit.get("title") else ""
+    title = hit.get("title")
+    head = f"# {title}\n\n" if isinstance(title, str) and title else ""
     return {"via": "parallel-mcp", "content": head + content}
 
 
@@ -656,51 +730,253 @@ _PUBLISHED_META = (
     "publishdate", "parsely-pub-date", "sailthru.date", "dc.date",
     "dc.date.issued", "article:published", "date",
 )
+# Unqualified dates still participate in the legacy field's precedence.
+_EXPLICIT_PUBLISHED_META = tuple(name for name in _PUBLISHED_META if name not in ("date", "dc.date"))
 _MODIFIED_META = (
     "article:modified_time", "dateModified", "datemodified", "og:updated_time",
     "last-modified", "lastmod",
 )
-_TIME_DATETIME_RE = re.compile(r"<(?:time|relative-time|date-time)[^>]*\sdatetime\s*=\s*[\"']([^\"']+)[\"']", re.I)
-
-
-# JSON-LD is the shape CMSes emit when the og: tags are missing, and the only
-# one that carries a machine-readable date on most news sites. @graph and
-# nested objects are common, so walk the tree instead of reading top level.
+_DATE_META_NAMES = frozenset(name.lower() for name in _PUBLISHED_META + _MODIFIED_META)
 _JSONLD_KEYS = {
-    "published": ("datePublished", "dateCreated", "uploadDate", "datePosted"),
+    "legacy_published": ("datePublished", "dateCreated", "uploadDate", "datePosted"),
+    "published": ("datePublished", "uploadDate", "datePosted"),
     "modified": ("dateModified", "lastReviewed"),
 }
 _JSONLD_RE = re.compile(
     r"<script[^>]+type\s*=\s*[\"']application/ld\+json[\"'][^>]*>([\s\S]*?)</script>", re.I)
+_ARTICLE_TYPE = re.compile(r"(?:^|[/:#])(?:[a-z]*article|[a-z]*posting|apiReference)$", re.I)
+_RELATED_TYPE = re.compile(r"(?:^|[/:#])(?:[a-z]*review|[a-z]*comment|answer)$", re.I)
+_RELATED_PROPERTIES = frozenset((
+    "comment", "comments", "review", "reviews", "isrelatedto", "relatedarticle", "itemreviewed", "mentions",
+))
 
 
-def _jsonld_date(html, which):
-    keys = _JSONLD_KEYS[which]
-    for m in _JSONLD_RE.finditer(html):
+def _date_page_context(html, context=None):
+    context = {"url": context} if isinstance(context, str) else context or {}
+    requested_urls = [context.get(key) for key in ("url", "requestedUrl", "requested_url")
+                      if isinstance(context.get(key), str) and context[key]]
+    current_urls = [context.get(key) for key in ("finalUrl", "final_url", "canonicalUrl", "canonical_url")
+                    if isinstance(context.get(key), str) and context[key]]
+    base = (context.get("finalUrl") or context.get("final_url") or context.get("url")
+            or context.get("requestedUrl") or context.get("requested_url") or next(iter(current_urls), None))
+    for match in re.finditer(r"<link\b[^>]*>", html, re.I):
+        rel = re.search(r"\srel\s*=\s*[\"']([^\"']+)[\"']", match.group(), re.I)
+        href = re.search(r"\shref\s*=\s*[\"']([^\"']+)[\"']", match.group(), re.I)
+        if rel and href and "canonical" in rel.group(1).lower().split():
+            current_urls.append(_decode_entities(href.group(1)))
+    base = base or next(iter(current_urls), None)
+
+    def normalize(value, keep_fragment=False):
+        if not isinstance(value, str) or not value:
+            return None
         try:
-            data = json.loads(m.group(1).strip())
+            parsed = urllib.parse.urlsplit(urllib.parse.urljoin(base or "", value))
+            if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+                return None
+            host = parsed.hostname.lower()
+            if ":" in host:
+                host = f"[{host}]"
+            port = parsed.port
+            if port and (parsed.scheme.lower(), port) not in (("http", 80), ("https", 443)):
+                host += f":{port}"
+            path = parsed.path or "/"
+            if not keep_fragment:
+                path = path.rstrip("/") or "/"
+            return urllib.parse.urlunsplit((parsed.scheme.lower(), host, path, parsed.query,
+                                            parsed.fragment if keep_fragment else ""))
+        except ValueError:
+            return None
+
+    priorities = {}
+    for priority, urls in ((1, requested_urls), (2, current_urls)):
+        for url in map(normalize, urls):
+            if url:
+                priorities[url] = priority
+    return normalize, priorities
+
+
+def _jsonld_page_nodes(html, context=None):
+    nodes = []
+    main_ids = {}
+    normalize, page_urls = _date_page_context(html, context)
+
+    def node_id(value):
+        if not isinstance(value, str) or not value:
+            return None
+        # Fragments identify separate nodes within the same page.
+        return normalize(value, keep_fragment=True) or value
+
+    def identity_urls(value):
+        urls = []
+        for entry in value if isinstance(value, list) else [value]:
+            if isinstance(entry, str):
+                urls.append(entry)
+            elif isinstance(entry, dict):
+                urls.extend(identity_urls(entry.get("@id") or entry.get("url")))
+        return urls
+
+    def identity(node):
+        for key in ("mainEntityOfPage", "url", "@id"):
+            urls = [url for url in map(normalize, identity_urls(node.get(key))) if url]
+            if urls:
+                return urls
+        return []
+
+    def belongs(node):
+        urls = identity(node)
+        return not page_urls or not urls or any(url in page_urls for url in urls)
+
+    def match_rank(node):
+        return max(((priority, 3 - index)
+                    for index, key in enumerate(("mainEntityOfPage", "url", "@id"))
+                    for url in identity_urls(node.get(key))
+                    if (priority := page_urls.get(normalize(url), 0))), default=(0, 0))
+
+    for match in _JSONLD_RE.finditer(html):
+        try:
+            data = json.loads(match.group(1))
         except (ValueError, TypeError):
             continue
-        queue = list(data) if isinstance(data, list) else [data]
-        budget = 500
-        while queue and budget > 0:
-            budget -= 1
-            node = queue.pop(0)
+        queue = deque((node, "page", 0) for node in (data if isinstance(data, list) else [data]))
+        for _ in range(500):
+            if not queue:
+                break
+            node, scope, parent_priority = queue.popleft()
             if not isinstance(node, dict):
+                continue
+            node_types = node.get("@type")
+            types = node_types if isinstance(node_types, list) else [node_types]
+            types = [kind for kind in types if isinstance(kind, str)]
+            if scope == "nested" and any(_RELATED_TYPE.search(kind) for kind in types):
+                continue
+            nodes.append((node, scope, parent_priority, any(_ARTICLE_TYPE.search(kind) for kind in types)))
+            for key, value in node.items():
+                if key.lower() in _RELATED_PROPERTIES:
+                    continue
+                if key == "@graph":
+                    child_scope = scope
+                elif key == "mainEntity" and scope != "nested":
+                    child_scope = "main"
+                else:
+                    child_scope = "nested"
+                relevant_main = key == "mainEntity" and child_scope == "main" and belongs(node)
+                child_priority = (match_rank(node)[0] or parent_priority) if relevant_main else 0
+                for child in value if isinstance(value, list) else [value]:
+                    if relevant_main:
+                        reference = child.get("@id") if isinstance(child, dict) else child
+                        reference_id = node_id(reference)
+                        if reference_id:
+                            main_ids[reference_id] = max(main_ids.get(reference_id, 0), child_priority)
+                    if not isinstance(child, dict):
+                        continue
+                    queue.append((child, "main" if relevant_main else "nested" if child_scope == "main" else child_scope,
+                                  child_priority))
+    articles = [(node, scope) for node, scope, _, article in nodes if article]
+    page_articles = [node for node, scope in articles if scope == "page"]
+    main_entity = matching = None
+    main_priority, matching_rank = 0, (0, 0)
+    for node, scope, parent_priority, article in nodes:
+        if not belongs(node):
+            continue
+        rank = match_rank(node)
+        if article and rank > matching_rank:
+            matching, matching_rank = node, rank
+        referenced_priority = main_ids.get(node_id(node.get("@id")))
+        if not node.get("@type") or (scope != "main" and referenced_priority is None):
+            continue
+        # An entity without a URL inherits its WebPage's rank. When both have URLs, use the weaker match.
+        priority = rank[0]
+        source_priority = max(parent_priority, referenced_priority or 0)
+        entity_priority = min(source_priority, priority) if source_priority and priority else source_priority or priority
+        if main_entity is None or entity_priority > main_priority:
+            main_entity, main_priority = node, entity_priority
+    primary = ((main_entity if main_priority and main_priority >= matching_rank[0] else matching)
+               or main_entity
+               or next((node for node in page_articles if belongs(node) and node.get("mainEntityOfPage")), None)
+               or next((node for node in page_articles if belongs(node)), None)
+               or next((node for node, _ in articles if belongs(node)), None))
+    if primary is None:
+        return [] if articles else [node for node, scope, _, _ in nodes if scope != "nested" and belongs(node)]
+    article_id = node_id(primary.get("@id"))
+    # Multiple blocks can describe the same article. Both dates must come from that article.
+    if article_id:
+        return [node for node, _, _, _ in nodes if node_id(node.get("@id")) == article_id]
+    return [primary]
+
+
+def _jsonld_dates(html, context=None):
+    dates = {}
+    for node in _jsonld_page_nodes(html, context):
+        for field, keys in _JSONLD_KEYS.items():
+            if field in dates:
                 continue
             for key in keys:
                 value = node.get(key)
-                if isinstance(value, str):
-                    return value
-            for value in node.values():
-                if isinstance(value, dict):
-                    queue.append(value)
-                elif isinstance(value, list):
-                    queue.extend(value)
-    return None
+                day = _to_day(value) if isinstance(value, str) else None
+                if not day:
+                    continue
+                dates[field] = day
+                break
+    return dates
 
 
-def extract_page_date(html):
+def _meta_dates(html):
+    dates = {}
+    for match in re.finditer(r"<meta\b[^>]*>", html, re.I):
+        tag = match.group()
+        attrs = re.finditer(r"\s(?:property|name|itemprop)\s*=\s*[\"']([^\"']+)[\"']", tag, re.I)
+        names = (attr.group(1).lower() for attr in attrs)
+        keys = [name for name in names if name in _DATE_META_NAMES and name not in dates]
+        if not keys:
+            continue
+        content = re.search(r"\scontent\s*=\s*[\"']([^\"']+)[\"']", tag, re.I)
+        day = _to_day(content.group(1)) if content else None
+        if not day:
+            continue
+        for key in keys:
+            dates[key] = day
+    return dates
+
+
+def page_date_fields(page):
+    date = page.get("date")
+    fields = {"date": date, "date_kind": page.get("date_kind")} if date else {}
+    for key in ("published_date", "modified_date"):
+        if page.get(key):
+            fields[key] = page[key]
+    return fields
+
+
+_DATE_CHROME_TAGS = frozenset({"aside", "nav"})
+
+
+def _date_html_scope(html):
+    body = _drop_boilerplate(html, _DATE_CHROME_TAGS)
+    tags = re.compile(r"<(/?)([a-zA-Z][\w-]*)((?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>")
+    out = []
+    last = cursor = 0
+    while True:
+        match = tags.search(body, cursor)
+        if not match:
+            break
+        cursor = match.end()
+        name = match.group(2).lower()
+        if match.group(1) or name in _VOID_TAGS:
+            continue
+        itemtype = re.search(r"\sitemtype\s*=\s*[\"']([^\"']+)[\"']", match.group(), re.I)
+        itemprop = re.search(r"\sitemprop\s*=\s*[\"']([^\"']+)[\"']", match.group(), re.I)
+        if not (itemtype and re.search(r"(?:^|[/:#])(?:[a-z]*comment|answer)(?:\s|$)", itemtype.group(1), re.I)
+                or itemprop and any(prop in _RELATED_PROPERTIES for prop in itemprop.group(1).lower().split())):
+            continue
+        end = _block_end(body, cursor, name)
+        if end is None:
+            continue
+        out.append(body[last:match.start()])
+        last = cursor = end
+    return "".join(out) + body[last:]
+
+
+def extract_page_date(html, context=None):
     """Publish/update date of a page as `YYYY-MM-DD`.
 
     A search hit's snippet never says when the page was written, so freshness
@@ -713,39 +989,59 @@ def extract_page_date(html):
     if not head:
         return {"date": None, "date_kind": None}
 
-    def meta_content(name):
-        tag = re.search(
-            r"<meta[^>]+(?:property|name|itemprop)\s*=\s*[\"']" + re.escape(name) + r"[\"'][^>]*>",
-            head, re.I)
-        if not tag:
-            return None
-        content = re.search(r"content\s*=\s*[\"']([^\"']+)[\"']", tag.group(0), re.I)
-        return content.group(1) if content else None
+    body = _date_html_scope(head)
+    meta = _meta_dates(body)
 
     def first_meta(keys):
         for key in keys:
-            value = meta_content(key)
+            value = meta.get(key.lower())
             if value:
                 return value
         return None
 
-    modified = _to_day(first_meta(_MODIFIED_META))
-    if modified:
-        return {"date": modified, "date_kind": "modified"}
-    time_tag = _TIME_DATETIME_RE.search(head)
-    published = (_to_day(first_meta(_PUBLISHED_META)) or _to_day(_jsonld_date(head, "published"))
-                 or _to_day(time_tag.group(1) if time_tag else None))
-    if published:
-        return {"date": published, "date_kind": "published"}
-    ld_modified = _to_day(_jsonld_date(head, "modified"))
-    if ld_modified:
-        return {"date": ld_modified, "date_kind": "modified"}
-    # Last resort: a visible dateline. Academic pages and Chinese CMSes often
-    # publish the date only as article text ("发布时间：2026-12-02 13:59").
-    visible = _visible_page_date(head)
-    if visible:
-        return visible
-    return {"date": None, "date_kind": None}
+    ld = _jsonld_dates(body, context)
+    times = _time_dates(body)
+    meta_modified = first_meta(_MODIFIED_META)
+    published = first_meta(_EXPLICIT_PUBLISHED_META) or ld.get("published") or times.get("published_date")
+    modified = meta_modified or ld.get("modified") or times.get("modified_date")
+    visible = {} if published and modified else _visible_page_dates(body)
+
+    # Keep the original single-date precedence for existing callers.
+    legacy_published = first_meta(_PUBLISHED_META) or ld.get("legacy_published")
+    date = meta_modified or legacy_published or times.get("first") or ld.get("modified") or visible.get("date")
+    if meta_modified:
+        date_kind = "modified"
+    elif legacy_published:
+        date_kind = "published"
+    elif times.get("first"):
+        date_kind = times["first_kind"]
+    elif ld.get("modified"):
+        date_kind = "modified"
+    else:
+        date_kind = visible.get("date_kind")
+    return {"date": date, "date_kind": date_kind, **page_date_fields({
+        "published_date": published or visible.get("published_date"),
+        "modified_date": modified or visible.get("modified_date"),
+    })}
+
+
+def _time_dates(html):
+    fields = {}
+    for tag in re.finditer(r"<(?:time|relative-time|date-time)\b[^>]*>", html, re.I):
+        raw = re.search(r"\sdatetime\s*=\s*[\"']([^\"']+)[\"']", tag.group(0), re.I)
+        date = _to_day(raw.group(1)) if raw else None
+        if not date:
+            continue
+        prop = re.search(r"\sitemprop\s*=\s*[\"'](datePublished|dateModified)[\"']", tag.group(0), re.I)
+        kind = "modified" if prop and prop.group(1).lower() == "datemodified" else "published"
+        fields.setdefault("first", date)
+        fields.setdefault("first_kind", kind)
+        if not prop:
+            continue
+        fields.setdefault(f"{kind}_date", date)
+        if "published_date" in fields and "modified_date" in fields:
+            break
+    return fields
 
 
 # Explicit publish/update labels only: a bare date in body text is usually a
@@ -755,19 +1051,39 @@ _VISIBLE_DATE_RE = re.compile(
     r"(\d{4}\s*[-/年]\s*\d{1,2}\s*[-/月]\s*\d{1,2}日?)", re.I)
 
 
-def _visible_page_date(html):
+def _visible_page_dates(html):
     scope = str(html or "")[:25000]
     scope = re.sub(r"<head\b[^>]*>[\s\S]*?</head>", " ", scope, flags=re.I)
     scope = re.sub(r"<script[\s\S]*?</script>", " ", scope, flags=re.I)
     scope = re.sub(r"<style[\s\S]*?</style>", " ", scope, flags=re.I)
-    m = _VISIBLE_DATE_RE.search(_TAG_STRIP_RE.sub(" ", scope))
-    if not m:
-        return None
-    day = _to_day(m.group(1))
-    if not day:
-        return None
-    kind = "modified" if re.search(r"更新|updated", m.group(0), re.I) else "published"
-    return {"date": day, "date_kind": kind}
+    fields = {}
+    for match in _VISIBLE_DATE_RE.finditer(_TAG_STRIP_RE.sub(" ", scope)):
+        date = _to_day(match.group(1))
+        if not date:
+            continue
+        kind = "modified" if re.search(r"更新|updated", match.group(0), re.I) else "published"
+        fields.setdefault("date", date)
+        fields.setdefault("date_kind", kind)
+        fields.setdefault(f"{kind}_date", date)
+        if "published_date" in fields and "modified_date" in fields:
+            break
+    return fields
+
+
+_MONTH_NAMES = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_MONTH_TOKEN = "(?a:(?:" + "|".join(_MONTH_NAMES) + r")[a-z]*)"
+_NAMED_MONTH = re.compile(r"(?<![a-z])" + _MONTH_TOKEN, re.I)
+_NAMED_MONTH_GROUP = "(?P<month>" + _MONTH_TOKEN + ")"
+_NAMED_DATE_SEPARATOR = r"[\s.,/-]"
+_NAMED_DATES = (
+    re.compile(r"\b(?P<year>\d{4})" + _NAMED_DATE_SEPARATOR + "*" + _NAMED_MONTH_GROUP
+               + _NAMED_DATE_SEPARATOR + r"*(?P<day>\d{1,2})\b", re.I),
+    re.compile(r"\b(?P<day>\d{1,2})" + _NAMED_DATE_SEPARATOR + "*" + _NAMED_MONTH_GROUP
+               + _NAMED_DATE_SEPARATOR + r"*(?P<year>\d{4}|\d{2})\b(?!:)", re.I),
+    re.compile(r"\b" + _NAMED_MONTH_GROUP + _NAMED_DATE_SEPARATOR + r"*(?P<day>\d{1,2})"
+               + _NAMED_DATE_SEPARATOR + r"+(?:(?P<time>\d{1,2}:\d{2}(?::\d{2})?)\s+)?(?P<year>\d{4}|\d{2})\b(?!:)", re.I),
+)
+_NAMED_DATE_PREFIX = re.compile(r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*[,.\s]*)?", re.I)
 
 
 def _to_day(raw):
@@ -775,47 +1091,141 @@ def _to_day(raw):
     if not raw:
         return None
     text = str(raw).strip()
-    cjk = re.search(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", text)
-    if cjk:
-        return f"{cjk.group(1)}-{int(cjk.group(2)):02d}-{int(cjk.group(3)):02d}"
+    # arXiv and Chinese CMSes write `2023/05/17`; a single-digit month/day
+    # (`2026-3-5`) is common too and email.utils is not portable about it.
+    direct = (re.search(r"(?P<year>[0-9]{4})\s*年\s*(?P<month>[0-9]{1,2})\s*月\s*(?P<day>[0-9]{1,2})(?![0-9])", text)
+              or re.match(r"(?P<year>[0-9]{4})\s*(?P<sep>[-/])\s*(?P<month>[0-9]{1,2})"
+                          r"\s*(?P=sep)\s*(?P<day>[0-9]{1,2})(?![0-9])", text))
+    parts = (direct
+             or re.match(r"(?P<year>[0-9]{4})[\s.,/-]+(?P<month>[0-9]{1,2})[\s.,/-]+(?P<day>[0-9]{1,2})(?![0-9])", text)
+             or re.match(r"(?P<month>[0-9]{1,2})[\s.,/-]+(?P<day>[0-9]{1,2})[\s.,/-]+(?P<year>[0-9]{4})(?![0-9])", text))
+    if parts:
+        year, month, day = parts.group("year", "month", "day")
+        date = f"{year}-{month.zfill(2)}-{day.zfill(2)}"
+        if not is_calendar_date(date):
+            return None
+        if direct or parts.end() == len(text):
+            return date
     if re.fullmatch(r"\d{10}", text):
         return _iso_day(int(text))
     if re.fullmatch(r"\d{13}", text):
         return _iso_day(int(text) // 1000)
-    # arXiv and Chinese CMSes write `2023/05/17`; a single-digit month/day
-    # (`2026-3-5`) is common too and email.utils is not portable about it.
-    slash = re.match(r"(\d{4})/(\d{1,2})/(\d{1,2})(?!\d)", text)
-    if slash:
-        return f"{slash.group(1)}-{int(slash.group(2)):02d}-{int(slash.group(3)):02d}"
-    ymd = re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)", text)
-    if ymd:
-        return f"{ymd.group(1)}-{int(ymd.group(2)):02d}-{int(ymd.group(3)):02d}"
     # A real date string carries a four-digit year or a month name; anything else
     # is a stray number ("0" would otherwise parse as a date).
     if not re.search(r"\d{4}|[A-Za-z]{3}", text):
         return None
+    named_date = next((match for pattern in _NAMED_DATES if (match := pattern.search(text))), None)
+    if named_date:
+        if not _NAMED_DATE_PREFIX.fullmatch(text[:named_date.start()].strip()):
+            return None
+        year = named_date["year"]
+        full_year = int(year)
+        if len(year) == 2:
+            full_year += 2000 if full_year < 50 else 1900
+        month = named_date["month"][:3].lower()
+        day = int(named_date["day"])
+        date = f"{full_year:04d}-{_MONTH_NAMES.index(month) + 1:02d}-{day:02d}"
+        if not is_calendar_date(date):
+            return None
+        suffix = text[named_date.end():].strip()
+        clock = " ".join(part for part in (named_date.groupdict().get("time"), suffix) if part)
+        if not clock:
+            return date
+        # email.utils treats years below 100 as abbreviations.
+        if full_year < 100:
+            return None
+        text = f"{day} {month} {full_year} {clock}"
+    elif _NAMED_MONTH.search(text):
+        return None
     try:
         dt = email.utils.parsedate_to_datetime(text)
-    except (TypeError, ValueError):
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(datetime.timezone.utc)
+    except (TypeError, ValueError, OverflowError):
         return None
-    if dt is None:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=datetime.timezone.utc)
-    return _iso_day(int(dt.timestamp()))
+    return _recent_day(dt)
 
 
 def _iso_day(epoch_seconds):
-    dt = datetime.datetime.fromtimestamp(epoch_seconds, datetime.timezone.utc)
+    return _recent_day(datetime.datetime.fromtimestamp(epoch_seconds, datetime.timezone.utc))
+
+
+def _recent_day(dt):
     # Outside 1990..2100 is a parse artifact (epoch 0, a stray counter).
-    if not 1990 <= dt.year <= 2100:
-        return None
-    return dt.strftime("%Y-%m-%d")
+    return dt.date().isoformat() if 1990 <= dt.year <= 2100 else None
 
 
-def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
+def _record_reader_key_outcome(outcome):
+    def update(state):
+        pool = cd.KeyPool(state=state.get("__keys"))
+        pool.apply_outcome(outcome)
+        if not pool.dirty:
+            return False
+        if pool.state:
+            state["__keys"] = pool.state
+        else:
+            state.pop("__keys", None)
+        return True
+
+    _update_cooldowns(update)
+
+
+def _firecrawl_fetch(url, timeout, max_chars):
+    from safe_text import one_line, redact_secrets, truncate_text
+
+    keys = cd.resolve_keys("firecrawl", "FIRECRAWL_API_KEY")
+    if not keys:
+        return None, ""
+    pool = cd.KeyPool(state=_load_cooldowns().get("__keys"))
+    last_error = ""
+    for key in keys:
+        if pool.is_cooling(key):
+            continue
+        key_id = cd._key_id(key)
+        started = int(time.time() * 1000)
+        reset_ms = None
+        try:
+            status, body, _ = fetch_text(
+                "https://api.firecrawl.dev/v1/scrape", method="POST",
+                headers={"content-type": "application/json", "authorization": f"Bearer {key}"},
+                body=json.dumps({"url": url, "formats": ["markdown"]}), timeout=timeout)
+            try:
+                res = json.loads(body)
+            except ValueError:
+                res = {}  # Classify HTTP errors even when their body is not JSON.
+            res = res if isinstance(res, dict) else {}
+            data = res.get("data")
+            content = data.get("markdown") if isinstance(data, dict) else None
+            if status == 200 and res.get("success") is not False and isinstance(content, str) and len(content) > 100:
+                _record_reader_key_outcome({"id": key_id, "at": started})
+                return {"ok": True, "via": "firecrawl", "url": url,
+                        "chars": len(content), "truncated": len(content) > max_chars,
+                        "content": truncate_text(content, max_chars)}, ""
+            message = f"HTTP {status}: {res.get('error') or body or 'empty extraction'}"
+            kind = cd.classify_failure(message, status)
+            reset_ms = getattr(body, "reset_ms", None)
+        except (RuntimeError, OSError, urllib.error.URLError, ValueError) as error:
+            message = str(error)
+            kind = cd.classify_failure(error)
+        # Providers sometimes echo the supplied token. Never put it into the ledger.
+        for secret in sorted(keys, key=len, reverse=True):
+            message = message.replace(secret, "[REDACTED]")
+        last_error = one_line(redact_secrets(message))
+        if kind not in (cd.AUTH, cd.RATE_LIMIT):
+            break
+        _record_reader_key_outcome({"id": key_id, "at": int(time.time() * 1000), "kind": kind,
+                                    "reset_ms": reset_ms, "reason": last_error})
+    return None, last_error
+
+
+def fetch_readable(url, timeout=None, max_chars=20000, direct=False, *, allow_final_url=None,
+                   default_timeout=DEFAULT_TIMEOUT):
     """URL -> {ok, via, chars, content} or {ok: False, error}."""
     from safe_text import truncate_text
+
+    reader_timeout = max(default_timeout, 20) if timeout is None else timeout
+    if timeout is None:
+        timeout = default_timeout
 
     if direct:
         set_force_direct(True)
@@ -832,15 +1242,18 @@ def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
     # 1) Direct fetch + local extraction.
     direct_error = ""
     try:
-        status, body, _ = fetch_text(url, timeout=timeout)
+        status, body, final_url = fetch_text(url, timeout=timeout)
+        if allow_final_url is not None and not allow_final_url(final_url):
+            return {"ok": False, "url": url, "error": "page destination is outside the requested site filters"}
         if status == 200 and body and "<" in body and ">" in body:
             md = html_to_markdown(body)
+            if _is_soft_404(body, md):
+                return {"ok": False, "url": url, "error": "page not found (soft 404, HTTP 200)"}
             if len(md) > 200:
-                page_date = extract_page_date(body)
-                return {"ok": True, "via": "direct", "url": url,
+                return {"ok": True, "via": "direct", "url": url, "final_url": final_url,
                         "chars": len(md), "truncated": len(md) > max_chars,
                         "content": truncate_text(md, max_chars),
-                        "date": page_date["date"], "date_kind": page_date["date_kind"]}
+                        **extract_page_date(body, {"url": url, "final_url": final_url})}
     except BinaryBodyError as e:
         # A definitively binary body will not become readable by trying another
         # reader: fail the fetch now instead of burning the fallback chain.
@@ -849,63 +1262,45 @@ def fetch_readable(url, timeout=DEFAULT_TIMEOUT, max_chars=20000, direct=False):
         direct_error = f"{type(e).__name__}: {e}"
     except (RuntimeError, OSError, urllib.error.URLError) as e:
         direct_error = f"{type(e).__name__}: {e}"  # blocked/timeout → reader fallback
+    except ValueError:
+        return {"ok": False, "url": url, "error": "invalid URL in page request or redirect"}
+
+    if allow_final_url is not None:
+        # Readers do not establish which page their server ultimately read.
+        return {"ok": False, "url": url, "error":
+                "direct page read failed; fallback reader destination cannot be verified for the requested site filters"}
 
     # 1b) Keyless MCP readers — cleaner than the jina reader, no key required.
     for reader in (_exa_fetch, _parallel_fetch):
         try:
-            got = reader(url, max_chars, timeout)
+            got = reader(url, max_chars, reader_timeout)
         except (RuntimeError, OSError, urllib.error.URLError, ValueError):
             continue
         if got:
-            out = {"ok": True, "via": got["via"], "url": url,
-                   "chars": len(got["content"]), "truncated": len(got["content"]) > max_chars,
-                   "content": truncate_text(got["content"], max_chars)}
-            if got.get("date"):
-                out["date"] = got["date"]
-                out["date_kind"] = got["date_kind"]
-            return out
+            return {"ok": True, "via": got["via"], "url": url,
+                    "chars": len(got["content"]), "truncated": got.get("truncated", len(got["content"]) > max_chars),
+                    "content": truncate_text(got["content"], max_chars), **page_date_fields(got)}
 
     # 2) Firecrawl scrape (when keyed) — higher quality extraction than the
     #    reader fallback, uses the key's quota.
-    firecrawl_error = ""
-    key = os.environ.get("FIRECRAWL_API_KEY")
-    if key:
-        try:
-            status, body, _ = fetch_text(
-                "https://api.firecrawl.dev/v1/scrape", method="POST",
-                headers={"content-type": "application/json", "authorization": f"Bearer {key}"},
-                body=json.dumps({"url": url, "formats": ["markdown"]}), timeout=timeout)
-            res = json.loads(body)
-            md = (res.get("data") or {}).get("markdown") or ""
-            if status == 200 and res.get("success") is not False and len(md) > 100:
-                return {"ok": True, "via": "firecrawl", "url": url,
-                        "chars": len(md), "truncated": len(md) > max_chars,
-                        "content": truncate_text(md, max_chars)}
-        except (RuntimeError, OSError, urllib.error.URLError, ValueError) as e:
-            firecrawl_error = f"{type(e).__name__}: {e}"  # unavailable → reader fallback
+    firecrawl, firecrawl_error = _firecrawl_fetch(url, timeout, max_chars)
+    if firecrawl:
+        return firecrawl
 
     # 3) r.jina.ai reader fallback (free, no key; rate-limited).
     try:
         status, body, _ = fetch_text(f"https://r.jina.ai/{url}",
                                      headers={"accept": "text/plain"}, timeout=timeout)
-        if status == 200 and body and len(body.strip()) > 100:
-            # Jina returns HTTP 200 even when the origin returned 404/410/5xx,
-            # prefixing `Warning: Target URL returned error 404: Not Found`.
-            warn = re.search(
-                r"^Warning:\s*Target URL returned error\s+(404|410|451|5\d\d)\b[^\r\n]*",
-                body[:600], re.I | re.M,
-            )
-            if warn:
-                return {"ok": False, "url": url,
-                        "error": re.sub(r"^Warning:\s*", "", warn.group(0), flags=re.I)}
-            rd = _extract_reader_date(body)
-            out = {"ok": True, "via": "r.jina.ai", "url": url,
-                   "chars": len(body), "truncated": len(body) > max_chars,
-                   "content": truncate_text(body, max_chars)}
-            if rd.get("date"):
-                out["date"] = rd["date"]
-                out["date_kind"] = rd["date_kind"]
-            return out
+        if status == 200 and body:
+            # Jina can report an upstream HTTP error in an otherwise successful response.
+            error = jina_upstream_error(body)
+            if error:
+                return {"ok": False, "url": url, "error": error}
+            if len(body.strip()) > 100:
+                return {"ok": True, "via": "r.jina.ai", "url": url,
+                        "chars": len(body), "truncated": len(body) > max_chars,
+                        "content": truncate_text(body, max_chars),
+                        **page_date_fields(_extract_reader_date(body))}
         return {"ok": False, "url": url,
                 "error": (f"direct + firecrawl extraction failed "
                           f"({direct_error or 'empty/short content'}; "

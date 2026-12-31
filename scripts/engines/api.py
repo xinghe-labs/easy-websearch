@@ -24,6 +24,22 @@ from http_io import (
 from identifiers import identify_query
 
 
+def _api_results(body, provider):
+    parsed = parse_json(body)
+    error = parsed.get("error") if isinstance(parsed, dict) else None
+    if (not isinstance(parsed, dict) or not isinstance(parsed.get("results"), list)
+            or (error is not None and error is not False)):
+        detail = ""
+        if isinstance(parsed, dict):
+            raw = parsed.get("error") or parsed.get("message")
+            if isinstance(raw, dict):
+                raw = raw.get("message") or raw.get("detail")
+            if isinstance(raw, str):
+                detail = ": " + safe_text.truncate_text(safe_text.one_line(raw, 200), 200)
+        raise RuntimeError(f"invalid {provider} response (expected results array){detail}")
+    return parsed["results"]
+
+
 def engine_brave(ctx):
     params = {"q": ctx["query"], "count": str(min(ctx["n"], 20))}
     if ctx["lang"] == "zh":
@@ -119,7 +135,8 @@ def engine_parallel_mcp(ctx):
                                       "user-agent": "easy-websearch"},
                              timeout=max(ctx["timeout"], 20))
     if status == 429:
-        raise RuntimeError("Parallel MCP rate limit (free tier) — retry later or set PARALLEL_API_KEY")
+        raise _http_body_error(status, body,
+                               "Parallel MCP rate limit (free tier) — retry later or set PARALLEL_API_KEY")
     if status != 200:
         raise _http_body_error(status, body)
     try:
@@ -156,15 +173,17 @@ def engine_degoog(ctx):
                              data=json.dumps({"query": ctx["query"], "type": "web", "page": 1}).encode(),
                              headers=headers, timeout=max(ctx["timeout"], 15))
     if status == 401:
-        raise RuntimeError("degoog instance protects /api/search — set DEGOOG_API_KEY or DEGOOG_URL")
+        raise _http_body_error(status, body,
+                               "degoog instance protects /api/search — set DEGOOG_API_KEY or DEGOOG_URL")
     if status == 429:
-        raise RuntimeError("degoog rate limit (public instance) — retry later or set DEGOOG_API_KEY")
+        raise _http_body_error(status, body,
+                               "degoog rate limit (public instance) — retry later or set DEGOOG_API_KEY")
     if status != 200:
         raise _http_body_error(status, body)
-    items = parse_json(body).get("results", []) or []
+    items = _api_results(body, "DeGoog")
     out = [{"title": r["title"], "url": r["url"], "snippet": str(r.get("snippet") or "")[:400]}
-           for r in items if r.get("url") and r.get("title")]
-    if not out:
+           for r in items if isinstance(r, dict) and r.get("url") and r.get("title")]
+    if items and not out:
         raise RuntimeError("no results parsed")
     return out[: ctx["n"]]
 
@@ -185,7 +204,7 @@ def _mcp_call(url, tool_name, arguments, timeout=25):
                                       "user-agent": "easy-websearch"},
                              timeout=timeout)
     if status == 429:
-        raise RuntimeError("MCP rate limit (429) — retry later")
+        raise _http_body_error(status, body, "MCP rate limit (429) — retry later")
     if status != 200:
         raise _http_body_error(status, body)
     # Servers answer with plain JSON or with SSE frames — and a streaming server
@@ -265,7 +284,8 @@ def engine_examcp(ctx):
                                       "x-exa-source": "easy-websearch"},
                              timeout=max(ctx["timeout"], 15))
     if status == 429:
-        raise RuntimeError("Exa MCP rate limit (free tier) — retry later or set EXA_API_KEY")
+        raise _http_body_error(status, body,
+                               "Exa MCP rate limit (free tier) — retry later or set EXA_API_KEY")
     if status != 200:
         raise _http_body_error(status, body)
     # Server-sent events: keep the last frame that actually carries a result.
@@ -536,7 +556,7 @@ def engine_github(ctx):
                              timeout=ctx["timeout"],
                              headers={"accept": "application/vnd.github+json"})
     if status == 403:
-        raise RuntimeError("GitHub rate limit (10 searches/min unauthenticated) — cooldown covers")
+        raise _http_body_error(status, body, "GitHub rate limit (10 searches/min unauthenticated) — cooldown covers")
     if status != 200:
         raise _http_body_error(status, body)
     items = parse_json(body).get("items", [])
@@ -642,7 +662,7 @@ def engine_google_cse(ctx):
         # and parse failures alike.
         with contextlib.suppress(RuntimeError, ValueError, AttributeError):
             msg = ": " + str(parse_json(body).get("error", {}).get("message", ""))[:100]
-        raise RuntimeError(f"HTTP {status}{msg}")
+        raise _http_body_error(status, body, f"HTTP {status}{msg}")
     items = parse_json(body).get("items", [])
     return [{"title": r["title"], "url": r["link"], "snippet": (r.get("snippet") or "")[:400]}
             for r in items if r.get("link") and r.get("title")]
@@ -659,8 +679,9 @@ def engine_semantic_scholar(ctx):
     status, body = http_text("https://api.semanticscholar.org/graph/v1/paper/search?" + urllib.parse.urlencode(params),
                              timeout=ctx["timeout"], headers=headers)
     if status == 429:
-        raise RuntimeError("Semantic Scholar rate limit (shared anonymous pool) — "
-                           "retry later or set S2_API_KEY (free)")
+        raise _http_body_error(status, body,
+                               "Semantic Scholar rate limit (shared anonymous pool) — "
+                               "retry later or set S2_API_KEY (free)")
     if status != 200:
         raise _http_body_error(status, body)
     items = parse_json(body).get("data", [])
@@ -718,12 +739,17 @@ def engine_searxng(ctx):
                              timeout=ctx["timeout"], direct=True,
                              headers=extra)
     if status == 403:
-        raise RuntimeError("SearXNG rejected JSON — add 'json' to search.formats in settings.yml")
+        raise _http_body_error(status, body,
+                               "SearXNG rejected JSON — add 'json' to search.formats in settings.yml")
     if status != 200:
         raise _http_body_error(status, body)
-    items = parse_json(body).get("results", [])[: ctx["n"]]
-    return [{"title": r.get("title") or r["url"], "url": r["url"],
-             "snippet": (r.get("content") or "")[:400]} for r in items if r.get("url")]
+    items = _api_results(body, "SearXNG")[: ctx["n"]]
+    out = [{"title": r.get("title") or r["url"], "url": r["url"],
+            "snippet": (r.get("content") or "")[:400]}
+           for r in items if isinstance(r, dict) and r.get("url")]
+    if items and not out:
+        raise RuntimeError("no results parsed")
+    return out
 
 
 def engine_csdn(ctx):
@@ -773,6 +799,8 @@ def engine_crossref(ctx):
         doi_url = f"https://api.crossref.org/works/{urllib.parse.quote(ident['value'], safe='')}"
         status, body = retry_http_text(doi_url, timeout=ctx["timeout"],
                                        headers={"accept": "application/json"})
+        if status not in (200, 404):
+            raise _http_body_error(status, body)
         if status == 200:
             msg = parse_json(body).get("message")
             if isinstance(msg, dict):
@@ -782,7 +810,7 @@ def engine_crossref(ctx):
         status, body = retry_http_text("https://api.crossref.org/works?" + urllib.parse.urlencode(params),
                                        timeout=ctx["timeout"], headers={"accept": "application/json"})
         if status != 200:
-            raise RuntimeError(f"HTTP {status}")
+            raise _http_body_error(status, body)
         items = parse_json(body).get("message", {}).get("items", [])
     out = []
     for r in items:
@@ -802,7 +830,7 @@ def engine_pubmed(ctx):
     status, body = retry_http_text(f"{base}/esearch.fcgi?{urllib.parse.urlencode(params)}",
                              timeout=ctx["timeout"], headers={"accept": "application/json"})
     if status != 200:
-        raise RuntimeError(f"esearch HTTP {status}")
+        raise _http_body_error(status, body, f"esearch HTTP {status}")
     ids = parse_json(body).get("esearchresult", {}).get("idlist", [])
     if not ids:
         return []
@@ -810,7 +838,7 @@ def engine_pubmed(ctx):
     status, body = retry_http_text(f"{base}/esummary.fcgi?{urllib.parse.urlencode(params2)}",
                              timeout=ctx["timeout"], headers={"accept": "application/json"})
     if status != 200:
-        raise RuntimeError(f"esummary HTTP {status}")
+        raise _http_body_error(status, body, f"esummary HTTP {status}")
     res = parse_json(body).get("result", {})
     out = []
     for uid in res.get("uids", []):

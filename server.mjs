@@ -4,8 +4,8 @@
  * Protocol: JSON-RPC 2.0 over stdio (NDJSON)
  * Zero npm dependencies. Node >= 18.
  *
- * Engines: 74 catalogued, 9 keyless out of the box (searxng joins when
- *   SEARXNG_BASE_URL is set; keyed providers activate with their key).
+ * Engines are loaded from the shared registry. The default pool works
+ *   without API keys.
  *
  * Tools:
  *   web_search      — multi-engine search with RRF fusion
@@ -16,14 +16,15 @@
  * Setup (Claude Desktop / Cursor / any MCP client):
  *   { "mcpServers": { "easy-websearch": { "command": "node", "args": ["<path>/server.mjs"] } } }
  *
- * Or via npx: { "command": "npx", "args": ["-y", "easy-websearch-mcp"] }
+ * Or via npx: { "command": "npx", "args": ["-y", "easy-websearch", "mcp-serve"] }
  */
 import readline from "node:readline";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { ENGINES, cooldownPath, engineTier } from "./scripts/search.mjs";
-import { parseKeyList, describeKind } from "./scripts/cooldown.mjs";
+import { ENGINES, engineTier } from "./scripts/search.mjs";
+import { KeyPool, resolveKeys, describeKind } from "./scripts/cooldown.mjs";
+import { loadCooldowns, engineCooldownApplies } from "./scripts/state.mjs";
 
 // ────────────────────────────────────────── state ──
 import { readFileSync } from "node:fs";
@@ -35,14 +36,15 @@ try {
 } catch { /* fall back to the placeholder version */ }
 const SERVER_INFO = { name: "easy-websearch", version: pkgVersion };
 const PROTOCOL_VERSION = "2024-11-05";
+const MAX_PAGE_CHARS = 60_000;
 
 // ─────────────────────────────── tool definitions ──
 const TOOLS = [
   {
     name: "web_search",
     description:
-      "Multi-engine web search with Reciprocal Rank Fusion. Searches the " +
-      "74-engine catalogue in parallel — 9 keyless engines out of the box " +
+      "Multi-engine web search with Reciprocal Rank Fusion. Queries available " +
+      `engines in parallel from a catalogue of ${Object.keys(ENGINES).length}. 9 keyless engines out of the box ` +
       "(DuckDuckGo, Bing, Baidu, Sogou, 360, Mwmbl, Degoog, Exa MCP, Parallel " +
       "MCP), plus searxng when SEARXNG_BASE_URL is set and keyed providers " +
       "when their key is configured. Returns ranked results with per-engine " +
@@ -52,18 +54,19 @@ const TOOLS = [
       properties: {
         query: { type: "string", description: "The search query" },
         lang: { type: "string", enum: ["zh", "en"], description: "Language/region boost" },
-        n: { type: "number", description: "Max results (default 10)", default: 10 },
+        n: { type: "integer", description: "Max results (default 10)", minimum: 1, maximum: 50, default: 10 },
         engines: { type: "string", description: "Comma-separated engine names to restrict/enable" },
         site: { type: "string", description: "Only return hits from these domains (comma-separated)" },
         exclude_site: { type: "string", description: "Drop hits from these domains (comma-separated)" },
         since: { type: "string", description: "Time window: day|week|month|year, 12h|3d|2mo|1y, or 2026-01-01. Applied only by engines that support it; the rest report a note." },
-        days: { type: "number", description: "Time window in days (same as since, legacy form)" },
-        fast: { type: "boolean", description: "Small pool, short timeout — for quick lookups" },
+        days: { type: "number", description: "Time window in days, including fractions. Use 0 to clear the configured window. since takes precedence." },
+        fast: { type: "boolean", description: "Use a smaller default pool and a 4-second search deadline. Returns completed hits and identifies any engines canceled at the deadline." },
         direct: { type: "boolean", description: "Bypass proxy for all engines" },
         no_cooldown: { type: "boolean", description: "Ignore the failure cooldown for this run" },
+        read_only: { type: "boolean", description: "Disable page caching and cooldown/state writes for this run" },
         no_dedupe: { type: "boolean", description: "Keep near-duplicate hits that would be collapsed" },
         max_per_domain: { type: "number", description: "Cap hits per site in the head of the list (default 3, 0 = off)", minimum: 0, maximum: 50, default: 3 },
-        timeout: { type: "number", description: "Per-engine timeout in seconds (default 8)", minimum: 1, maximum: 60 },
+        timeout: { type: "number", description: "Per-attempt timeout in seconds (default 8)", minimum: 1, maximum: 60 },
       },
       required: ["query"],
     },
@@ -78,9 +81,11 @@ const TOOLS = [
       type: "object",
       properties: {
         url: { type: "string", description: "The URL to read" },
-        max_chars: { type: "number", description: "Max content length (default 8000)", default: 8000 },
+        max_chars: { type: "integer", description: "Max body length (default 8000, 0 returns metadata and an empty body)",
+          minimum: 0, maximum: MAX_PAGE_CHARS, default: 8000 },
+        read_only: { type: "boolean", description: "Disable page caching and cooldown/state writes for this run" },
         direct: { type: "boolean", description: "Bypass proxy for page fetch" },
-        timeout: { type: "number", description: "Page fetch timeout in seconds (default 15)", minimum: 1, maximum: 60 },
+        timeout: { type: "number", description: "Per-attempt page fetch timeout in seconds (direct default 15)", minimum: 1, maximum: 60 },
       },
       required: ["url"],
     },
@@ -96,18 +101,19 @@ const TOOLS = [
       properties: {
         question: { type: "string", description: "The research question" },
         queries: { type: "string", description: "Comma-separated sub-queries (agent-provided, best quality)" },
-        depth: { type: "number", description: "Pages to fetch per sub-query (default 2)", default: 2 },
+        depth: { type: "number", description: "Pages to fetch per sub-query (default 2, 0 skips page reads)", minimum: 0, maximum: 5, default: 2 },
         lang: { type: "string", enum: ["zh", "en"], description: "Language boost" },
         since: { type: "string", description: "Time window: day|week|month|year, 12h|3d|2mo|1y, or 2026-01-01" },
         engines: { type: "string", description: "Comma-separated engine names to restrict/enable" },
         site: { type: "string", description: "Only return hits from these domains (comma-separated)" },
         exclude_site: { type: "string", description: "Drop hits from these domains (comma-separated)" },
         direct: { type: "boolean", description: "Bypass proxy for all requests" },
-        max_searches: { type: "number", description: "Search budget (default 8)", default: 8 },
-        max_fetches: { type: "number", description: "Page-fetch budget (default 12)", default: 12 },
+        max_searches: { type: "number", description: "Search budget (default 8, 0 skips searches)", minimum: 0, maximum: 20, default: 8 },
+        max_fetches: { type: "number", description: "Page-fetch budget (default 12, 0 skips page reads)", minimum: 0, maximum: 30, default: 12 },
         no_cache: { type: "boolean", description: "Ignore the page cache for this run" },
-        excerpt_chars: { type: "number", description: "Characters of page text kept per fetched page (default 2000)", minimum: 200, maximum: 20000, default: 2000 },
-        timeout: { type: "number", description: "Per-engine timeout in seconds (default 8)", minimum: 1, maximum: 60 },
+        read_only: { type: "boolean", description: "Disable page caching and cooldown/state writes for this run" },
+        excerpt_chars: { type: "integer", description: "Characters of page text kept per fetched page (default 2000)", minimum: 200, maximum: 20000, default: 2000 },
+        timeout: { type: "number", description: "Per-attempt timeout for searches and page reads, in seconds (search defaults to 8)", minimum: 1, maximum: 60 },
       },
       required: ["question"],
     },
@@ -177,29 +183,33 @@ function pushSites(cliArgs, flag, value) {
 }
 
 async function toolWebSearch(args) {
-  const { query, lang, n = 10, engines: engineFilter, days = 0, direct = false,
+  const { query, lang, n = 10, engines: engineFilter, days, direct = false,
     site, exclude_site: excludeSite, since, fast,
-    no_cooldown: noCooldown, no_dedupe: noDedupe, max_per_domain: maxPerDomain, timeout } = args;
+    no_cooldown: noCooldown, read_only: readOnly, no_dedupe: noDedupe, max_per_domain: maxPerDomain, timeout } = args;
   if (!query || typeof query !== "string") return errorResult("Error: `query` is required");
+  if (!Number.isSafeInteger(n) || n < 1) return errorResult("Error: `n` must be a positive whole number");
 
-  const cliArgs = [query, "--json", "-n", String(Math.min(Math.max(Number(n) || 10, 1), 50))];
+  const cliArgs = ["--json", "-n", String(Math.min(n, 50))];
   pushFlag(cliArgs, "--lang", lang);
-  pushFlag(cliArgs, "--days", days);
-  pushFlag(cliArgs, "--since", since);
+  if (days || days === 0) cliArgs.push("--days", String(days));
+  if (since !== undefined) cliArgs.push("--since", String(since));
   pushSites(cliArgs, "--site", site);
   pushSites(cliArgs, "--exclude-site", excludeSite);
   pushFlag(cliArgs, "--engine", engineFilter);
   if (fast) cliArgs.push("--fast");
   if (direct) cliArgs.push("--direct");
   if (noCooldown) cliArgs.push("--no-cooldown");
+  if (readOnly) cliArgs.push("--read-only");
   if (noDedupe) cliArgs.push("--no-dedupe");
   // 0 is a real value here ("off"), not "unset".
   if (maxPerDomain !== undefined && maxPerDomain !== null) {
-    cliArgs.push("--max-per-domain", String(Math.min(Math.max(Number(maxPerDomain) || 0, 0), 50)));
+    cliArgs.push("--max-per-domain", String(Math.trunc(Math.min(Math.max(Number(maxPerDomain) || 0, 0), 50))));
   }
   if (timeout !== undefined && timeout !== null) {
-    cliArgs.push("--timeout", String(Math.min(Math.max(Number(timeout) || 1, 1), 60)));
+    cliArgs.push("--timeout", String(Math.trunc(Math.min(Math.max(Number(timeout) || 1, 1), 60))));
   }
+  // Queries are opaque text, including text that is itself a recognized flag.
+  cliArgs.push("--", query);
 
   const { code, stdout, stderr, timedOut } = await runCli("search.mjs", cliArgs);
   if (timedOut) return errorResult("Error: search timed out after 90s");
@@ -207,19 +217,23 @@ async function toolWebSearch(args) {
   try { payload = JSON.parse(stdout); } catch {
     return errorResult(`Error: search failed (exit ${code})${stderr ? `: ${stderr.trim().slice(0, 300)}` : ""}`);
   }
-  // Pass the CLI payload through unchanged: `confidence` tells the caller how
-  // much corroboration the hit list has, and per-engine status explains gaps.
+  // Pass the CLI payload through unchanged: `confidence` describes search
+  // coverage, and per-engine status explains gaps.
   return textResult(JSON.stringify(payload, null, 2));
 }
 
 async function toolReadPage(args) {
-  const { url, max_chars = 8000, direct = false, timeout } = args;
+  const { url, max_chars: maxChars = 8000, direct = false, read_only: readOnly, timeout } = args;
   if (!url || typeof url !== "string") return errorResult("Error: `url` is required");
-  const cap = Math.min(Math.max(Number(max_chars) || 8000, 500), 60_000);
+  if (!Number.isSafeInteger(maxChars) || maxChars < 0) {
+    return errorResult("Error: `max_chars` must be a nonnegative whole number");
+  }
+  const cap = Math.min(maxChars, MAX_PAGE_CHARS);
   const cliArgs = [url, "--json", "--max-chars", String(cap)];
   if (direct) cliArgs.push("--direct");
+  if (readOnly) cliArgs.push("--read-only");
   if (timeout !== undefined && timeout !== null) {
-    cliArgs.push("--timeout", String(Math.min(Math.max(Number(timeout) || 1, 1), 60)));
+    cliArgs.push("--timeout", String(Math.trunc(Math.min(Math.max(Number(timeout) || 1, 1), 60))));
   }
   const { stdout, timedOut } = await runCli("fetch.mjs", cliArgs);
   if (timedOut) return errorResult("Error: page fetch timed out after 90s");
@@ -229,37 +243,48 @@ async function toolReadPage(args) {
   // `content` is already fenced by fetch.mjs — the caller sees where the
   // page's words begin and end. The one-line metadata header sits OUTSIDE that
   // fence, so provenance stays trusted while the page body does not.
+  const dates = [];
+  if (payload.published_date) dates.push(`published ${payload.published_date}`);
+  if (payload.modified_date) dates.push(`modified ${payload.modified_date}`);
+  if (!dates.length && payload.date) dates.push(`dated ${payload.date}`);
   const header = `[via ${payload.via} · ${payload.chars} chars` +
     `${payload.truncated ? ` (truncated to ${cap})` : ""}` +
-    `${payload.date ? ` · ${payload.date_kind || "dated"} ${payload.date}` : ""}]\n`;
+    `${dates.length ? ` · ${dates.join(" · ")}` : ""}]\n`;
   return textResult(header + payload.content);
 }
 
 async function toolDeepResearch(args) {
   const { question, queries, depth = 2, lang, since, engines: engineFilter, site,
     exclude_site: excludeSite, direct = false, max_searches: maxSearches, max_fetches: maxFetches,
-    no_cache: noCache, excerpt_chars: excerptChars, timeout } = args;
+    no_cache: noCache, read_only: readOnly, excerpt_chars: excerptChars, timeout } = args;
   if (!question || typeof question !== "string") return errorResult("Error: `question` is required");
-  const cliArgs = [question, "--json", "--depth", String(Math.min(Math.max(Number(depth) || 2, 1), 5))];
-  pushFlag(cliArgs, "--queries", queries);
+  if (excerptChars !== undefined && (!Number.isSafeInteger(excerptChars) || excerptChars < 200)) {
+    return errorResult("Error: `excerpt_chars` must be a whole number of at least 200");
+  }
+  const cliArgs = ["--json"];
+  const appendBudget = (flag, value, fallback, maximum) => {
+    if (value == null) return;
+    const number = Number(value);
+    const budget = Number.isFinite(number) ? Math.min(Math.max(Math.trunc(number), 0), maximum) : fallback;
+    cliArgs.push(flag, String(budget));
+  };
+  appendBudget("--depth", depth, 2, 5);
+  if (queries != null) cliArgs.push(`--queries=${queries}`);
   pushFlag(cliArgs, "--lang", lang);
-  pushFlag(cliArgs, "--since", since);
+  if (since !== undefined) cliArgs.push("--since", String(since));
   pushFlag(cliArgs, "--engine", engineFilter);
   pushSites(cliArgs, "--site", site);
   pushSites(cliArgs, "--exclude-site", excludeSite);
   if (direct) cliArgs.push("--direct");
-  if (maxSearches) cliArgs.push("--max-searches", String(Math.min(Math.max(Number(maxSearches) || 8, 1), 20)));
-  // 0 is a real budget (search-only, no page fetches), not "unset".
-  if (maxFetches !== undefined && maxFetches !== null) {
-    cliArgs.push("--max-fetches", String(Math.min(Math.max(Number(maxFetches) || 0, 0), 30)));
-  }
+  appendBudget("--max-searches", maxSearches, 8, 20);
+  appendBudget("--max-fetches", maxFetches, 12, 30);
   if (noCache) cliArgs.push("--no-cache");
-  if (excerptChars !== undefined && excerptChars !== null) {
-    cliArgs.push("--excerpt-chars", String(Math.min(Math.max(Number(excerptChars) || 200, 200), 20000)));
+  if (readOnly) cliArgs.push("--read-only");
+  if (excerptChars !== undefined) {
+    cliArgs.push("--excerpt-chars", String(Math.min(excerptChars, 20000)));
   }
-  if (timeout !== undefined && timeout !== null) {
-    cliArgs.push("--timeout", String(Math.min(Math.max(Number(timeout) || 1, 1), 60)));
-  }
+  if (timeout != null) cliArgs.push("--timeout", String(Math.trunc(Math.min(Math.max(Number(timeout) || 1, 1), 60))));
+  cliArgs.push("--", question);
 
   const { code, stdout, stderr, timedOut } = await runCli("research.mjs", cliArgs, { timeoutMs: 300_000 });
   if (timedOut) return errorResult("Error: deep_research timed out after 300s");
@@ -274,20 +299,29 @@ async function toolDeepResearch(args) {
 function staticEngineInventory() {
   // Cooldown state is part of engine health: an engine that is benched for 6h
   // after a 401 looks identical to a healthy one if we only report keys.
-  let cooldown = {};
-  try { cooldown = JSON.parse(readFileSync(cooldownPath(), "utf8")) || {}; } catch { /* none */ }
+  const cooldown = loadCooldowns();
   const now = Date.now();
+  const keyPool = new KeyPool({ state: cooldown.__keys, now: () => now });
   const engines = Object.keys(ENGINES).map((name) => {
     const e = ENGINES[name];
     const key = typeof e === "object" ? e.key : null;
-    const keys = key ? parseKeyList(process.env[key] || "").length : 0;
+    const keys = key && e.setup !== "instance" ? resolveKeys(name, key) : [];
+    const configured = !key || (e.setup === "instance" ? Boolean(process.env[key]) : keys.length > 0);
+    const keyWaits = keys.map((credential) => keyPool.remainingMs(credential)).filter((ms) => ms > 0);
     const cd = cooldown[name];
-    const cdActive = Boolean(cd?.until && cd.until > now);
+    const cdActive = Boolean(cd?.until && cd.until > now && engineCooldownApplies(name, cd));
     return {
       name, tier: engineTier(name),
-      key_configured: key ? keys > 0 : true,
+      key_configured: configured,
       key_env: key || null,
-      ...(keys > 1 ? { key_pool: keys } : {}),
+      ...(keys.length > 1 ? { key_pool: keys.length } : {}),
+      ...(keyWaits.length ? {
+        key_cooldown: {
+          cooling: keyWaits.length,
+          available: keys.length - keyWaits.length,
+          next_reset_minutes: Math.ceil(Math.min(...keyWaits) / 60000),
+        },
+      } : {}),
       ...(cdActive ? {
         cooldown: {
           until: new Date(cd.until).toISOString(),
@@ -303,7 +337,9 @@ function staticEngineInventory() {
 
 async function toolEngineStatus(args = {}) {
   if (args.clear_cooldown) {
-    const { stdout } = await runCli("doctor.mjs", ["--clear-cooldown"]);
+    const { code, stdout, stderr, timedOut } = await runCli("doctor.mjs", ["--clear-cooldown"]);
+    if (timedOut) return errorResult("Error: clearing cooldown state timed out");
+    if (code !== 0) return errorResult(stderr.trim().slice(0, 300) || `Error: clearing cooldown state failed (exit ${code})`);
     // Clearing without a probe is the cheap "unstick a benched engine" path.
     if (!args.probe) {
       return textResult(JSON.stringify(
@@ -339,10 +375,16 @@ function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
 }
 
-// A one-shot client (echo … | node server.mjs) closes stdin immediately; the
-// process must not exit before in-flight tool calls have answered.
+// A one-shot client (echo … | node server.mjs) closes stdin immediately. Wait
+// for every tool response before ending stdout, then let Node exit naturally.
+// Writable.end() drains queued synchronous replies and large pipe writes too;
+// process.exit() can discard them even after all handlers have completed.
 let pendingCalls = 0;
 let stdinClosed = false;
+
+function finishIfIdle() {
+  if (stdinClosed && pendingCalls === 0) process.stdout.end();
+}
 
 rl.on("line", (line) => {
   let msg;
@@ -372,7 +414,7 @@ rl.on("line", (line) => {
     // Handlers may be sync (engine_status) or async — Promise.resolve covers both;
     // calling .then() on a sync return used to crash the whole server.
     pendingCalls++;
-    Promise.resolve(handler(toolArgs || {}))
+    Promise.resolve().then(() => handler(toolArgs || {}))
       .then(
         (result) => send({ jsonrpc: "2.0", id: msg.id, result }),
         (err) => send({
@@ -382,7 +424,7 @@ rl.on("line", (line) => {
       )
       .finally(() => {
         pendingCalls--;
-        if (stdinClosed && pendingCalls === 0) process.exit(0);
+        finishIfIdle();
       });
   } else if (msg.method === "ping") {
     send({ jsonrpc: "2.0", id: msg.id, result: {} });
@@ -393,5 +435,5 @@ rl.on("line", (line) => {
 
 rl.on("close", () => {
   stdinClosed = true;
-  if (pendingCalls === 0) process.exit(0);
+  finishIfIdle();
 });

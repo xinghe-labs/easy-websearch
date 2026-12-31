@@ -33,6 +33,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { upsertTomlMcp, removeTomlMcp } from "./setup-toml.mjs";
+export { upsertTomlMcp, removeTomlMcp };
 
 const NAME = "easy-websearch";
 const CLIENT_IDS = ["claude-code", "claude-desktop", "cursor", "codex", "opencode", "gemini", "dsh"];
@@ -80,23 +82,24 @@ const isFile = (p) => {
   try { return fs.statSync(p).isFile(); } catch { return false; }
 };
 
-function resolveDshHome(home, dshHome) {
-  const raw = typeof dshHome === "string" ? dshHome.trim() : "";
-  if (!raw) return path.join(home, ".dsh");
+function resolveClientHome(home, value, fallback) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) return path.join(home, fallback);
   if (raw === "~") return home;
   if (raw.startsWith("~/") || raw.startsWith("~\\")) return path.join(home, raw.slice(2));
   return path.resolve(raw);
 }
 
 // ------------------------------------------------------- skill candidates ----
-export function skillCandidates({ home, xdgConfig, cwd, dshHome }) {
+export function skillCandidates({ home, xdgConfig, cwd, dshHome, codexHome }) {
   const xdg = xdgConfig || path.join(home, ".config");
   const root = cwd || process.cwd();
-  const dsh = resolveDshHome(home, dshHome);
+  const dsh = resolveClientHome(home, dshHome, ".dsh");
+  const codex = resolveClientHome(home, codexHome, ".codex");
   return [
     { dir: path.join(home, ".claude", "skills"), who: "Claude Code (user)" },
     { dir: path.join(home, ".agents", "skills"), who: "Agent Skills standard (user)" },
-    { dir: path.join(home, ".codex", "skills"), who: "Codex CLI (user)" },
+    { dir: path.join(codex, "skills"), who: "Codex CLI (user)" },
     { dir: path.join(home, ".pi", "agent", "skills"), who: "Pi Coding Agent (user)" },
     { dir: path.join(xdg, "opencode", "skills"), who: "OpenCode (user)" },
     { dir: path.join(home, ".cursor", "skills"), who: "Cursor (user)" },
@@ -108,11 +111,11 @@ export function skillCandidates({ home, xdgConfig, cwd, dshHome }) {
   ];
 }
 
-function detectSkillDirs(candidates) {
+function detectSkillDirs(candidates, codexSkillDir) {
   const seen = new Set();
   const detected = [];
   for (const c of candidates) {
-    if (!isDir(c.dir)) continue;
+    if (c.dir !== codexSkillDir && !isDir(c.dir)) continue;
     const key = path.resolve(c.dir);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -122,10 +125,11 @@ function detectSkillDirs(candidates) {
 }
 
 // --------------------------------------------------------- MCP clients ----
-export function mcpClientSpecs({ home, xdgConfig, appData, platform, dshHome }) {
+export function mcpClientSpecs({ home, xdgConfig, appData, platform, dshHome, codexHome }) {
   const xdg = xdgConfig || path.join(home, ".config");
   const app = appData || path.join(home, "AppData", "Roaming");
-  const dsh = resolveDshHome(home, dshHome);
+  const dsh = resolveClientHome(home, dshHome, ".dsh");
+  const codex = resolveClientHome(home, codexHome, ".codex");
   const claudeDesktop = platform === "win32"
     ? path.join(app, "Claude", "claude_desktop_config.json")
     : platform === "darwin"
@@ -136,6 +140,7 @@ export function mcpClientSpecs({ home, xdgConfig, appData, platform, dshHome }) 
       id: "claude-code", name: "Claude Code",
       path: path.join(home, ".claude.json"),
       readyDir: path.join(home, ".claude"),
+      skillDir: path.join(home, ".claude", "skills"),
       format: "json", rootKey: "mcpServers",
     },
     {
@@ -148,39 +153,60 @@ export function mcpClientSpecs({ home, xdgConfig, appData, platform, dshHome }) 
       id: "cursor", name: "Cursor",
       path: path.join(home, ".cursor", "mcp.json"),
       readyDir: path.join(home, ".cursor"),
+      skillDir: path.join(home, ".cursor", "skills"),
       format: "json", rootKey: "mcpServers",
     },
     {
       id: "codex", name: "Codex CLI",
-      path: path.join(home, ".codex", "config.toml"),
-      readyDir: path.join(home, ".codex"),
+      path: path.join(codex, "config.toml"),
+      readyDir: codex,
+      skillDir: path.join(codex, "skills"),
       format: "toml", rootKey: "mcp_servers",
     },
     {
       id: "opencode", name: "OpenCode",
       path: path.join(xdg, "opencode", "opencode.json"),
       readyDir: path.join(xdg, "opencode"),
+      skillDir: path.join(xdg, "opencode", "skills"),
       format: "json", rootKey: "mcp",
     },
     {
       id: "gemini", name: "Gemini CLI",
       path: path.join(home, ".gemini", "settings.json"),
       readyDir: path.join(home, ".gemini"),
+      skillDir: path.join(home, ".gemini", "skills"),
       format: "json", rootKey: "mcpServers",
     },
     {
       id: "dsh", name: "DeepSeek Harness",
       path: path.join(dsh, "cordis.patch.yml"),
       readyDir: dsh,
+      skillDir: path.join(dsh, "skills"),
       format: "dsh-yaml", rootKey: "insert",
     },
   ];
 }
 
+// Selected MCP clients use their own Skill directories. This avoids reporting
+// a successful install into a different agent's discovered path.
+function selectedSkillTargets(targets, candidates) {
+  const candidateByDir = new Map(candidates.map((candidate) => [path.resolve(candidate.dir), candidate]));
+  const seen = new Set();
+  const selected = [];
+  for (const target of targets) {
+    if (!target.skillDir) continue;
+    const key = path.resolve(target.skillDir);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    selected.push(candidateByDir.get(key) || { dir: target.skillDir, who: `${target.name} (user)` });
+  }
+  return selected;
+}
+
 /** Only clients whose config file exists or whose parent dir is ready. */
-export function detectMcpClients({ home, xdgConfig, appData, platform, dshHome }) {
+export function detectMcpClients(options) {
   const detected = [];
-  for (const spec of mcpClientSpecs({ home, xdgConfig, appData, platform, dshHome })) {
+  for (const spec of mcpClientSpecs(options)) {
     const exists = isFile(spec.path);
     const dirReady = isDir(spec.readyDir);
     if (!exists && !dirReady) continue;
@@ -216,146 +242,69 @@ function parseJsonObject(rawText) {
   return obj;
 }
 
+const jsonObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const remoteMcpTypes = new Set(["remote", "http", "sse", "streamable-http"]);
+
+function nestedMcpServers(root, rootKey) {
+  if (rootKey !== "mcp" || !Object.hasOwn(root, "servers")) return undefined;
+  const servers = root.servers;
+  if (!jsonObject(servers)) throw new Error('invalid config: "mcp.servers" must be an object');
+  // OpenCode also accepts a flat MCP entry whose server name is literally "servers".
+  if (typeof servers.type === "string" || typeof servers.enabled === "boolean") return undefined;
+  return servers;
+}
+
 export function upsertJsonMcp(rawText, { rootKey, name, entry }) {
   const obj = parseJsonObject(rawText);
+  if (!Object.hasOwn(obj, rootKey)) obj[rootKey] = {};
   const root = obj[rootKey];
-  if (root === undefined) {
-    obj[rootKey] = {};
-  } else if (root === null || typeof root !== "object" || Array.isArray(root)) {
+  if (!jsonObject(root)) {
     throw new Error(`invalid config: "${rootKey}" must be an object`);
   }
-  obj[rootKey][name] = entry;
+  const nested = nestedMcpServers(root, rootKey);
+  const servers = nested || root;
+  const old = Object.hasOwn(servers, name) ? servers[name] : name !== "servers" ? root[name] : undefined;
+  const previous = jsonObject(old) ? old : {};
+  const next = { ...previous, ...entry };
+  const urls = ["url", "httpUrl", "sseUrl"];
+  if (Object.hasOwn(entry, "command") &&
+      (remoteMcpTypes.has(previous.type) || remoteMcpTypes.has(previous.transport) || urls.some(key => Object.hasOwn(previous, key)))) {
+    for (const key of [...urls, "headers", "oauth", "transport"]) delete next[key];
+    if (!Object.hasOwn(entry, "type") && remoteMcpTypes.has(previous.type)) delete next.type;
+  }
+  if (nested) {
+    if (typeof previous.enabled === "boolean" && !Object.hasOwn(next, "disabled")) next.disabled = !previous.enabled;
+    delete next.enabled;
+    if (name !== "servers") delete root[name];
+  } else if (rootKey === "mcp" && typeof previous.enabled === "boolean") {
+    next.enabled = previous.enabled;
+  }
+  servers[name] = next;
   return JSON.stringify(obj, null, 2) + "\n";
 }
 
 export function removeJsonMcp(rawText, { rootKey, name }) {
   const obj = parseJsonObject(rawText);
   const root = obj[rootKey];
-  if (root === null || typeof root !== "object" || Array.isArray(root)) {
+  if (!jsonObject(root)) {
     return { changed: false, text: rawText };
   }
-  if (!Object.prototype.hasOwnProperty.call(root, name)) {
-    return { changed: false, text: rawText };
+  const nested = nestedMcpServers(root, rootKey);
+  let changed = false;
+  for (const servers of nested ? (name === "servers" ? [nested] : [nested, root]) : [root]) {
+    if (!Object.hasOwn(servers, name)) continue;
+    delete servers[name];
+    changed = true;
   }
-  delete root[name];
-  return { changed: true, text: JSON.stringify(obj, null, 2) + "\n" };
+  return { changed, text: changed ? JSON.stringify(obj, null, 2) + "\n" : rawText };
 }
 
-// -------------------------------------------------------- TOML helpers ----
-const TOML_BARE_KEY = /^[A-Za-z0-9_-]+$/;
-
+// Shared by the DSH YAML editor.
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-function tomlEscape(value) {
-  return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
-
-function tomlString(value) {
-  return `"${tomlEscape(value)}"`;
-}
-
-function tomlKey(name) {
-  return TOML_BARE_KEY.test(name) ? name : tomlString(name);
-}
-
-function tomlBlockLines(name, command, args) {
-  return [
-    `[mcp_servers.${tomlKey(name)}]`,
-    `command = ${tomlString(command)}`,
-    `args = [${args.map(tomlString).join(", ")}]`,
-  ];
-}
 
 function splitLines(text) {
   if (!text) return [];
   return text.match(/[^\n]*\n|[^\n]+$/g) || [];
-}
-
-function isBlankOrComment(line) {
-  return /^\s*(?:#.*)?$/.test(line);
-}
-
-function isTableHeader(line) {
-  return /^\s*\[/.test(line);
-}
-
-function headerMatchesName(line, name) {
-  const bare = escapeRegExp(name);
-  const key = TOML_BARE_KEY.test(name) ? `(?:${bare}|"${bare}")` : `"${bare}"`;
-  const re = new RegExp(
-    `^\\s*\\[\\[?\\s*mcp_servers\\s*\\.\\s*${key}\\s*(?:\\.|\\]\\]?\\s*(?:#.*)?$)`,
-  );
-  return re.test(line);
-}
-
-/**
- * Locate `[mcp_servers.<name>]` through the next table header (or EOF).
- * Trailing blank/comment lines are treated as a separator for the next
- * section, so they are preserved instead of being swallowed by a rewrite.
- */
-function findTomlBlock(lines, name) {
-  for (let i = 0; i < lines.length; i++) {
-    if (!headerMatchesName(lines[i], name)) continue;
-    let end = i + 1;
-    while (end < lines.length && !isTableHeader(lines[end])) end++;
-    let bodyEnd = end;
-    while (bodyEnd > i + 1 && isBlankOrComment(lines[bodyEnd - 1])) bodyEnd--;
-    return { start: i, end, bodyEnd };
-  }
-  return null;
-}
-
-export function upsertTomlMcp(rawText, { name, command, args }) {
-  const block = tomlBlockLines(name, command, args);
-  const lines = splitLines(rawText);
-  const found = findTomlBlock(lines, name);
-  if (found) {
-    const internalComments = lines
-      .slice(found.start + 1, found.bodyEnd)
-      .filter((line) => /^\s*#/.test(line));
-    const next = [
-      ...lines.slice(0, found.start),
-      ...block.map((line) => line + "\n"),
-      ...internalComments,
-      ...lines.slice(found.bodyEnd),
-    ];
-    return next.join("");
-  }
-  if (!rawText.trim()) return block.join("\n") + "\n";
-  let out = rawText;
-  if (!out.endsWith("\n")) out += "\n";
-  if (!out.endsWith("\n\n")) out += "\n";
-  return out + block.join("\n") + "\n";
-}
-
-export function removeTomlMcp(rawText, { name }) {
-  const lines = splitLines(rawText);
-  const out = [];
-  let changed = false;
-  let firstRemoved = -1;
-  let i = 0;
-  while (i < lines.length) {
-    if (!headerMatchesName(lines[i], name)) {
-      out.push(lines[i]);
-      i++;
-      continue;
-    }
-    if (firstRemoved < 0) firstRemoved = i;
-    changed = true;
-    let end = i + 1;
-    while (end < lines.length && !isTableHeader(lines[end])) end++;
-    let bodyEnd = end;
-    while (bodyEnd > i + 1 && isBlankOrComment(lines[bodyEnd - 1])) bodyEnd--;
-    out.push(...lines.slice(bodyEnd, end));
-    i = end;
-  }
-  if (!changed) return { changed: false, text: rawText };
-  let text = out.join("");
-  if (lines.slice(0, firstRemoved).every(isBlankOrComment)) {
-    while (/^\s*\r?\n/.test(text)) text = text.replace(/^\s*\r?\n/, "");
-  }
-  if (!text.trim()) text = "";
-  return { changed: true, text };
 }
 
 // --------------------------------------------------- DSH cordis.patch.yml ----
@@ -592,10 +541,8 @@ function configuredKeyCount() {
 
 function printRuntimeSummary() {
   const nodeVersion = process.version;
-  const pythonVersion = probeVersion([
-    ["python3", ["--version"]],
-    ["python", ["--version"]],
-  ]);
+  const pythonCommands = process.platform === "win32" ? ["python", "python3"] : ["python3", "python"];
+  const pythonVersion = probeVersion(pythonCommands.map(command => [command, ["--version"]]));
   console.log("Runtime & environment:");
   console.log(`  Node: ${nodeVersion}`);
   console.log(`  Python: ${pythonVersion}`);
@@ -619,7 +566,12 @@ const samePlace = (a, b) => {
 };
 
 function copyEntry(src, dest) {
-  if (fs.statSync(src).isDirectory()) {
+  const directory = fs.statSync(src).isDirectory();
+  const existing = fs.lstatSync(dest, { throwIfNoEntry: false });
+  if (existing && !(directory ? existing.isDirectory() : existing.isFile())) {
+    throw new Error(`cannot copy over ${dest}: incompatible file type`);
+  }
+  if (directory) {
     fs.mkdirSync(dest, { recursive: true });
     for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
       if (entry.isDirectory()) {
@@ -627,7 +579,7 @@ function copyEntry(src, dest) {
         copyEntry(path.join(src, entry.name), path.join(dest, entry.name));
       } else {
         if (SKIP_FILE.test(entry.name)) continue;
-        fs.copyFileSync(path.join(src, entry.name), path.join(dest, entry.name));
+        copyEntry(path.join(src, entry.name), path.join(dest, entry.name));
       }
     }
   } else {
@@ -643,10 +595,12 @@ function install(src, dest) {
   }
 }
 
-function installSkill(dirs, detected, candidates) {
+function installSkill(dirs, detected, candidates, selectedTargets) {
   let targets;
   if (dirs.length) {
     targets = [...new Set(dirs)].map((d) => ({ dir: d, who: "explicit --dir" }));
+  } else if (selectedTargets.length) {
+    targets = selectedTargets;
   } else if (detected.length) {
     targets = detected;
   } else {
@@ -656,24 +610,85 @@ function installSkill(dirs, detected, candidates) {
   }
 
   console.log(`Installing ${NAME} from ${skillRoot}\n`);
-  const installed = [];
-  for (const t of targets) {
-    const dest = path.join(t.dir, NAME);
-    if (samePlace(skillRoot, dest)) {
-      console.log(`  – ${dest}  (this IS the source copy — skipped)`);
-      continue;
-    }
-    const existed = fs.existsSync(dest);
-    try {
+  const changes = [];
+  const locks = new Set();
+  let dest;
+  try {
+    // Stage every requested copy before replacing any live directory.
+    for (const t of targets) {
+      dest = path.join(t.dir, NAME);
+      if (samePlace(skillRoot, dest)) {
+        console.log(`  – ${dest}  (this IS the source copy — skipped)`);
+        continue;
+      }
       fs.mkdirSync(t.dir, { recursive: true });
-      install(skillRoot, dest);
-      installed.push(dest);
-      console.log(`  ✓ ${dest}  (${existed ? "updated" : "installed"})  [${t.who}]`);
-    } catch (e) {
-      console.error(`  ✗ ${dest}  FAILED: ${e.message}`);
+      const lock = path.join(fs.realpathSync(t.dir), `.${NAME}.install-lock`);
+      if (locks.has(lock)) continue;
+      try { fs.mkdirSync(lock); }
+      catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        throw new Error(`installation lock already exists at ${lock}. After confirming no installer is running, remove the empty lock directory and retry.`);
+      }
+      locks.add(lock);
+
+      const work = fs.mkdtempSync(path.toNamespacedPath(path.join(t.dir, `.${NAME}-install-`)));
+      const next = path.join(work, "next");
+      const backup = path.join(work, "previous");
+      const change = { dest, who: t.who, work, next, backup, existed: false };
+      changes.push(change);
+      const existing = fs.lstatSync(dest, { throwIfNoEntry: false });
+      if (existing) {
+        if (!existing.isDirectory() || existing.isSymbolicLink()) {
+          throw new Error("existing installation is not a regular directory");
+        }
+        change.existed = true;
+        // Overlay the published files on a copy of the old tree so extra files
+        // and a conflicting destination type keep their existing meaning.
+        fs.cpSync(dest, next, {
+          recursive: true, verbatimSymlinks: true, preserveTimestamps: true,
+          // Node's native recursive copy can crash on Windows Unicode paths.
+          // A filter selects the traversal that copies each entry separately.
+          filter: process.platform === "win32" ? () => true : undefined,
+        });
+      }
+      install(skillRoot, next);
+    }
+    for (const change of changes) {
+      dest = change.dest;
+      if (change.existed) {
+        fs.renameSync(dest, change.backup);
+        change.backedUp = true;
+      }
+      fs.renameSync(change.next, dest);
+      change.published = true;
+    }
+    for (const change of changes) {
+      console.log(`  ✓ ${change.dest}  (${change.existed ? "updated" : "installed"})  [${change.who}]`);
+    }
+    return changes.map((change) => change.dest);
+  } catch (error) {
+    console.error(`  ✗ ${dest}  FAILED: ${error.message}`);
+    for (const change of changes.reverse()) {
+      try {
+        if (change.published) fs.renameSync(change.dest, change.next);
+        if (change.backedUp) fs.renameSync(change.backup, change.dest);
+      } catch (restoreError) {
+        change.keep = true;
+        console.error(`  ✗ Could not restore ${change.dest}: ${restoreError.message}. Recovery files: ${change.work}`);
+      }
+    }
+    return null;
+  } finally {
+    for (const change of changes) {
+      if (change.keep) continue;
+      try { fs.rmSync(change.work, { recursive: true, force: true }); }
+      catch (error) { console.error(`  Could not remove ${change.work}: ${error.message}`); }
+    }
+    for (const lock of locks) {
+      try { fs.rmdirSync(lock); }
+      catch (error) { console.error(`  Could not release ${lock}: ${error.message}`); }
     }
   }
-  return installed;
 }
 
 // --------------------------------------------------------------- MCP I/O ---
@@ -684,21 +699,57 @@ function mcpEntry(spec, serverPath) {
   return { command: "node", args: [serverPath] };
 }
 
-function backupAndWrite(file, text) {
-  if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.bak`);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, text);
+function readMcpConfig(file) {
+  const entry = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!entry) return { file, raw: "", existed: false };
+  const target = entry.isSymbolicLink() ? fs.realpathSync(file) : file;
+  if (!fs.statSync(target).isFile()) throw new Error("configuration path must be a regular file");
+  const bytes = fs.readFileSync(target);
+  const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  return { file: target, raw, existed: true };
 }
 
-function configureMcp(specs, serverPath) {
+function backupAndWrite({ file, raw, existed }, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const lock = `${file}.easy-websearch.lock`;
+  fs.mkdirSync(lock, { mode: 0o700 });
+  const candidate = path.join(lock, "config");
+  const backup = path.join(lock, "backup");
+  try {
+    const current = readMcpConfig(file);
+    if (current.file !== file || current.existed !== existed || current.raw !== raw) {
+      throw new Error("configuration changed during setup; retry with the current file");
+    }
+    const mode = existed ? fs.statSync(file).mode & 0o777 : 0o600;
+    fs.writeFileSync(candidate, text, { flag: "wx", mode });
+    if (existed) {
+      fs.chmodSync(candidate, mode);
+      fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL);
+      fs.renameSync(backup, `${file}.bak`);
+    }
+    fs.renameSync(candidate, file);
+  } finally {
+    for (const tempFile of [candidate, backup]) {
+      try { fs.unlinkSync(tempFile); } catch (error) {
+        if (error.code !== "ENOENT") console.error(`  Could not remove ${tempFile}: ${error.message}`);
+      }
+    }
+    try { fs.rmdirSync(lock); } catch (error) { console.error(`  Could not release ${lock}: ${error.message}`); }
+  }
+}
+
+function configureMcp(specs, serverPathFor) {
   let failed = 0;
   let changed = 0;
+  const configuredPaths = new Set();
   for (const spec of specs) {
     const file = spec.path;
-    const existed = isFile(file);
-    const raw = existed ? fs.readFileSync(file, "utf8") : "";
-    let next;
+    const serverPathOs = serverPathFor(spec);
+    const serverPath = serverPathOs.replace(/\\/g, "/");
     try {
+      const config = readMcpConfig(file);
+      const { raw, existed } = config;
+      let next;
       if (spec.format === "toml") {
         next = upsertTomlMcp(raw, { name: NAME, command: "node", args: [serverPath] });
       } else if (spec.format === "dsh-yaml") {
@@ -710,26 +761,22 @@ function configureMcp(specs, serverPath) {
           entry: mcpEntry(spec, serverPath),
         });
       }
-    } catch (e) {
-      console.error(`  ✗ ${spec.name}  ${file}  FAILED: ${e.message}`);
-      failed++;
-      continue;
-    }
-    if (existed && next === raw) {
-      console.log(`  ✓ ${spec.name}  ${file}  (already configured)`);
-      continue;
-    }
-    try {
-      backupAndWrite(file, next);
+      if (existed && next === raw) {
+        configuredPaths.add(serverPathOs);
+        console.log(`  ✓ ${spec.name}  ${file}  (already configured)`);
+        continue;
+      }
+      backupAndWrite(config, next);
+      configuredPaths.add(serverPathOs);
       changed++;
       console.log(`  ✓ ${spec.name}  ${file}  (${existed ? "updated" : "created"})`
-        + (existed ? ` · backup: ${path.basename(file)}.bak` : ""));
+        + (existed ? ` · backup: ${config.file}.bak` : ""));
     } catch (e) {
       console.error(`  ✗ ${spec.name}  ${file}  FAILED: ${e.message}`);
       failed++;
     }
   }
-  return { changed, failed };
+  return { changed, failed, configuredPaths };
 }
 
 function uninstallMcp(specs) {
@@ -737,31 +784,24 @@ function uninstallMcp(specs) {
   let changed = 0;
   for (const spec of specs) {
     const file = spec.path;
-    if (!isFile(file)) {
-      console.log(`  – ${spec.name}  ${file}  (not found)`);
-      continue;
-    }
-    const raw = fs.readFileSync(file, "utf8");
-    let result;
     try {
-      result = spec.format === "toml"
-        ? removeTomlMcp(raw, { name: NAME })
+      const config = readMcpConfig(file);
+      if (!config.existed) {
+        console.log(`  – ${spec.name}  ${file}  (not found)`);
+        continue;
+      }
+      const result = spec.format === "toml"
+        ? removeTomlMcp(config.raw, { name: NAME })
         : spec.format === "dsh-yaml"
-          ? removeDshYamlMcp(raw, { name: NAME })
-          : removeJsonMcp(raw, { rootKey: spec.rootKey, name: NAME });
-    } catch (e) {
-      console.error(`  ✗ ${spec.name}  ${file}  FAILED: ${e.message}`);
-      failed++;
-      continue;
-    }
-    if (!result.changed) {
-      console.log(`  – ${spec.name}  ${file}  (no ${NAME} entry)`);
-      continue;
-    }
-    try {
-      backupAndWrite(file, result.text);
+          ? removeDshYamlMcp(config.raw, { name: NAME })
+          : removeJsonMcp(config.raw, { rootKey: spec.rootKey, name: NAME });
+      if (!result.changed) {
+        console.log(`  – ${spec.name}  ${file}  (no ${NAME} entry)`);
+        continue;
+      }
+      backupAndWrite(config, result.text);
       changed++;
-      console.log(`  ✓ ${spec.name}  ${file}  (removed) · backup: ${path.basename(file)}.bak`);
+      console.log(`  ✓ ${spec.name}  ${file}  (removed) · backup: ${config.file}.bak`);
     } catch (e) {
       console.error(`  ✗ ${spec.name}  ${file}  FAILED: ${e.message}`);
       failed++;
@@ -771,11 +811,11 @@ function uninstallMcp(specs) {
 }
 
 // ----------------------------------------------------------- verification ---
-function runDoctor(installed) {
+function runDoctor(installRoot) {
   console.log("\nVerifying with doctor...\n");
   const isPy = process.argv[1]?.endsWith(".py");
   const doctorBin = isPy ? "python3" : process.execPath;
-  const doctorScript = path.join(path.dirname(installed[0]), NAME, "scripts", isPy ? "doctor.py" : "doctor.mjs");
+  const doctorScript = path.join(installRoot, "scripts", isPy ? "doctor.py" : "doctor.mjs");
   const probe = spawnSync(doctorBin, [doctorScript, "--json", "--timeout", "8"], { encoding: "utf8" });
   let summaryLine = "doctor could not run — run it manually: node scripts/doctor.mjs";
   if (probe.status === 0 || probe.status === 1) {
@@ -908,33 +948,36 @@ function validateClients(clients) {
 
 function resolveClientTargets(specs, mcpDetected, clients) {
   if (clients.length) return specs.filter((s) => clients.includes(s.id));
-  return mcpDetected;
+  // Detection returns a reduced display object. Resolve it back to the complete
+  // client spec so installation can still use fields such as skillDir.
+  const detectedIds = new Set(mcpDetected.map((spec) => spec.id));
+  return specs.filter((spec) => detectedIds.has(spec.id));
 }
 
 function uninstallSkill(dirs, detected) {
   const targets = dirs.length
     ? [...new Set(dirs)].map((d) => ({ dir: d, who: "explicit --dir" }))
     : detected;
-  let removed = 0;
+  let failed = 0;
   for (const t of targets) {
     const dest = path.join(t.dir, NAME);
     if (samePlace(skillRoot, dest)) {
       console.log(`  – ${dest}  (this IS the source copy — skipped)`);
       continue;
     }
-    if (!fs.existsSync(dest)) {
-      console.log(`  – ${dest}  (not installed)`);
-      continue;
-    }
     try {
-      fs.rmSync(dest, { recursive: true, force: true });
-      removed++;
+      if (!fs.lstatSync(dest, { throwIfNoEntry: false })) {
+        console.log(`  – ${dest}  (not installed)`);
+        continue;
+      }
+      fs.rmSync(dest, { recursive: true });
       console.log(`  ✓ ${dest}  (removed)  [${t.who}]`);
     } catch (e) {
+      failed++;
       console.error(`  ✗ ${dest}  FAILED: ${e.message}`);
     }
   }
-  return removed;
+  return failed;
 }
 
 function main() {
@@ -946,11 +989,13 @@ function main() {
   const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
   const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
   const dshHome = process.env.DSH_HOME || "";
+  const codexHome = process.env.CODEX_HOME || "";
   const platform = process.platform;
-  const candidates = skillCandidates({ home, xdgConfig, cwd: process.cwd(), dshHome });
+  const candidates = skillCandidates({ home, xdgConfig, cwd: process.cwd(), dshHome, codexHome });
   const detected = detectSkillDirs(candidates);
-  const clientSpecs = mcpClientSpecs({ home, xdgConfig, appData, platform, dshHome });
-  const mcpDetected = detectMcpClients({ home, xdgConfig, appData, platform, dshHome });
+  const clientOptions = { home, xdgConfig, appData, platform, dshHome, codexHome };
+  const clientSpecs = mcpClientSpecs(clientOptions);
+  const mcpDetected = detectMcpClients(clientOptions);
 
   if (opts.list) {
     printList({ candidates, detected, dirs: opts.dirs, clientSpecs, clients: opts.clients, mcpDetected });
@@ -968,33 +1013,43 @@ function main() {
         : "skill";
 
   const targets = resolveClientTargets(clientSpecs, mcpDetected, opts.clients);
+  // Explicit --client targets use their native Skill directories even when
+  // those directories do not exist yet.
+  const selectedSkills = mode === "all" && !opts.dirs.length && targets.length
+    ? selectedSkillTargets(targets, candidates)
+    : [];
   let failed = 0;
 
   if (mode === "uninstall-all") {
     console.log(`Uninstalling ${NAME}\n`);
     console.log("Skill directories:");
-    uninstallSkill(opts.dirs, detected);
+    failed += uninstallSkill(opts.dirs, detected);
     console.log("\nMCP clients:");
     failed += uninstallMcp(targets).failed;
-    console.log("\nDone. Restart any MCP client you removed the server from.");
+    console.log(failed ? `\nUninstall finished with ${failed} error(s). Review the errors and retry.`
+      : "\nDone. Restart any MCP client you removed the server from.");
     process.exit(failed ? 1 : 0);
   }
   if (mode === "uninstall-mcp") {
     console.log(`Removing ${NAME} from MCP configs\n`);
     failed += uninstallMcp(targets).failed;
-    console.log("\nDone. Restart any MCP client you removed the server from.");
+    console.log(failed ? `\nUninstall finished with ${failed} error(s). Review the errors and retry.`
+      : "\nDone. Restart any MCP client you removed the server from.");
     process.exit(failed ? 1 : 0);
   }
 
   let installed = [];
   if (mode === "skill" || mode === "all") {
-    installed = installSkill(opts.dirs, detected, candidates);
+    installed = installSkill(opts.dirs, detected, candidates, selectedSkills);
+    if (!installed) {
+      process.exitCode = 1;
+      return;
+    }
     if (!installed.length) {
       if (mode === "all") {
-        console.log("No Skill copy was installed (source == target, or all targets failed);"
-          + " MCP entries will point at this source tree.");
+        console.log("The Skill target is the source tree. MCP entries will use it directly.");
       } else {
-        console.error("\nNothing was installed (source == target, or all targets failed).");
+        console.error("\nNothing was installed (source == target).");
         process.exit(1);
       }
     }
@@ -1006,13 +1061,16 @@ function main() {
       console.log(`Available clients: ${CLIENT_IDS.join(", ")} (use --client to pick one).`);
     } else {
       const serverPathOs = path.join(installed[0] || skillRoot, "server.mjs");
-      const serverPath = serverPathOs.replace(/\\/g, "/");
-      console.log(`\nConfiguring MCP clients (server: ${serverPath})\n`);
-      const result = configureMcp(targets, serverPath);
+      const serverPathFor = (spec) => mode === "all" && !opts.dirs.length && spec.skillDir
+        ? path.join(spec.skillDir, NAME, "server.mjs")
+        : serverPathOs;
+      console.log("\nConfiguring MCP clients\n");
+      const result = configureMcp(targets, serverPathFor);
       failed += result.failed;
       console.log("");
-      const handshakeOk = reportMcpHandshake(serverPathOs);
-      if (!handshakeOk) failed++;
+      for (const serverPath of result.configuredPaths) {
+        if (!reportMcpHandshake(serverPath)) failed++;
+      }
     }
   }
 
@@ -1020,12 +1078,12 @@ function main() {
     if (opts.noDoctor) {
       console.log("\nSkipping doctor (--no-doctor). Run it later: node scripts/doctor.mjs\n");
     } else {
-      runDoctor(installed);
+      runDoctor(installed[0] || skillRoot);
     }
   }
 
   if (failed) {
-    console.error(`\nFinished with ${failed} MCP error(s). Nothing was clobbered — fix the config and re-run.`);
+    console.error(`\nFinished with ${failed} setup error(s). Review the errors and re-run setup.`);
     process.exit(1);
   }
 
@@ -1035,7 +1093,7 @@ function main() {
       return;
     }
     console.log(`Done. Restart your MCP client to pick up ${NAME}.\n`
-      + `Quick check without install: npx -y easy-websearch-mcp`);
+      + `Quick check without install: npx -y easy-websearch mcp-serve`);
     return;
   }
 

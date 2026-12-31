@@ -3,16 +3,25 @@
  * HTML text helpers. Every engine module imports from here, so the proxy and
  * retry policy cannot drift between a scraper and an API engine.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import http from "node:http";
 import https from "node:https";
 import{  decodeBody, shouldBypassProxy } from "./netio.mjs";
 import{  redactSecrets, truncateText, oneLine } from "./safe-text.mjs";
+import { parseResetDelay } from "./cooldown.mjs";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 const DESCRIPTIVE_UA =
   "easy-websearch/1.10 (+https://github.com/xinghe-labs/easy-websearch)";
 const DEFAULT_TIMEOUT = 8000;
+const requestTimeoutLimit = new AsyncLocalStorage();
+
+/** Carry an explicit per-attempt cap through an engine's retries and redirects. */
+function withTimeoutLimit(limit, run) {
+  return limit == null ? run() : requestTimeoutLimit.run(limit, run);
+}
+
 const cookieJar = new Map();
 function storeCookies(host, setCookies) {
   if (!setCookies) return;
@@ -29,7 +38,21 @@ function cookieHeader(host) {
   if (!jar || !jar.size) return "";
   return [...jar.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
 }
-function proxyConnect(proxyUrl, host, port, timeout = DEFAULT_TIMEOUT) {
+/** A transport attempt, including proxy negotiation and every redirect hop. */
+async function withRequestDeadline(timeout, run) {
+  const controller = new AbortController();
+  // Node's 32-bit timer overflows to 1ms above 2^31-1, aborting huge deadlines immediately.
+  const timer = setTimeout(() => controller.abort(new Error("timeout")), Math.min(timeout, 2147483647));
+  try {
+    return await run(controller.signal);
+  } catch (error) {
+    throw controller.signal.aborted ? controller.signal.reason : error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function proxyConnect(proxyUrl, host, port, signal) {
   return new Promise((resolve, reject) => {
     let pu;
     try { pu = new URL(proxyUrl); } catch { return reject(new Error(`invalid proxy URL: ${proxyUrl}`)); }
@@ -39,8 +62,8 @@ function proxyConnect(proxyUrl, host, port, timeout = DEFAULT_TIMEOUT) {
       method: "CONNECT",
       path: `${host}:${port}`,
       headers: { host: `${host}:${port}` },
+      signal,
     });
-    req.setTimeout(timeout, () => req.destroy(new Error("proxy connect timeout")));
     req.on("connect", (res, socket) => {
       // unref(): the tunnel must not keep the event loop alive after the
       // response is done. Without this, a completed search sits for up to a
@@ -67,10 +90,15 @@ function setFetchStub(fn){
   FETCH_STUB = fn;
 }
 function fetchText(url, opts = {}, depth = 0){ 
+  const limit = requestTimeoutLimit.getStore();
+  if (limit != null) opts = { ...opts, timeout: Math.min(opts.timeout ?? DEFAULT_TIMEOUT, limit) };
   if (FETCH_STUB) return FETCH_STUB(url, opts, fetchTextReal);
   return fetchTextReal(url, opts, depth);
 }
 function fetchTextReal(url, { method = "GET", headers = {}, body, timeout = DEFAULT_TIMEOUT } = {}, depth = 0) {
+  return withRequestDeadline(timeout, (signal) => fetchTextHop(url, { method, headers, body }, depth, signal));
+}
+function fetchTextHop(url, { method, headers, body }, depth, signal) {
   let u;
   try { u = new URL(url); } catch { return Promise.reject(new Error(`invalid URL: ${url}`)); }
   const isHttps = u.protocol === "https:";
@@ -79,28 +107,27 @@ function fetchTextReal(url, { method = "GET", headers = {}, body, timeout = DEFA
     process.env.HTTP_PROXY || process.env.http_proxy || "";
   const mod = isHttps ? https : http;
   return new Promise((resolve, reject) => {
-    // Transport handles that must be torn down on timeout. A bare reject()
-    // leaves them pending and the process alive — measured >30s hang when the
-    // proxy accepts the TCP connection but never answers CONNECT.
     let activeSocket = null;
     let activeReq = null;
-    let settled = false;
-    const finish = (fn, val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      fn(val);
+    let followingRedirect = false;
+    const failTransport = (error) => {
+      reject(error);
+      activeReq?.destroy();
+      activeSocket?.destroy();
     };
-    const timer = setTimeout(() => {
-      try { activeReq?.destroy(); } catch { /* already gone */ }
-      try { activeSocket?.destroy(); } catch { /* already gone */ }
-      finish(reject, new Error("timeout"));
-    }, timeout);
+    function startRequest(req) {
+      activeReq = req;
+      req.on("error", (error) => {
+        if (!followingRedirect) failTransport(error);
+      });
+      if (body) req.write(body);
+      req.end();
+    }
     const outgoing = { ...headers };
     const jarCookie = cookieHeader(u.hostname);
     if (jarCookie && !outgoing.cookie) outgoing.cookie = jarCookie;
     const opts = {
-      method,
+      method, signal,
       headers: {
         "user-agent": UA,
         "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
@@ -110,27 +137,22 @@ function fetchTextReal(url, { method = "GET", headers = {}, body, timeout = DEFA
     };
     if (proxy && isHttps && !FORCE_DIRECT && !shouldBypassProxyUrl(url)) {
       // Socket is tunneled; request must address the target via the socket.
-      proxyConnect(proxy, u.hostname, u.port || 443, timeout).then((socket) => {
-        if (settled) { socket.destroy(); return; } // timed out while connecting
+      proxyConnect(proxy, u.hostname, u.port || 443, signal).then((socket) => {
         activeSocket = socket;
-        const req = mod.request(
-          { ...opts, socket, servername: u.hostname, host: u.hostname, port: u.port || 443, path: u.pathname + u.search },
+        signal.throwIfAborted();
+        startRequest(mod.request(
+          { ...opts, agent: false, socket, servername: u.hostname, host: u.hostname, port: u.port || 443, path: u.pathname + u.search },
           handler
-        );
-        activeReq = req;
-        req.setTimeout(timeout, () => req.destroy(new Error("timeout")));
-        req.on("error", (e) => finish(reject, e));
-        if (body) req.write(body);
-        req.end();
-      }, (e) => finish(reject, e));
+        ));
+      }).catch(failTransport);
     } else if (proxy && !FORCE_DIRECT && !shouldBypassProxyUrl(url)) {
       // Plain http:// through an HTTP proxy uses absolute-form request-URI, not
       // a tunnel. Without this branch http targets silently bypassed the proxy,
       // so the same install reached the network two different ways.
       let pu;
       try { pu = new URL(proxy); } catch { pu = null; }
-      if (!pu) { finish(reject, new Error(`invalid proxy URL: ${proxy}`)); return; }
-      const req = http.request(
+      if (!pu) { reject(new Error(`invalid proxy URL: ${proxy}`)); return; }
+      startRequest(http.request(
         {
           ...opts,
           host: pu.hostname,
@@ -139,36 +161,45 @@ function fetchTextReal(url, { method = "GET", headers = {}, body, timeout = DEFA
           headers: { ...opts.headers, host: u.host },
         },
         handler
-      );
-      activeReq = req;
-      req.setTimeout(timeout, () => req.destroy(new Error("timeout")));
-      req.on("error", (e) => finish(reject, e));
-      if (body) req.write(body);
-      req.end();
+      ));
     } else {
-      const req = mod.request(url, opts, handler);
-      activeReq = req;
-      req.setTimeout(timeout, () => req.destroy(new Error("timeout")));
-      req.on("error", (e) => finish(reject, e));
-      if (body) req.write(body);
-      req.end();
+      startRequest(mod.request(url, opts, handler));
     }
     function handler(res) {
       storeCookies(u.hostname, res.headers["set-cookie"]);
       // Follow up to 3 redirects — Bing (and others) 302-redirect on direct
       // (non-proxied) connections, e.g. to regional hosts.
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && depth < 3) {
-        res.resume();
-        const next = new URL(res.headers.location, url).toString();
-        fetchText(next, { method, headers, body, timeout }, depth + 1).then(
-          (v) => finish(resolve, v),
-          (e) => finish(reject, e)
-        );
+        followingRedirect = true;
+        res.on("error", () => { /* The redirect response body is discarded. */ });
+        res.destroy();
+        activeSocket?.destroy();
+        let next;
+        try {
+          next = new URL(res.headers.location, url);
+        } catch (cause) {
+          failTransport(new Error("Invalid HTTP redirect location", { cause }));
+          return;
+        }
+        if (next.protocol !== "http:" && next.protocol !== "https:") {
+          failTransport(new Error("Unsupported HTTP redirect protocol"));
+          return;
+        }
+        resolve(fetchTextHop(next.href, { method, headers, body }, depth + 1, signal));
         return;
       }
+      function rejectIncompleteResponse(cause) {
+        const error = new Error("ECONNRESET: response closed before completion", { cause });
+        error.code = "ECONNRESET";
+        failTransport(error);
+      }
       const chunks = [];
+      res.on("error", rejectIncompleteResponse);
+      res.on("close", () => {
+        if (!res.complete) rejectIncompleteResponse();
+      });
       res.on("data", (c) => chunks.push(c));
-      res.on("end", () => finish(resolve, {
+      res.on("end", () => resolve({
         status: res.statusCode,
         // Honour Content-Type/<meta> charset: Buffer#toString("utf8") turns
         // GBK/GB18030 pages (most of the Chinese web) into mojibake, which then
@@ -201,12 +232,7 @@ function httpBodyError(status, body, retryAfterMs = null) {
   return err;
 }
 function parseRetryAfter(headers) {
-  const raw = headers && (headers["retry-after"] || headers["Retry-After"]);
-  if (raw == null) return null;
-  const secs = parseFloat(String(raw).trim());
-  if (Number.isFinite(secs)) return Math.max(0, secs * 1000);
-  const at = Date.parse(String(raw));
-  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
+  return parseResetDelay(headers);
 }
 const RETRYABLE = new Set(["timeout", "ECONNRESET", "ECONNREFUSED", "ENOTFOUND"]);
 function isRetryable(err) {
@@ -215,9 +241,16 @@ function isRetryable(err) {
   for (const code of RETRYABLE) if (err.message.includes(code)) return true;
   return false;
 }
+// Mirrors Python http_io._RETRYABLE_HTTP: hintless transient statuses retry once (GET only).
+const RETRYABLE_HTTP = new Set([403, 429, 500, 502, 503, 504]);
 async function retryFetch(url, opts = {}, depth = 0) {
   try {
-    return await fetchText(url, opts, depth);
+    const response = await fetchText(url, opts, depth);
+    if (RETRYABLE_HTTP.has(response.status) && !((response.retryAfterMs || 0) > 0) && opts.method !== "POST" && depth < 1) {
+      await new Promise((r) => setTimeout(r, 500));
+      return retryFetch(url, opts, depth + 1);
+    }
+    return response;
   } catch (err) {
     if (!isRetryable(err) || opts.method === "POST" || depth >= 1) throw err;
     await new Promise((r) => setTimeout(r, 500));
@@ -237,7 +270,7 @@ function decodeEntities(s) {
     if (ENTITIES[e]) return ENTITIES[e];
     if (e[0] === "#") {
       const num = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-      return Number.isFinite(num) ? String.fromCodePoint(num) : m;
+      return Number.isInteger(num) && num <= 0x10ffff ? String.fromCodePoint(num) : m;
     }
     return m;
   });
@@ -250,6 +283,6 @@ const stripTags = (s) =>
 export {
   UA, DESCRIPTIVE_UA, DEFAULT_TIMEOUT, storeCookies, cookieHeader, proxyConnect,
   setForceDirect, shouldBypassProxyUrl, httpStatusError, httpBodyError,
-  parseRetryAfter, isRetryable, fetchText, fetchTextReal, retryFetch, parseJson, setFetchStub,
+  parseRetryAfter, isRetryable, fetchText, fetchTextReal, retryFetch, parseJson, setFetchStub, withTimeoutLimit, withRequestDeadline,
   decodeEntities, stripTags,
 };

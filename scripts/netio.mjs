@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * netio — HTTP body decoding + SSRF protection. Zero npm deps, Node >= 18.
  *

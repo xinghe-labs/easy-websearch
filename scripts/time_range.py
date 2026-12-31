@@ -15,6 +15,7 @@ Zero dependencies, mirrors scripts/time-range.mjs.
 import math
 import re
 import time as _time
+from datetime import date
 
 TIME_RANGES = ("day", "week", "month", "year")
 DAYS_BY_RANGE = {"day": 1, "week": 7, "month": 30, "year": 365}
@@ -27,6 +28,19 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _DATE_PARTS = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 
 
+def _parse_calendar_date(value):
+    if not isinstance(value, str) or not _DATE_RE.fullmatch(value):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def is_calendar_date(value):
+    return _parse_calendar_date(value) is not None
+
+
 def _num(value):
     """Coerce to float, 0 for anything unparseable (windows arrive from JSON)."""
     try:
@@ -36,32 +50,32 @@ def _num(value):
 
 
 def _tidy(days):
-    """Integral windows stay ints so the JSON matches the Node twin byte for byte.
+    """Keep integral windows as ints without changing fractional windows."""
+    whole = int(days)
+    return whole if whole == days else days
 
-    Callers pass a value already proven numeric (a regex capture times a unit
-    factor, or an isinstance-checked dict field), so nothing here can fail.
-    ``round()`` with no ndigits already returns an int, which keeps this free of
-    casts that would look (wrongly) like unchecked parsing.
-    """
-    whole = round(days)
-    return whole if whole == days else round(days, 4)
+
+def _round_window(value):
+    """Match Math.round at half values when converting to provider units."""
+    whole = math.floor(value)
+    return whole + int(value - whole >= 0.5)
 
 
 def parse_time_range(value):
     """Parse a user-supplied window.
 
     Returns ``{"days": n}`` for a relative window, ``{"after": "YYYY-MM-DD"}``
-    for an absolute one, or ``None`` when the input is not a window at all (the
-    caller keeps searching without a filter rather than guessing).
+    for an absolute one, or ``None`` when the input is absent or invalid.
+    CLI callers distinguish an omitted flag from an invalid value.
     """
     if value is None:
         return None
     if isinstance(value, dict):
         after = value.get("after")
-        if isinstance(after, str) and _DATE_RE.match(after):
+        if is_calendar_date(after):
             return {"after": after}
         days = value.get("days")
-        if isinstance(days, (int, float)) and not isinstance(days, bool) and days > 0:
+        if isinstance(days, (int, float)) and not isinstance(days, bool) and 0 < days < math.inf:
             return {"days": _tidy(days)}
         return None
     s = str(value).strip().lower()
@@ -69,13 +83,13 @@ def parse_time_range(value):
         return None
     if s in TIME_RANGES:
         return {"days": DAYS_BY_RANGE[s]}
-    if _DATE_RE.match(s):
+    if is_calendar_date(s):
         return {"after": s}
     m = _RELATIVE_RE.match(s)
     if not m:
         return None
     days = _num(m.group(1)) * _UNIT_DAYS.get(m.group(2)[0], 0)
-    return {"days": _tidy(days)} if days > 0 else None
+    return {"days": _tidy(days)} if 0 < days < math.inf else None
 
 
 def iso_days_ago(days):
@@ -90,7 +104,7 @@ def start_date_of(window):
     after = window.get("after")
     if isinstance(after, str) and after:
         return after
-    return iso_days_ago(max(1, round(_num(window.get("days")))))
+    return iso_days_ago(max(1, _round_window(_num(window.get("days")))))
 
 
 def days_since(after):
@@ -101,13 +115,11 @@ def days_since(after):
     before noon UTC and 3 after it — and those two pick different provider
     buckets for the same query.
     """
-    try:
-        then = _time.mktime(_time.strptime(after, "%Y-%m-%d"))
-    except (ValueError, OverflowError):
+    then = _parse_calendar_date(after)
+    if then is None:
         return 1
-    now = _time.gmtime()
-    today = _time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1))
-    return max(1, round((today - then) / 86400))
+    today = date(*_time.gmtime()[:3])
+    return max(1, (today - then).days)
 
 
 def days_of(window):
@@ -191,12 +203,12 @@ def keenable_published_after(window):
     if d <= 0.5:
         return "12h"
     if d < 1:
-        return f"{round(d * 24)}h"
+        return f"{_round_window(d * 24)}h"
     if d < 30:
-        return f"{round(d)}d"
+        return f"{_round_window(d)}d"
     if d < 365:
-        return f"{round(d / 30)}mo"
-    return f"{round(d / 365)}y"
+        return f"{_round_window(d / 30)}mo"
+    return f"{_round_window(d / 365)}y"
 
 
 def google_date_restrict(window):
@@ -257,7 +269,7 @@ def baidu_gpc(window):
     if not days > 0:
         return ""
     to = int(_time.time())
-    frm = to - round(days * 86400)
+    frm = to - _round_window(days * 86400)
     return f"stf={frm},{to}|stftype=1"
 
 

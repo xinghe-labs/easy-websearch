@@ -72,7 +72,7 @@ easy-websearch doctor
 
 | | Agent 内置搜索 | 单引擎类 Skill | **easy-websearch** |
 | --- | --- | --- | --- |
-| 零 API Key 可用 | 取决于客户端 | 通常不行 | ✅ 9 个免 Key 默认引擎 + 15 个免 Key 垂直源 |
+| 零 API Key 可用 | 取决于客户端 | 通常不行 | ✅ 9 个免 Key 默认引擎 + 25 个免 Key 垂直源 |
 | 遇到限流/反爬时 | 不可控 | ❌ 单点全灭 | ✅ 独立降级 + RRF 融合 + 分级冷却 |
 | 中文技术与资讯 | 不稳定 | 很少调优 | ✅ `cn-zh` / `zh-CN` 调优，百度 + 掘金/CSDN/知乎可达 |
 | 来源透明度 | 不可见 | 有限 | ✅ 每引擎状态 + 每条结果来源标注 + 置信度提示 |
@@ -98,12 +98,14 @@ easy-websearch doctor
 | 参数 | 作用 |
 | --- | --- |
 | `setup --list` | 零写入预览：列出探测到的 Skill 目录、MCP 客户端、Node/Python 版本、代理状态、已配 Key 数量 |
-| `setup --all` | 同时安装 Skill 并注册 MCP 到所有已探测客户端 |
+| `setup --all` | 将 Skill 安装到已探测 MCP 客户端的原生目录，并注册这些客户端 |
 | `setup` | 仅安装 Skill（默认，兼容原行为） |
 | `setup --mcp` | 仅注册 MCP |
 | `setup --mcp --client claude-code,codex,cursor` | 指定客户端（支持 `claude-code`、`claude-desktop`、`cursor`、`codex`、`opencode`、`gemini`、`dsh`） |
 | `setup --all --no-doctor` | 离线部署（跳过联网 `doctor`，仍做本地 MCP 握手） |
 | `setup --all --uninstall` | 一键清理：移除 `easy-websearch` 技能目录与 MCP 条目，不动其他配置 |
+
+对已探测到 MCP 配置或配置目录的客户端，`--all` 首次安装时会创建其原生 Skill 目录，并让该客户端的 MCP 条目指向安装副本。显式 `--client` 也可在客户端尚未安装时使用同一规则。显式 `--dir` 会覆盖 Skill 目标。
 
 **自动探测范围：**
 - **Skill 目录（11 个）**：`~/.claude/skills`、`~/.agents/skills`、`~/.codex/skills`、`~/.pi/agent/skills`、`$XDG_CONFIG_HOME/opencode/skills`、`~/.cursor/skills`、`~/.gemini/skills`、`$DSH_HOME/skills`（`~/.dsh/skills`），以及当前项目 `./.claude/skills`、`./.agents/skills`、`./.dsh/skills`。
@@ -116,16 +118,20 @@ easy-websearch doctor
   - **Gemini CLI**（`~/.gemini/settings.json` → `mcpServers`）
   - **DeepSeek Harness (DSH)**（`~/.dsh/cordis.patch.yml` 或 `$DSH_HOME/cordis.patch.yml` → `@deepseek-ai/dsh-mcp-client`）
 
+设置 `CODEX_HOME` 后，安装器使用 `$CODEX_HOME/skills` 和
+`$CODEX_HOME/config.toml` 完成 Codex 的安装、探测和卸载。OpenCode 和 DSH 分别遵循 `XDG_CONFIG_HOME` 与 `DSH_HOME`。
+
 ### 2. MCP 服务（`server.mjs` / `easy-websearch-mcp`）
 
 标准 JSON-RPC 2.0（stdio），暴露 **4 个工具**：
 
 | 工具 | 用途 | 核心参数 |
 | --- | --- | --- |
-| `web_search` | 多引擎 RRF 融合搜索 | `query`, `lang` (`zh`/`en`), `n`, `engines`, `site`, `exclude_site`, `since`, `fast`, `direct`, `no_cooldown`, `no_dedupe`, `max_per_domain`, `timeout` |
-| `read_page` | 网页转干净 Markdown | `url`, `max_chars` (默认 `8000`), `direct`, `timeout`；围栏外首行附 `[via · chars · date]` 元信息头 |
-| `deep_research` | 多轮证据收集与交叉印证 | `question`, `queries`, `depth`, `lang`, `since`, `engines`, `site`, `exclude_site`, `direct`, `max_searches`, `max_fetches` (`0` = 仅搜索), `no_cache`, `excerpt_chars`, `timeout` |
-| `engine_status` | 引擎清单、冷却查看与清除 | `probe` (`true` 实网探测), `direct`, `clear_cooldown` (`true` 一键清冷却) |
+| `web_search` | 多引擎 RRF 融合搜索 | `query`, `lang` (`zh`/`en`), `n`, `engines`, `site`, `exclude_site`, `since`, `fast`, `direct`, `no_cooldown`, `no_dedupe`, `max_per_domain`, `timeout`, `read_only` |
+| `read_page` | 网页转干净 Markdown | `url`, `max_chars` (默认 `8000`), `direct`, `timeout`, `read_only`；围栏外首行附 `[via · chars · date]` 元信息头 |
+| `deep_research` | 多轮证据收集与交叉印证 | `question`, `queries`, `depth`, `lang`, `since`, `engines`, `site`, `exclude_site`, `direct`, `max_searches`, `max_fetches` (`0` = 仅搜索), `no_cache`, `excerpt_chars`, `timeout`, `read_only` |
+
+需要保证运行期间不写文件时，传入 `read_only: true`。它会关闭页面缓存以及冷却和密钥池状态写入。`no_cache` 只关闭页面缓存。
 
 手动配置示例（若不使用 `setup --all` / `--mcp`）：
 
@@ -136,7 +142,7 @@ easy-websearch doctor
   "mcpServers": {
     "easy-websearch": {
       "command": "npx",
-      "args": ["-y", "easy-websearch-mcp"]
+      "args": ["-y", "easy-websearch", "mcp-serve"]
     }
   }
 }
@@ -179,14 +185,15 @@ args = ["mcp-serve"]
         command: npx
         args:
           - "-y"
-          - "easy-websearch-mcp"
+          - "easy-websearch"
+          - "mcp-serve"
 ```
 
 快速 stdio 冒烟测试：
 
 ```bash
 echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"web_search","arguments":{"query":"webgpu","n":3}}}' \
-  | npx -y easy-websearch-mcp
+  | npx -y easy-websearch mcp-serve
 ```
 
 ### 3. CLI 命令行（`easy-websearch` / Node / Python）
@@ -213,6 +220,10 @@ easy-websearch fetch --allow-private "http://127.0.0.1:3000/docs" --json
 # 多轮深度调研（带 6 小时页面缓存、交叉命中与质量闸门）
 easy-websearch research "对比本地大模型部署方案" --depth 2 --max-fetches 4 --json
 ```
+
+`--fast` 给所有引擎共计 4 秒。到期时会返回已完成的结果，并在 JSON 中
+用 `partial: true` 和 `engines_cancelled` 标出被取消的引擎。MCP
+的 `web_search` 传入 `fast: true` 时采用同一时限。
 
 常用默认项可写入 `~/.config/easy-websearch/config.json`（命令行参数永远覆盖配置文件，兼容 Windows UTF-8 BOM）：
 
@@ -257,7 +268,7 @@ export SEARXNG_BASE_URL=http://localhost:8080
 ## 核心机制
 
 1. **RRF 融合与去重**：先归一化 URL（剥离追踪参数、解码 Bing `/ck/a` 与 DDG `/l/?uddg=`），每个引擎按 `1 / (60 + rank)` 累加计分；融合后折叠转载近重复，并按域名轮转交错（头部默认单域名最多 3 条，超出排至尾部不静默丢弃）。
-2. **分级失败冷却**：按错误类型分档冷却，避免坏引擎拖慢每次请求——网络/超时/服务端瞬时故障 **1–2 分钟**（连败升至 5–15 分钟）、反爬拦截 **5–30 分钟**、限流 **1–30 分钟**（或遵守 `Retry-After`）、无效 Key/配置 **6 小时**。可用 `--no-cooldown`、`--engine <名>` 或 `doctor --clear-cooldown` 随时解除。
+2. **分级失败冷却**：网络、超时和服务端故障从 **1–2 分钟**起（连败升至 5–15 分钟），反爬拦截 **5–30 分钟**，限流 **1–30 分钟**（或遵守 `Retry-After`），无效密钥或配置 **6 小时**。凭据失败只冷却对应密钥，池中其他密钥仍可用。`--engine <名>` 跳过引擎级冷却，`--no-cooldown` 跳过本次搜索的冷却，`doctor --clear-cooldown` 清除已保存的记录。
 3. **五级正文抽取与安全护栏**：`fetch` / `read_page` 按 **直连 HTML→Markdown → Exa MCP（免 Key）→ Parallel MCP（免 Key）→ Firecrawl（配 Key）→ r.jina.ai** 回退；保留 `<pre><code>` 围栏与多行表格、5 MB 流式体上限、拒收二进制与伪装 200 的 404 页面、SSRF 防护（`--allow-private` 显式放行本地开发服务）、输出统一包裹在 `<<<UNTRUSTED PAGE CONTENT>>>` 不可信内容围栏中。
 
 ---
@@ -279,14 +290,14 @@ scripts/
   setup.mjs / setup.py         一键 Skill + MCP 部署器
   page.mjs / page.py           HTML→Markdown 抽取、去噪、日期提取与五级回退
   engines/catalog.json         84 个引擎的唯一真源配置
-tests/                         离线一致性测试（10 套）+ 实网 E2E（64 项）
+tests/                         离线一致性测试 + 实网 E2E
 ```
 
 本地运行全套离线校验（无需联网；CI 已覆盖 Ubuntu 22.04 Python 3.9、Ubuntu latest、macOS、Windows）：
 
 ```bash
-bash tests/parity.sh           # 10 套离线测试：431 Node + 430 Python 单测、37/37 语料（100% 召回/精准）、32 份引擎快照
-bash tests/e2e.sh              # 64 项实网端到端测试
+bash tests/parity.sh           # 单元测试、解析、调研、正文语料、引擎快照和目录校验
+bash tests/e2e.sh              # 63 项实网端到端测试
 ```
 
 ---

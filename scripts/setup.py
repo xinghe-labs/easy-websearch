@@ -35,8 +35,13 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
+from dataclasses import dataclass
+
+from setup_toml import remove_toml_mcp, upsert_toml_mcp
 
 script_dir = os.path.dirname(os.path.abspath(__file__))
 skill_root = os.path.dirname(script_dir)  # the folder to install
@@ -58,18 +63,29 @@ ENTRIES = ("bin", "scripts", "references", "server.mjs", "SKILL.md",
 SKIP_DIRS = {"__pycache__", ".ruff_cache", "node_modules"}
 
 
+def _filesystem_path(value):
+    if os.name != "nt":
+        return value
+    absolute = os.path.abspath(value)
+    if absolute.startswith(("\\\\?\\", "\\\\.\\")):
+        return absolute
+    if absolute.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + absolute[2:]
+    return "\\\\?\\" + absolute
+
+
 def _is_dir(value):
-    return os.path.isdir(value)
+    return os.path.isdir(_filesystem_path(value))
 
 
 def _is_file(value):
-    return os.path.isfile(value)
+    return os.path.isfile(_filesystem_path(value))
 
 
-def _resolve_dsh_home(home, dsh_home=None):
-    raw = (dsh_home or "").strip() if isinstance(dsh_home, str) else ""
+def _resolve_client_home(home, value, fallback):
+    raw = value.strip() if isinstance(value, str) else ""
     if not raw:
-        return os.path.join(home, ".dsh")
+        return os.path.join(home, fallback)
     if raw == "~":
         return home
     if raw.startswith("~/") or raw.startswith("~\\"):
@@ -78,14 +94,15 @@ def _resolve_dsh_home(home, dsh_home=None):
 
 
 # ------------------------------------------------------- skill candidates ----
-def skill_candidates(home, xdg_config, cwd, dsh_home=None):
+def skill_candidates(home, xdg_config, cwd, dsh_home=None, codex_home=None):
     xdg = xdg_config or os.path.join(home, ".config")
     root = cwd or os.getcwd()
-    dsh = _resolve_dsh_home(home, dsh_home)
+    dsh = _resolve_client_home(home, dsh_home, ".dsh")
+    codex = _resolve_client_home(home, codex_home, ".codex")
     return [
         (os.path.join(home, ".claude", "skills"), "Claude Code (user)"),
         (os.path.join(home, ".agents", "skills"), "Agent Skills standard (user)"),
-        (os.path.join(home, ".codex", "skills"), "Codex CLI (user)"),
+        (os.path.join(codex, "skills"), "Codex CLI (user)"),
         (os.path.join(home, ".pi", "agent", "skills"), "Pi Coding Agent (user)"),
         (os.path.join(xdg, "opencode", "skills"), "OpenCode (user)"),
         (os.path.join(home, ".cursor", "skills"), "Cursor (user)"),
@@ -97,12 +114,29 @@ def skill_candidates(home, xdg_config, cwd, dsh_home=None):
     ]
 
 
-def _detect_skill_dirs(candidates):
+def _selected_skill_targets(targets, candidates):
+    """Use each selected client's native Skill directory, even when absent."""
+    candidate_by_dir = {os.path.abspath(directory): (directory, who) for directory, who in candidates}
+    selected = []
+    seen = set()
+    for target in targets:
+        skill_dir = target.get("skillDir")
+        if not skill_dir:
+            continue
+        key = os.path.abspath(skill_dir)
+        if key in seen:
+            continue
+        seen.add(key)
+        selected.append(candidate_by_dir.get(key, (skill_dir, f"{target['name']} (user)")))
+    return selected
+
+
+def _detect_skill_dirs(candidates, codex_skill_dir=None):
     seen = set()
     detected = []
     for candidate in candidates:
         tdir, who = candidate
-        if not _is_dir(tdir):
+        if tdir != codex_skill_dir and not _is_dir(tdir):
             continue
         key = os.path.abspath(tdir)
         if key in seen:
@@ -113,10 +147,11 @@ def _detect_skill_dirs(candidates):
 
 
 # --------------------------------------------------------- MCP clients ----
-def mcp_client_specs(home, xdg_config, app_data, platform_name, dsh_home=None):
+def mcp_client_specs(home, xdg_config, app_data, platform_name, dsh_home=None, codex_home=None):
     xdg = xdg_config or os.path.join(home, ".config")
     app = app_data or os.path.join(home, "AppData", "Roaming")
-    dsh = _resolve_dsh_home(home, dsh_home)
+    dsh = _resolve_client_home(home, dsh_home, ".dsh")
+    codex = _resolve_client_home(home, codex_home, ".codex")
     if platform_name == "win32":
         claude_desktop = os.path.join(app, "Claude", "claude_desktop_config.json")
     elif platform_name == "darwin":
@@ -129,6 +164,7 @@ def mcp_client_specs(home, xdg_config, app_data, platform_name, dsh_home=None):
             "id": "claude-code", "name": "Claude Code",
             "path": os.path.join(home, ".claude.json"),
             "readyDir": os.path.join(home, ".claude"),
+            "skillDir": os.path.join(home, ".claude", "skills"),
             "format": "json", "rootKey": "mcpServers",
         },
         {
@@ -141,39 +177,44 @@ def mcp_client_specs(home, xdg_config, app_data, platform_name, dsh_home=None):
             "id": "cursor", "name": "Cursor",
             "path": os.path.join(home, ".cursor", "mcp.json"),
             "readyDir": os.path.join(home, ".cursor"),
+            "skillDir": os.path.join(home, ".cursor", "skills"),
             "format": "json", "rootKey": "mcpServers",
         },
         {
             "id": "codex", "name": "Codex CLI",
-            "path": os.path.join(home, ".codex", "config.toml"),
-            "readyDir": os.path.join(home, ".codex"),
+            "path": os.path.join(codex, "config.toml"),
+            "readyDir": codex,
+            "skillDir": os.path.join(codex, "skills"),
             "format": "toml", "rootKey": "mcp_servers",
         },
         {
             "id": "opencode", "name": "OpenCode",
             "path": os.path.join(xdg, "opencode", "opencode.json"),
             "readyDir": os.path.join(xdg, "opencode"),
+            "skillDir": os.path.join(xdg, "opencode", "skills"),
             "format": "json", "rootKey": "mcp",
         },
         {
             "id": "gemini", "name": "Gemini CLI",
             "path": os.path.join(home, ".gemini", "settings.json"),
             "readyDir": os.path.join(home, ".gemini"),
+            "skillDir": os.path.join(home, ".gemini", "skills"),
             "format": "json", "rootKey": "mcpServers",
         },
         {
             "id": "dsh", "name": "DeepSeek Harness",
             "path": os.path.join(dsh, "cordis.patch.yml"),
             "readyDir": dsh,
+            "skillDir": os.path.join(dsh, "skills"),
             "format": "dsh-yaml", "rootKey": "insert",
         },
     ]
 
 
-def detect_mcp_clients(home, xdg_config, app_data, platform, dsh_home=None):
+def detect_mcp_clients(home, xdg_config, app_data, platform, dsh_home=None, codex_home=None):
     """Only clients whose config file exists or whose parent dir is ready."""
     detected = []
-    for spec in mcp_client_specs(home, xdg_config, app_data, platform, dsh_home=dsh_home):
+    for spec in mcp_client_specs(home, xdg_config, app_data, platform, dsh_home, codex_home):
         exists = _is_file(spec["path"])
         dir_ready = _is_dir(spec["readyDir"])
         if not exists and not dir_ready:
@@ -207,6 +248,21 @@ def _parse_json_object(raw_text):
     return obj
 
 
+_REMOTE_MCP_TYPES = ("remote", "http", "sse", "streamable-http")
+
+
+def _nested_mcp_servers(root, root_key):
+    if root_key != "mcp" or "servers" not in root:
+        return None
+    servers = root["servers"]
+    if not isinstance(servers, dict):
+        raise ValueError('invalid config: "mcp.servers" must be an object')
+    # OpenCode also accepts a flat MCP entry whose server name is literally "servers".
+    if isinstance(servers.get("type"), str) or isinstance(servers.get("enabled"), bool):
+        return None
+    return servers
+
+
 def upsert_json_mcp(raw_text, root_key, name, entry):
     obj = _parse_json_object(raw_text)
     if root_key not in obj:
@@ -214,7 +270,28 @@ def upsert_json_mcp(raw_text, root_key, name, entry):
     root = obj[root_key]
     if not isinstance(root, dict):
         raise ValueError(f'invalid config: "{root_key}" must be an object')
-    obj[root_key][name] = entry
+    nested = _nested_mcp_servers(root, root_key)
+    servers = nested if nested is not None else root
+    old = servers.get(name, root.get(name) if name != "servers" else None)
+    previous = old if isinstance(old, dict) else {}
+    next_entry = {**previous, **entry}
+    urls = ("url", "httpUrl", "sseUrl")
+    if "command" in entry and (previous.get("type") in _REMOTE_MCP_TYPES
+                               or previous.get("transport") in _REMOTE_MCP_TYPES
+                               or any(key in previous for key in urls)):
+        for key in (*urls, "headers", "oauth", "transport"):
+            next_entry.pop(key, None)
+        if "type" not in entry and previous.get("type") in _REMOTE_MCP_TYPES:
+            next_entry.pop("type", None)
+    if nested is not None:
+        if isinstance(previous.get("enabled"), bool):
+            next_entry.setdefault("disabled", not previous["enabled"])
+        next_entry.pop("enabled", None)
+        if name != "servers":
+            root.pop(name, None)
+    elif root_key == "mcp" and isinstance(previous.get("enabled"), bool):
+        next_entry["enabled"] = previous["enabled"]
+    servers[name] = next_entry
     return json.dumps(obj, indent=2, ensure_ascii=False) + "\n"
 
 
@@ -223,34 +300,14 @@ def remove_json_mcp(raw_text, root_key, name):
     root = obj.get(root_key)
     if not isinstance(root, dict):
         return {"changed": False, "text": raw_text}
-    if name not in root:
-        return {"changed": False, "text": raw_text}
-    del root[name]
-    return {"changed": True, "text": json.dumps(obj, indent=2, ensure_ascii=False) + "\n"}
-
-
-# -------------------------------------------------------- TOML helpers ----
-_TOML_BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
-
-
-def _toml_escape(value):
-    return str(value).replace("\\", "\\\\").replace('"', '\\"')
-
-
-def _toml_string(value):
-    return f'"{_toml_escape(value)}"'
-
-
-def _toml_key(name):
-    return name if _TOML_BARE_KEY.match(name) else _toml_string(name)
-
-
-def _toml_block_lines(name, command, args):
-    return [
-        f"[mcp_servers.{_toml_key(name)}]",
-        f"command = {_toml_string(command)}",
-        f"args = [{', '.join(_toml_string(arg) for arg in args)}]",
-    ]
+    nested = _nested_mcp_servers(root, root_key)
+    sections = [root] if nested is None else ([nested] if name == "servers" else [nested, root])
+    changed = False
+    for servers in sections:
+        if name in servers:
+            del servers[name]
+            changed = True
+    return {"changed": changed, "text": json.dumps(obj, indent=2, ensure_ascii=False) + "\n" if changed else raw_text}
 
 
 def _split_lines(text):
@@ -262,102 +319,6 @@ def _split_lines(text):
     if parts[-1]:
         lines.append(parts[-1])
     return lines
-
-
-def _is_blank_or_comment(line):
-    return re.match(r"^\s*(?:#.*)?$", line) is not None
-
-
-def _is_table_header(line):
-    return re.match(r"^\s*\[", line) is not None
-
-
-def _header_matches_name(line, name):
-    bare = re.escape(name)
-    key = f"(?:{bare}|\"{bare}\")" if _TOML_BARE_KEY.match(name) else f'"{bare}"'
-    pattern = (
-        rf"^\s*\[\[?\s*mcp_servers\s*\.\s*{key}\s*"
-        rf"(?:\.|\]\]?\s*(?:#.*)?$)"
-    )
-    return re.match(pattern, line) is not None
-
-
-def _find_toml_block(lines, name):
-    """Locate the block through the next table header (or EOF).
-
-    Trailing blank/comment lines are treated as a separator for the next
-    section, so they are preserved instead of being swallowed by a rewrite.
-    """
-    for index, line in enumerate(lines):
-        if not _header_matches_name(line, name):
-            continue
-        end = index + 1
-        while end < len(lines) and not _is_table_header(lines[end]):
-            end += 1
-        body_end = end
-        while body_end > index + 1 and _is_blank_or_comment(lines[body_end - 1]):
-            body_end -= 1
-        return index, end, body_end
-    return None
-
-
-def upsert_toml_mcp(raw_text, name, command, args):
-    block = _toml_block_lines(name, command, args)
-    lines = _split_lines(raw_text)
-    found = _find_toml_block(lines, name)
-    if found:
-        start, _end, body_end = found
-        internal_comments = [
-            line for line in lines[start + 1:body_end]
-            if re.match(r"^\s*#", line)
-        ]
-        return "".join(
-            lines[:start]
-            + [line + "\n" for line in block]
-            + internal_comments
-            + lines[body_end:]
-        )
-    if not raw_text.strip():
-        return "\n".join(block) + "\n"
-    out = raw_text
-    if not out.endswith("\n"):
-        out += "\n"
-    if not out.endswith("\n\n"):
-        out += "\n"
-    return out + "\n".join(block) + "\n"
-
-
-def remove_toml_mcp(raw_text, name):
-    lines = _split_lines(raw_text)
-    out = []
-    changed = False
-    first_removed = -1
-    index = 0
-    while index < len(lines):
-        if not _header_matches_name(lines[index], name):
-            out.append(lines[index])
-            index += 1
-            continue
-        if first_removed < 0:
-            first_removed = index
-        changed = True
-        end = index + 1
-        while end < len(lines) and not _is_table_header(lines[end]):
-            end += 1
-        body_end = end
-        while body_end > index + 1 and _is_blank_or_comment(lines[body_end - 1]):
-            body_end -= 1
-        out.extend(lines[body_end:end])
-        index = end
-    if not changed:
-        return {"changed": False, "text": raw_text}
-    text = "".join(out)
-    if all(_is_blank_or_comment(line) for line in lines[:first_removed]):
-        while re.match(r"^\s*\r?\n", text):
-            text = re.sub(r"^\s*\r?\n", "", text, count=1)
-    if not text.strip():
-        text = ""
-    return {"changed": True, "text": text}
 
 
 # --------------------------------------------------- DSH cordis.patch.yml ----
@@ -608,9 +569,23 @@ def _print_runtime_summary():
 
 
 # --------------------------------------------------------------- install ---
+def is_link(info):
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def copy_entry(src, dest):
     try:
-        if os.path.isdir(src):
+        directory = os.path.isdir(src)
+        try:
+            existing = os.lstat(dest)
+        except FileNotFoundError:
+            existing = None
+        if existing and (is_link(existing) or not (
+            stat.S_ISDIR(existing.st_mode) if directory else stat.S_ISREG(existing.st_mode)
+        )):
+            raise OSError(f"cannot copy over {dest}: incompatible file type")
+        if directory:
             os.makedirs(dest, exist_ok=True)
             for name in os.listdir(src):
                 s = os.path.join(src, name)
@@ -622,7 +597,7 @@ def copy_entry(src, dest):
                 else:
                     if name.endswith((".pyc", ".pyo")):
                         continue
-                    shutil.copy2(s, d)
+                    copy_entry(s, d)
         else:
             shutil.copy2(src, dest)
     except OSError as e:
@@ -642,14 +617,30 @@ def copy_tree(src, dest):
 
 def same_place(a, b):
     try:
-        return os.path.realpath(a) == os.path.realpath(b)
+        return (os.path.normcase(os.path.realpath(_filesystem_path(a)))
+                == os.path.normcase(os.path.realpath(_filesystem_path(b))))
     except OSError:
         return False
 
 
-def _install_skill(dirs, detected, candidates):
+@dataclass
+class _SkillUpdate:
+    dest: str
+    who: str
+    work: str
+    next: str
+    backup: str
+    existed: bool = False
+    backed_up: bool = False
+    published: bool = False
+    keep: bool = False
+
+
+def _install_skill(dirs, detected, candidates, selected_targets=None):
     if dirs:
         targets = [(os.path.abspath(d), "explicit --dir") for d in dict.fromkeys(dirs)]
+    elif selected_targets:
+        targets = selected_targets
     elif detected:
         targets = detected
     else:
@@ -658,21 +649,79 @@ def _install_skill(dirs, detected, candidates):
         targets = [(tdir, who)]
 
     print(f"Installing {NAME} from {skill_root}\n")
-    installed = []
-    for tdir, who in targets:
-        dest = os.path.join(tdir, NAME)
-        if same_place(skill_root, dest):
-            print(f"  – {dest}  (this IS the source copy — skipped)")
-            continue
-        existed = os.path.isdir(dest)
-        try:
-            os.makedirs(tdir, exist_ok=True)
-            copy_tree(skill_root, dest)
-            installed.append(dest)
-            print(f"  ✓ {dest}  ({'updated' if existed else 'installed'})  [{who}]")
-        except OSError as e:
-            print(f"  ✗ {dest}  FAILED: {e}", file=sys.stderr)
-    return installed
+    changes = []
+    locks = set()
+    dest = skill_root
+    try:
+        # Stage every requested copy before replacing any live directory.
+        for tdir, who in targets:
+            dest = os.path.join(tdir, NAME)
+            if same_place(skill_root, dest):
+                print(f"  – {dest}  (this IS the source copy — skipped)")
+                continue
+            directory = _filesystem_path(tdir)
+            destination = _filesystem_path(dest)
+            os.makedirs(directory, exist_ok=True)
+            lock = os.path.normcase(os.path.join(os.path.realpath(directory), f".{NAME}.install-lock"))
+            if lock in locks:
+                continue
+            try:
+                os.mkdir(lock)
+            except FileExistsError as exc:
+                raise OSError(f"installation lock already exists at {lock}. After confirming no installer is "
+                              "running, remove the empty lock directory and retry.") from exc
+            locks.add(lock)
+
+            work = tempfile.mkdtemp(prefix=f".{NAME}-install-", dir=directory)
+            change = _SkillUpdate(dest, who, work, os.path.join(work, "next"),
+                                  os.path.join(work, "previous"))
+            changes.append(change)
+            try:
+                existing = os.lstat(destination)
+            except FileNotFoundError:
+                existing = None
+            if existing:
+                if is_link(existing) or not stat.S_ISDIR(existing.st_mode):
+                    raise OSError("existing installation is not a regular directory")
+                change.existed = True
+                shutil.copytree(destination, change.next, symlinks=True)
+            copy_tree(_filesystem_path(skill_root), change.next)
+        for change in changes:
+            dest = change.dest
+            destination = _filesystem_path(dest)
+            if change.existed:
+                os.rename(destination, change.backup)
+                change.backed_up = True
+            os.rename(change.next, destination)
+            change.published = True
+        for change in changes:
+            print(f"  ✓ {change.dest}  ({'updated' if change.existed else 'installed'})  [{change.who}]")
+        return [change.dest for change in changes]
+    except OSError as exc:
+        print(f"  ✗ {dest}  FAILED: {exc}", file=sys.stderr)
+        for change in reversed(changes):
+            try:
+                if change.published:
+                    os.rename(_filesystem_path(change.dest), change.next)
+                if change.backed_up:
+                    os.rename(change.backup, _filesystem_path(change.dest))
+            except OSError as restore_error:
+                change.keep = True
+                print(f"  ✗ Could not restore {change.dest}: {restore_error}. "
+                      f"Recovery files: {change.work}", file=sys.stderr)
+        return None
+    finally:
+        for change in changes:
+            if not change.keep:
+                try:
+                    shutil.rmtree(change.work)
+                except OSError as exc:
+                    print(f"  Could not remove {change.work}: {exc}", file=sys.stderr)
+        for lock in locks:
+            try:
+                os.rmdir(lock)
+            except OSError as exc:
+                print(f"  Could not release {lock}: {exc}", file=sys.stderr)
 
 
 # --------------------------------------------------------------- MCP I/O ---
@@ -687,24 +736,70 @@ def _read_text(file):
         return fh.read()
 
 
-def _backup_and_write(file, text):
-    if os.path.isfile(file):
-        shutil.copy2(file, file + ".bak")
-    parent = os.path.dirname(file)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(file, "w", encoding="utf-8", newline="") as fh:
-        fh.write(text)
+@dataclass
+class _McpConfig:
+    file: str
+    raw: str = ""
+    existed: bool = False
 
 
-def _configure_mcp(specs, server_path):
+def _read_mcp_config(file):
+    file = _filesystem_path(file)
+    try:
+        entry = os.lstat(file)
+    except FileNotFoundError:
+        return _McpConfig(file)
+    target = os.path.realpath(file) if is_link(entry) else file
+    if not stat.S_ISREG(os.stat(target).st_mode):
+        raise OSError("configuration path must be a regular file")
+    return _McpConfig(target, _read_text(target), True)
+
+
+def _backup_and_write(config, text):
+    file = config.file
+    os.makedirs(os.path.dirname(file), exist_ok=True)
+    lock = f"{file}.easy-websearch.lock"
+    os.mkdir(lock, mode=0o700)
+    candidate = os.path.join(lock, "config")
+    backup = os.path.join(lock, "backup")
+    try:
+        if _read_mcp_config(file) != config:
+            raise OSError("configuration changed during setup; retry with the current file")
+        mode = stat.S_IMODE(os.stat(file).st_mode) if config.existed else 0o600
+        descriptor = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        if config.existed:
+            os.chmod(candidate, mode)
+            shutil.copy2(file, backup)
+            os.replace(backup, file + ".bak")
+        os.replace(candidate, file)
+    finally:
+        for temp_file in (candidate, backup):
+            try:
+                os.unlink(temp_file)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                print(f"  Could not remove {temp_file}: {exc}", file=sys.stderr)
+        try:
+            os.rmdir(lock)
+        except OSError as exc:
+            print(f"  Could not release {lock}: {exc}", file=sys.stderr)
+
+
+def _configure_mcp(specs, server_path_for):
     failed = 0
     changed = 0
+    configured_paths = {}
     for spec in specs:
         file = spec["path"]
-        existed = _is_file(file)
-        raw = _read_text(file) if existed else ""
+        server_path_os = server_path_for(spec)
+        server_path = server_path_os.replace("\\", "/")
         try:
+            config = _read_mcp_config(file)
+            raw = config.raw
+            existed = config.existed
             if spec["format"] == "toml":
                 next_text = upsert_toml_mcp(raw, NAME, "node", [server_path])
             elif spec["format"] == "dsh-yaml":
@@ -712,23 +807,20 @@ def _configure_mcp(specs, server_path):
             else:
                 next_text = upsert_json_mcp(
                     raw, spec["rootKey"], NAME, _mcp_entry(spec, server_path))
+            if existed and next_text == raw:
+                configured_paths[server_path_os] = None
+                print(f"  ✓ {spec['name']}  {file}  (already configured)")
+                continue
+            _backup_and_write(config, next_text)
+            configured_paths[server_path_os] = None
+            changed += 1
+            suffix = f" · backup: {config.file}.bak" if existed else ""
+            print(f"  ✓ {spec['name']}  {file}  "
+                  f"({'updated' if existed else 'created'}){suffix}")
         except (ValueError, OSError, TypeError) as exc:
             print(f"  ✗ {spec['name']}  {file}  FAILED: {exc}", file=sys.stderr)
             failed += 1
-            continue
-        if existed and next_text == raw:
-            print(f"  ✓ {spec['name']}  {file}  (already configured)")
-            continue
-        try:
-            _backup_and_write(file, next_text)
-            changed += 1
-            suffix = f" · backup: {os.path.basename(file)}.bak" if existed else ""
-            print(f"  ✓ {spec['name']}  {file}  "
-                  f"({'updated' if existed else 'created'}){suffix}")
-        except OSError as exc:
-            print(f"  ✗ {spec['name']}  {file}  FAILED: {exc}", file=sys.stderr)
-            failed += 1
-    return {"changed": changed, "failed": failed}
+    return {"changed": changed, "failed": failed, "configured_paths": configured_paths}
 
 
 def _uninstall_mcp(specs):
@@ -736,39 +828,34 @@ def _uninstall_mcp(specs):
     changed = 0
     for spec in specs:
         file = spec["path"]
-        if not _is_file(file):
-            print(f"  – {spec['name']}  {file}  (not found)")
-            continue
-        raw = _read_text(file)
         try:
+            config = _read_mcp_config(file)
+            if not config.existed:
+                print(f"  – {spec['name']}  {file}  (not found)")
+                continue
+            raw = config.raw
             if spec["format"] == "toml":
                 result = remove_toml_mcp(raw, NAME)
             elif spec["format"] == "dsh-yaml":
                 result = remove_dsh_yaml_mcp(raw, NAME)
             else:
                 result = remove_json_mcp(raw, spec["rootKey"], NAME)
-        except (ValueError, OSError, TypeError) as exc:
-            print(f"  ✗ {spec['name']}  {file}  FAILED: {exc}", file=sys.stderr)
-            failed += 1
-            continue
-        if not result["changed"]:
-            print(f"  – {spec['name']}  {file}  (no {NAME} entry)")
-            continue
-        try:
-            _backup_and_write(file, result["text"])
+            if not result["changed"]:
+                print(f"  – {spec['name']}  {file}  (no {NAME} entry)")
+                continue
+            _backup_and_write(config, result["text"])
             changed += 1
-            print(f"  ✓ {spec['name']}  {file}  (removed) · "
-                  f"backup: {os.path.basename(file)}.bak")
-        except OSError as exc:
+            print(f"  ✓ {spec['name']}  {file}  (removed) · backup: {config.file}.bak")
+        except (ValueError, OSError, TypeError) as exc:
             print(f"  ✗ {spec['name']}  {file}  FAILED: {exc}", file=sys.stderr)
             failed += 1
     return {"changed": changed, "failed": failed}
 
 
 # ----------------------------------------------------------- verification ---
-def _run_doctor(installed):
+def _run_doctor(install_root):
     print("\nVerifying with doctor...\n")
-    doctor_script = os.path.join(os.path.dirname(installed[0]), NAME, "scripts", "doctor.py")
+    doctor_script = _filesystem_path(os.path.join(install_root, "scripts", "doctor.py"))
     summary_line = "doctor could not run — run it manually: python3 scripts/doctor.py"
     try:
         probe = subprocess.run(
@@ -907,7 +994,10 @@ def _parse_clients(values):
 def _resolve_client_targets(specs, mcp_detected, clients):
     if clients:
         return [spec for spec in specs if spec["id"] in clients]
-    return mcp_detected
+    # Detection returns a reduced display object. Resolve it back to the complete
+    # client spec so installation can still use fields such as skillDir.
+    detected_ids = {spec["id"] for spec in mcp_detected}
+    return [spec for spec in specs if spec["id"] in detected_ids]
 
 
 def _uninstall_skill(dirs, detected):
@@ -915,25 +1005,30 @@ def _uninstall_skill(dirs, detected):
         targets = [(os.path.abspath(d), "explicit --dir") for d in dict.fromkeys(dirs)]
     else:
         targets = detected
-    removed = 0
+    failed = 0
     for tdir, who in targets:
         dest = os.path.join(tdir, NAME)
         if same_place(skill_root, dest):
             print(f"  – {dest}  (this IS the source copy — skipped)")
             continue
-        if not os.path.exists(dest):
-            print(f"  – {dest}  (not installed)")
-            continue
+        destination = _filesystem_path(dest)
         try:
-            if os.path.isdir(dest):
-                shutil.rmtree(dest)
+            try:
+                info = os.lstat(destination)
+            except FileNotFoundError:
+                print(f"  – {dest}  (not installed)")
+                continue
+            if stat.S_ISDIR(info.st_mode) and is_link(info):
+                os.rmdir(destination)
+            elif stat.S_ISDIR(info.st_mode):
+                shutil.rmtree(destination)
             else:
-                os.remove(dest)
-            removed += 1
+                os.remove(destination)
             print(f"  ✓ {dest}  (removed)  [{who}]")
         except OSError as exc:
+            failed += 1
             print(f"  ✗ {dest}  FAILED: {exc}", file=sys.stderr)
-    return removed
+    return failed
 
 
 def main():
@@ -960,11 +1055,12 @@ def main():
     xdg_config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
     app_data = os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
     dsh_home = os.environ.get("DSH_HOME") or ""
+    codex_home = os.environ.get("CODEX_HOME") or ""
     platform_name = sys.platform
-    candidates = skill_candidates(home, xdg_config, os.getcwd(), dsh_home=dsh_home)
+    candidates = skill_candidates(home, xdg_config, os.getcwd(), dsh_home, codex_home)
     detected = _detect_skill_dirs(candidates)
-    client_specs = mcp_client_specs(home, xdg_config, app_data, platform_name, dsh_home=dsh_home)
-    mcp_detected = detect_mcp_clients(home, xdg_config, app_data, platform_name, dsh_home=dsh_home)
+    client_specs = mcp_client_specs(home, xdg_config, app_data, platform_name, dsh_home, codex_home)
+    mcp_detected = detect_mcp_clients(home, xdg_config, app_data, platform_name, dsh_home, codex_home)
 
     if args.list:
         _print_list(dirs, detected, client_specs, clients, mcp_detected)
@@ -981,31 +1077,38 @@ def main():
         mode = "skill"
 
     targets = _resolve_client_targets(client_specs, mcp_detected, clients)
+    # Selected MCP clients use their native Skill directories even when those
+    # directories do not exist yet.
+    selected_skills = (_selected_skill_targets(targets, candidates)
+                       if mode == "all" and not dirs and targets else [])
     failed = 0
 
     if mode == "uninstall-all":
         print(f"Uninstalling {NAME}\n")
         print("Skill directories:")
-        _uninstall_skill(dirs, detected)
+        failed += _uninstall_skill(dirs, detected)
         print("\nMCP clients:")
         failed += _uninstall_mcp(targets)["failed"]
-        print("\nDone. Restart any MCP client you removed the server from.")
+        print(f"\nUninstall finished with {failed} error(s). Review the errors and retry." if failed
+              else "\nDone. Restart any MCP client you removed the server from.")
         sys.exit(1 if failed else 0)
     if mode == "uninstall-mcp":
         print(f"Removing {NAME} from MCP configs\n")
         failed += _uninstall_mcp(targets)["failed"]
-        print("\nDone. Restart any MCP client you removed the server from.")
+        print(f"\nUninstall finished with {failed} error(s). Review the errors and retry." if failed
+              else "\nDone. Restart any MCP client you removed the server from.")
         sys.exit(1 if failed else 0)
 
     installed = []
     if mode in ("skill", "all"):
-        installed = _install_skill(dirs, detected, candidates)
+        installed = _install_skill(dirs, detected, candidates, selected_skills)
+        if installed is None:
+            sys.exit(1)
         if not installed:
             if mode == "all":
-                print("No Skill copy was installed (source == target, or all targets "
-                      "failed); MCP entries will point at this source tree.")
+                print("The Skill target is the source tree. MCP entries will use it directly.")
             else:
-                print("\nNothing was installed (source == target, or all targets failed).",
+                print("\nNothing was installed (source == target).",
                       file=sys.stderr)
                 sys.exit(1)
 
@@ -1017,24 +1120,30 @@ def main():
         else:
             server_path_os = os.path.join(installed[0] if installed else skill_root,
                                           "server.mjs")
-            server_path = server_path_os.replace("\\", "/")
-            print(f"\nConfiguring MCP clients (server: {server_path})\n")
-            result = _configure_mcp(targets, server_path)
+
+            def server_path_for(spec):
+                skill_dir = spec.get("skillDir")
+                if mode == "all" and not dirs and skill_dir:
+                    return os.path.join(skill_dir, NAME, "server.mjs")
+                return server_path_os
+
+            print("\nConfiguring MCP clients\n")
+            result = _configure_mcp(targets, server_path_for)
             failed += result["failed"]
             print("")
-            if not _report_mcp_handshake(server_path_os):
-                failed += 1
+            for server_path in result["configured_paths"]:
+                if not _report_mcp_handshake(server_path):
+                    failed += 1
 
     if mode in ("skill", "all"):
         if args.no_doctor:
             print("\nSkipping doctor (--no-doctor). Run it later: "
                   "python3 scripts/doctor.py\n")
         else:
-            _run_doctor(installed)
+            _run_doctor(installed[0] if installed else skill_root)
 
     if failed:
-        print(f"\nFinished with {failed} MCP error(s). Nothing was clobbered — "
-              "fix the config and re-run.", file=sys.stderr)
+        print(f"\nFinished with {failed} setup error(s). Review the errors and re-run setup.", file=sys.stderr)
         sys.exit(1)
 
     if mode == "mcp":
@@ -1042,7 +1151,7 @@ def main():
             print("Nothing to configure. Re-run with --client <id> to pick a client.")
             return
         print(f"Done. Restart your MCP client to pick up {NAME}.\n"
-              "Quick check without install: npx -y easy-websearch-mcp")
+              "Quick check without install: npx -y easy-websearch mcp-serve")
         return
 
     print("Done. Now just talk to your agent — no configuration needed:\n"

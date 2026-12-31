@@ -10,6 +10,7 @@ import re
 import time
 
 from identifiers import identify_query
+from cooldown import resolve_keys
 
 _ROUTING_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "routing.json")
 try:
@@ -24,10 +25,12 @@ except (OSError, json.JSONDecodeError) as _err:
 _BARE_REPO_RE = re.compile(ROUTING["bareRepoPattern"])
 _BARE_REPO_STOPWORDS = frozenset(ROUTING["bareRepoStopwords"])
 _VERTICAL_DOMAINS = {k: tuple(v) for k, v in ROUTING["verticalDomains"].items()}
+# JavaScript treats \b as an ASCII word boundary. Scope the flag to boundaries
+# so shared patterns can still match Unicode whitespace with \s.
 _COMPILED_RULES = [
     {
         "bareRepo": bool(rule.get("bareRepo")),
-        "patterns": [re.compile(p) for p in rule["all"]],
+        "patterns": [re.compile(p.replace(r"\b", r"(?a:\b)")) for p in rule["all"]],
         "engines": list(rule["engines"]),
         "envEngines": rule.get("envEngines") or {},
     }
@@ -122,8 +125,9 @@ def _route_keywords(query: str, env: dict | None = None) -> dict:
             continue
         add.extend(rule["engines"])
         for env_var, extra in rule["envEngines"].items():
-            if env and env.get(env_var):
-                add.extend(extra)
+            for name in extra:
+                if resolve_keys(name, env_var, os.environ if env is None else env):
+                    add.append(name)
     return {"engines": add, "intl_query": _extract_intl_query(query)}
 
 

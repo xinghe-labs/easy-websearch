@@ -90,7 +90,7 @@
       "bareRepo": true,
       "all": [
         "github|仓库|源码|实现|架构|internals|architecture|codebase",
-        "\\b[\\w.-]+/[\\w.-]+\\b"
+        "\\b[a-z0-9_.-]+/[a-z0-9_.-]+\\b"
       ],
       "engines": ["deepwiki"]
     },
@@ -104,7 +104,7 @@
     },
     {
       "id": "osv",
-      "all": ["\\bcve-\\d{4}-\\d{4,}\\b|\\bghsa-[a-z0-9-]+\\b|漏洞|vulnerability|advisory"],
+      "all": ["\\bcve-[0-9]{4}-[0-9]{4,}\\b|\\bghsa-[a-z0-9-]+\\b|漏洞|vulnerability|advisory"],
       "engines": ["osv"]
     },
     {

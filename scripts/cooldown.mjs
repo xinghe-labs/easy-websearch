@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * cooldown — failure classification + per-key cooldown pool.
  * Zero npm deps, Node >= 18.
@@ -69,6 +68,7 @@ function classifyKind(errOrMessage, status) {
   const msg = typeof errOrMessage === "string"
     ? errOrMessage
     : (errOrMessage && (errOrMessage.message || errOrMessage.error)) || "";
+  status ??= errOrMessage?.status;
   if (status) {
     if (status === 429) return FAILURE_KIND.RATE_LIMIT;
     if (status === 401 || status === 403) {
@@ -100,7 +100,7 @@ export function parseResetDelay(headers, now = Date.now()) {
     return key ? headers[key] : null;
   };
   // Rounded to whole ms: the python twin returns ints, and JSON output must match.
-  const clamp = (ms) => (Number.isFinite(ms) && ms > 0 ? Math.round(Math.min(ms, 24 * 3600 * 1000)) : null);
+  const clamp = (ms) => Number.isFinite(ms) ? Math.round(Math.max(0, Math.min(ms, 24 * 3600 * 1000))) : null;
 
   const retryAfter = get("retry-after");
   if (retryAfter != null) {
@@ -117,7 +117,8 @@ export function parseResetDelay(headers, now = Date.now()) {
     const dur = /^(\d+(?:\.\d+)?)(ms|s|m|h)?$/.exec(s);
     if (dur) {
       const n = parseFloat(dur[1]);
-      // Bare numbers above 1e9 are epoch seconds, not milliseconds of wait.
+      if (!dur[2] && n >= 1e12) return clamp(n - now);
+      // Shorter epoch timestamps are conventionally in seconds.
       if (!dur[2] && n > 1e9) return clamp(n * 1000 - now);
       const UNIT_MS = { ms: 1, s: 1000, m: 60000, h: 3600000 };
       return clamp(n * (UNIT_MS[dur[2]] || 1000));
@@ -170,14 +171,18 @@ export function parseKeyList(raw) {
  * then the engine's own env var with pool syntax, then single-key form.
  * Returns [] when none are configured.
  */
-export function resolveKeys(name, env = process.env) {
+export function resolveKeys(name, keyEnv, env = process.env) {
   const upper = String(name).toUpperCase().replace(/[^A-Z0-9]+/g, "_");
   const poolVar = `EASY_WEB_SEARCH_${upper}_KEYS`;
-  if (env[poolVar]) return parseKeyList(env[poolVar]);
-  return [];
+  const named = parseKeyList(env[poolVar]);
+  return named.length ? named : parseKeyList(env[keyEnv]);
 }
 
-const keyId = (key) => crypto.createHash("sha256").update(String(key)).digest("hex").slice(0, 12);
+export const keyId = (key) => crypto.createHash("sha256").update(String(key)).digest("hex").slice(0, 12);
+
+export function engineCredential(ctx, name) {
+  return ctx.env?.[name] ?? process.env[name];
+}
 
 /**
  * Per-key cooldown store. Keys are hashed before persisting — a cooldown file
@@ -188,7 +193,7 @@ export class KeyPool {
    * @param {{state?: object, now?: () => number, persist?: (state:object)=>void}} [opts]
    */
   constructor({ state = {}, now = () => Date.now(), persist = null } = {}) {
-    this.state = state && typeof state === "object" ? state : {};
+    this.state = state && typeof state === "object" && !Array.isArray(state) ? state : {};
     this.now = now;
     this.persist = persist;
     this.dirty = false;
@@ -207,23 +212,41 @@ export class KeyPool {
   }
 
   /** Record a failure for one key and return the bench duration used. */
-  fail(key, kind, { resetMs = null, reason = "" } = {}) {
-    const id = keyId(key);
-    const failures = numOr(this.state[id]?.failures) + 1;
+  fail(key, kind, options = {}) {
+    return this.recordFailure(keyId(key), kind, options);
+  }
+
+  recordFailure(id, kind, { resetMs = null, reason = "", at = this.now() } = {}) {
+    const previous = this.state[id];
+    if (previous?.until === 0 && numOr(previous.updated_at) >= at) return 0;
+    const failures = numOr(previous?.failures) + 1;
     const ms = cooldownMsFor(kind, failures, resetMs);
-    this.state[id] = {
-      until: this.now() + ms,
-      failures,
-      kind,
-      reason: String(reason).slice(0, 160),
-    };
+    const until = at + ms;
+    const record = numOr(previous?.until) > until
+      ? previous
+      : { until, kind, reason: String(reason).slice(0, 160) };
+    this.state[id] = { ...record, failures, updated_at: Math.max(at, numOr(previous?.updated_at)) };
     this.dirty = true;
     return ms;
   }
 
   succeed(key) {
-    const id = keyId(key);
-    if (this.state[id]) { delete this.state[id]; this.dirty = true; }
+    this.clearFailure(keyId(key));
+  }
+
+  clearFailure(id, at = this.now()) {
+    const entry = this.state[id];
+    if (!entry || numOr(entry.updated_at) <= at) {
+      // Retain the success timestamp so a delayed older failure cannot
+      // recreate a cooldown after another process has cleared it.
+      this.state[id] = { until: 0, updated_at: at };
+      this.dirty = true;
+    }
+  }
+
+  applyOutcome({ id, kind, at, reason, resetMs }) {
+    if (kind) this.recordFailure(id, kind, { at, reason, resetMs });
+    else this.clearFailure(id, at);
   }
 
   /** First key not in cooldown, or the one that recovers soonest. */

@@ -202,7 +202,7 @@ def engine_bing(ctx):
         if last_err is not None and _rotation_expired(deadline):
             break
         try:
-            status, body = http_text(f"{host}/search?{qs}",
+            status, body = retry_http_text(f"{host}/search?{qs}",
                                      timeout=ctx["timeout"],
                                      headers={"referer": f"{host}/",
                                               "upgrade-insecure-requests": "1"})
@@ -216,7 +216,7 @@ def engine_bing(ctx):
             last_err = e
     # All HTML hosts failed — try the RSS pipeline as the last variant.
     try:
-        status, body = http_text(f"https://www.bing.com/search?{qs}&format=rss",
+        status, body = retry_http_text(f"https://www.bing.com/search?{qs}&format=rss",
                                   timeout=ctx["timeout"],
                                   headers={"referer": "https://www.bing.com/",
                                            "upgrade-insecure-requests": "1"})
@@ -406,7 +406,7 @@ def engine_sogou_web(ctx):
     tops = results[: ctx["n"]]
     urls = _resolve_sogou_links([r["url"] for r in tops], ctx["timeout"],
                                 base="https://www.sogou.com")
-    for r, u in zip(tops, urls, strict=False):
+    for r, u in zip(tops, urls):
         r["url"] = u
     return tops
 
@@ -487,7 +487,8 @@ def engine_so360(ctx):
                 raise RuntimeError("so360 anti-bot page (captcha) — retry later")
             results = parse(ctx, body)
             tops = results[: ctx["n"]]
-            for r, u in zip(tops, _resolve_so360_links([r["url"] for r in tops], ctx["timeout"]), strict=False):
+            urls = _resolve_so360_links([r["url"] for r in tops], ctx["timeout"])
+            for r, u in zip(tops, urls):
                 r["url"] = u
             # Drop 360's own AI/search redirect pages (`ai.so.com/search/...`)
             # that are SERP chrome rather than external web pages.
@@ -526,7 +527,7 @@ def engine_sogou_weixin(ctx):
         raise RuntimeError("no results parsed")
     urls = _resolve_sogou_links([r["url"] for r in results[: ctx["n"]]], ctx["timeout"],
                                 base="https://weixin.sogou.com")
-    for r, u in zip(results[: ctx["n"]], urls, strict=False):
+    for r, u in zip(results[: ctx["n"]], urls):
         r["url"] = u
     return results[: ctx["n"]]
 

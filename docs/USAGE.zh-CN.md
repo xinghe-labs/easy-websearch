@@ -69,7 +69,7 @@ node scripts/setup.mjs --all        # 或 python scripts/setup.py --all
   "mcpServers": {
     "easy-websearch": {
       "command": "npx",
-      "args": ["-y", "easy-websearch-mcp"]
+      "args": ["-y", "easy-websearch", "mcp-serve"]
     }
   }
 }
@@ -114,7 +114,8 @@ args = ["mcp-serve"]
         command: npx
         args:
           - "-y"
-          - "easy-websearch-mcp"
+          - "easy-websearch"
+          - "mcp-serve"
 ```
 
 > 重启 DSH 后，模型即可直接调用 `mcp__easy-websearch__web_search`、`mcp__easy-websearch__read_page`、`mcp__easy-websearch__deep_research` 和 `mcp__easy-websearch__engine_status`。如果已全局安装 `easy-websearch`，把 `command` 改成 `easy-websearch`、`args` 改成 `["mcp-serve"]` 冷启动更快。
@@ -123,10 +124,15 @@ args = ["mcp-serve"]
 
 | 工具 | 用途 | 关键参数 |
 | --- | --- | --- |
-| `web_search` | 多引擎 RRF 融合搜索 | `query`（必填）, `lang` (`zh`/`en`), `n`, `engines`, `site`, `exclude_site`, `since`, `fast`, `direct`, `no_cooldown`, `no_dedupe`, `max_per_domain`, `timeout` |
-| `read_page` | 网页转干净 Markdown（保留代码块与表格） | `url`（必填）, `max_chars` (默认 8000), `direct`, `timeout`；返回不可信内容围栏及首行 `[via · chars · date]` 元信息头 |
-| `deep_research` | 多轮拆解 + 抓取 + 交叉印证证据包 | `question`（必填）, `queries`, `depth`, `lang`, `since`, `engines`, `site`, `exclude_site`, `direct`, `max_searches`, `max_fetches`（`0` = 仅搜索不抓页）, `no_cache`, `excerpt_chars`, `timeout` |
-| `engine_status` | 引擎清单、冷却查看与一键清冷却 | `probe`（`true` 实网探测）, `direct`, `clear_cooldown`（`true` 清除冷却） |
+| `web_search` | 多引擎 RRF 融合搜索 | `query`（必填）, `lang` (`zh`/`en`), `n`, `engines`, `site`, `exclude_site`, `since`, `fast`, `direct`, `no_cooldown`, `no_dedupe`, `max_per_domain`, `timeout`, `read_only` |
+| `read_page` | 网页转干净 Markdown（保留代码块与表格） | `url`（必填）, `max_chars` (默认 8000), `direct`, `timeout`, `read_only`；返回不可信内容围栏及首行 `[via · chars · date]` 元信息头 |
+| `deep_research` | 多轮拆解 + 抓取 + 交叉印证证据包 | `question`（必填）, `queries`, `depth`, `lang`, `since`, `engines`, `site`, `exclude_site`, `direct`, `max_searches`, `max_fetches`（`0` = 仅搜索不抓页）, `no_cache`, `excerpt_chars`, `timeout`, `read_only` |
+
+用户要求只读或保证不写文件时，传入 `read_only: true`。它会关闭页面缓存以及冷却和密钥池状态写入。`no_cache` 只关闭页面缓存。
+
+`web_search` 的 `days` 支持小数。`0.5` 与 `since: "12h"` 表示同一时间窗口，
+搜索引擎按各自支持的粒度应用。有凭据处于冷却时，静态 `engine_status` 会在
+`key_cooldown` 报告冷却数、可用数，以及距离最近一次冷却结束的分钟数。
 
 ---
 
@@ -138,7 +144,12 @@ args = ["mcp-serve"]
 
 ```bash
 easy-websearch search "vLLM DeepSeek 部署 显存优化" --lang zh --since 30d -n 5
+easy-websearch search "WebAssembly WASI 2026" --fast -n 5
 ```
+
+`--fast` 给所有引擎共计 4 秒搜索截止：到期时返回已完成的结果，仍在运行的引擎列在
+`engines_cancelled`（`kind: "deadline_exceeded"`，JSON `partial: true`），且不进入冷却。
+MCP 的 `web_search` 传入 `fast: true` 时采用同一时限。
 
 ### 场景 2：多站点限定 + 排除干扰站（报错查官方文档）
 

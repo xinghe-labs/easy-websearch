@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * cache — tiny on-disk cache for fetched page text.
  * Zero npm dependencies. Node >= 18.
@@ -30,9 +29,14 @@ export function cacheDir() {
   return path.join(base, "easy-websearch", "pages");
 }
 
-/** Cache is off when EASY_WEB_SEARCH_NO_CACHE=1 (tests, reproducibility). */
+/** Read-only mode disables every persistent cache write and read. */
+export function readOnly() {
+  return process.env.EASY_WEB_SEARCH_READ_ONLY === "1";
+}
+
+/** Cache is off in read-only mode or when EASY_WEB_SEARCH_NO_CACHE=1. */
 export function cacheEnabled() {
-  return process.env.EASY_WEB_SEARCH_NO_CACHE !== "1";
+  return !readOnly() && process.env.EASY_WEB_SEARCH_NO_CACHE !== "1";
 }
 
 function keyPath(key) {

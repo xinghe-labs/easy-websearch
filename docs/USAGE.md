@@ -68,7 +68,7 @@ Just talk to your agent naturally:
   "mcpServers": {
     "easy-websearch": {
       "command": "npx",
-      "args": ["-y", "easy-websearch-mcp"]
+      "args": ["-y", "easy-websearch", "mcp-serve"]
     }
   }
 }
@@ -113,7 +113,8 @@ For MCP wiring, `easy-websearch setup --all` (or `easy-websearch setup --mcp --c
         command: npx
         args:
           - "-y"
-          - "easy-websearch-mcp"
+          - "easy-websearch"
+          - "mcp-serve"
 ```
 
 > After restarting DSH, all 4 tools are exposed as `mcp__easy-websearch__web_search`, `mcp__easy-websearch__read_page`, `mcp__easy-websearch__deep_research`, and `mcp__easy-websearch__engine_status`. If installed globally (`npm install -g easy-websearch`), you can set `command: easy-websearch` with `args: ["mcp-serve"]` for faster startup.
@@ -122,10 +123,17 @@ For MCP wiring, `easy-websearch setup --all` (or `easy-websearch setup --mcp --c
 
 | Tool | Purpose | Key parameters |
 | --- | --- | --- |
-| `web_search` | Multi-engine RRF-fused search | `query` (req), `lang` (`zh`/`en`), `n`, `engines`, `site`, `exclude_site`, `since`, `fast`, `direct`, `no_cooldown`, `no_dedupe`, `max_per_domain`, `timeout` |
-| `read_page` | URL → clean Markdown (preserves code blocks & tables) | `url` (req), `max_chars` (default 8000), `direct`, `timeout`; prepends a trusted `[via · chars · date]` header outside the untrusted content fence |
-| `deep_research` | Multi-round sub-queries + page fetch + cross-hit evidence pack | `question` (req), `queries`, `depth`, `lang`, `since`, `engines`, `site`, `exclude_site`, `direct`, `max_searches`, `max_fetches` (`0` = search only), `no_cache`, `excerpt_chars`, `timeout` |
-| `engine_status` | Engine inventory, cooldown inspection, and cooldown reset | `probe` (`true` for live health check), `direct`, `clear_cooldown` (`true` to clear cooldowns) |
+| `web_search` | Multi-engine RRF-fused search | `query` (req), `lang` (`zh`/`en`), `n`, `engines`, `site`, `exclude_site`, `since`, `fast`, `direct`, `no_cooldown`, `no_dedupe`, `max_per_domain`, `timeout`, `read_only` |
+| `read_page` | URL → clean Markdown (preserves code blocks & tables) | `url` (req), `max_chars` (default 8000), `direct`, `timeout`, `read_only`; prepends a trusted `[via · chars · date]` header outside the untrusted content fence |
+| `deep_research` | Multi-round sub-queries + page fetch + cross-hit evidence pack | `question` (req), `queries`, `depth`, `lang`, `since`, `engines`, `site`, `exclude_site`, `direct`, `max_searches`, `max_fetches` (`0` = search only), `no_cache`, `excerpt_chars`, `timeout`, `read_only` |
+
+Pass `read_only: true` when the user requires a read-only run or no file writes. It disables page caching and cooldown/key-pool state writes. `no_cache` disables page caching only.
+
+`web_search` accepts fractional `days`. For example, `0.5` selects the same
+window as `since: "12h"`, subject to each provider's time-filter granularity.
+Static `engine_status` includes `key_cooldown` when a configured credential is
+cooling, with counts for cooling and available credentials and the time to the
+next reset in minutes.
 
 ---
 
@@ -147,6 +155,11 @@ easy-websearch search "Next.js hydration failed" \
 easy-websearch search "vLLM DeepSeek 部署 显存优化" --lang zh --since 30d -n 5
 easy-websearch search "WebAssembly WASI 2026" --fast -n 5
 ```
+
+`--fast` gives every engine a shared 4-second deadline: completed hits are
+returned as they stand, engines still running are listed in `engines_cancelled`
+(`kind: "deadline_exceeded"`, JSON `partial: true`) and are not put on
+cooldown. MCP `web_search` takes `fast: true` for the same deadline.
 
 ### Exact DOI, arXiv, and GitHub `owner/repo` lookups
 

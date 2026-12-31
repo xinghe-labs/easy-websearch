@@ -7,6 +7,7 @@ Thumbs.db
 
 # Local experiments (never commit scratch test files)
 sandbox/
+work/
 *.log
 __pycache__/
 

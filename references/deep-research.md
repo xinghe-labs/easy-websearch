@@ -1,5 +1,11 @@
 # Deep Research Workflow (v2 preview)
 
+> **Superseded.** This preview predates the bundled `research` command
+> (`scripts/research.mjs` / `scripts/research.py`) and its evidence-pack schema
+> in [evidence-pack.md](evidence-pack.md). Use `research` for multi-round
+> evidence collection; the checklist below is still a useful manual fallback
+> when you drive `search` + `fetch` yourself.
+
 This document defines the multi-step research workflow built on top of the
 v1 `search` + `fetch` scripts. It ships as guidance for the agent — no extra
 code required — and will be expanded in v2 with orchestration helpers.

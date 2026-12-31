@@ -11,17 +11,25 @@ module's global, so callers must import the *function*, never the boolean —
 from __future__ import annotations
 
 import html
+import http.client
+import io
 import ipaddress
 import json
 import os
 import re
+import socket
 import time as _time
 import urllib.error
 import urllib.parse
+from contextvars import ContextVar
 from http.cookiejar import CookieJar
-from urllib.request import BaseHandler, HTTPCookieProcessor, ProxyHandler, build_opener
+from urllib.request import (
+    BaseHandler, HTTPHandler, HTTPSHandler, HTTPCookieProcessor, ProxyHandler,
+    build_opener,
+)
 
 import safe_text
+from cooldown import parse_reset_delay
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -95,7 +103,7 @@ def parse_json(body):
         raise RuntimeError(f"invalid JSON response: {e}") from e
 
 
-def _http_body_error(status, body):
+def _http_body_error(status, body, message=None):
     """A 4xx from a JSON API usually carries the real reason in the body
     ("insufficient_quota", "your IP looks like a VPN", "model not found").
     `HTTP 403` tells the user nothing they can act on, so prefer the body text
@@ -113,10 +121,156 @@ def _http_body_error(status, body):
             raw = raw.get("message") or raw.get("detail") or raw.get("msg")
         if isinstance(raw, str):
             detail = raw
-    if detail:
-        return RuntimeError(f"HTTP {status}: "
-                            f"{safe_text.truncate_text(safe_text.one_line(detail, 200), 200)}")
-    return RuntimeError(f"HTTP {status}")
+    if message is None:
+        message = (f"HTTP {status}: "
+                   f"{safe_text.truncate_text(safe_text.one_line(detail, 200), 200)}"
+                   if detail else f"HTTP {status}")
+    error = RuntimeError(message)
+    error.status = status
+    reset_ms = getattr(body, "reset_ms", None)
+    if reset_ms is not None:
+        error.reset_ms = reset_ms
+    return error
+
+
+class HttpResponseBody(str):
+    """Keep response hints while preserving every (status, body) caller/stub."""
+
+    def __new__(cls, value, headers):
+        body = super().__new__(cls, value)
+        body.headers = {key.lower(): value for key, value in headers.items()} if headers else {}
+        body.reset_ms = parse_reset_delay(body.headers)
+        return body
+
+
+def _remaining(deadline):
+    remaining = deadline - _time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("timed out")
+    return remaining
+
+
+class _DeadlineReader(io.RawIOBase):
+    """Bound each raw read by the *remaining* attempt budget.
+
+    BufferedReader's read/readline may perform many recv calls. Updating the
+    timeout below that buffer covers dribbling status lines, headers, chunk
+    framing and bodies without a background request or timer thread.
+    """
+
+    def __init__(self, sock, deadline):
+        self._sock = sock
+        self._deadline = deadline
+        self._raw = sock.makefile("rb", buffering=0)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self._sock.settimeout(_remaining(self._deadline))
+        count = self._raw.readinto(buffer)
+        _remaining(self._deadline)
+        return count
+
+    def close(self):
+        try:
+            self._raw.close()
+        finally:
+            super().close()
+
+
+class _DeadlineSocket:
+    def __init__(self, sock, deadline):
+        self._sock = sock
+        self._deadline = deadline
+
+    def makefile(self, mode):
+        return io.BufferedReader(_DeadlineReader(self._sock, self._deadline))
+
+
+def _connect_before_deadline(address, deadline, source_address):
+    # Like socket.create_connection, but unsuccessful IPs consume the same
+    # budget instead of granting each resolved address a fresh full timeout.
+    error = None
+    for family, kind, protocol, _, target in socket.getaddrinfo(
+            address[0], address[1], 0, socket.SOCK_STREAM):
+        remaining = _remaining(deadline)
+        sock = socket.socket(family, kind, protocol)
+        try:
+            sock.settimeout(remaining)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(target)
+            sock.settimeout(_remaining(deadline))
+            return sock
+        except OSError as exc:
+            error = exc
+            sock.close()
+    if error is not None:
+        raise error
+    raise OSError("getaddrinfo returns an empty list")
+
+
+class _DeadlineConnection:
+    """Retain http.client's TLS/proxy behavior, with one shared deadline."""
+
+    def __init__(self, *args, deadline, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._deadline = deadline
+
+        def connect(address, timeout=None, source_address=None):
+            return _connect_before_deadline(address, deadline, source_address)
+
+        self._create_connection = connect
+        self.response_class = lambda sock, **kw: http.client.HTTPResponse(
+            _DeadlineSocket(sock, deadline), **kw)
+
+    def connect(self):
+        super().connect()
+        self.sock.settimeout(_remaining(self._deadline))
+
+    def _tunnel(self):
+        super()._tunnel()
+        # HTTPS starts its TLS handshake after CONNECT completes.
+        self.sock.settimeout(_remaining(self._deadline))
+
+    def send(self, data):
+        if self.sock is not None:
+            self.sock.settimeout(_remaining(self._deadline))
+        return super().send(data)
+
+
+class _DeadlineHTTPConnection(_DeadlineConnection, http.client.HTTPConnection):
+    pass
+
+
+class _DeadlineHTTPSConnection(_DeadlineConnection, http.client.HTTPSConnection):
+    pass
+
+
+class _DeadlineHandler:
+    def __init__(self, deadline):
+        super().__init__()
+        self._deadline = deadline
+
+    def do_open(self, connection, req, **kwargs):
+        connection = (_DeadlineHTTPSConnection
+                      if issubclass(connection, http.client.HTTPSConnection)
+                      else _DeadlineHTTPConnection)
+        return super().do_open(connection, req, deadline=self._deadline, **kwargs)
+
+
+class _DeadlineHTTPHandler(_DeadlineHandler, HTTPHandler):
+    pass
+
+
+class _DeadlineHTTPSHandler(_DeadlineHandler, HTTPSHandler):
+    pass
+
+
+def deadline_handlers(deadline) -> list[BaseHandler]:
+    """Use one attempt deadline for connections, redirects, and streamed reads."""
+    return [_DeadlineHTTPHandler(deadline), _DeadlineHTTPSHandler(deadline)]
 
 
 # Shared cookie jar: search responses often set cookies that later requests
@@ -126,6 +280,23 @@ def _http_body_error(status, body):
 COOKIE_JAR = CookieJar()
 
 _FORCE_DIRECT = False
+_request_timeout_limit = ContextVar("request_timeout_limit", default=None)
+
+
+def with_timeout_limit(limit, fn, *args):
+    """Carry an explicit per-attempt cap through one engine's HTTP work."""
+    if limit is None:
+        return fn(*args)
+    token = _request_timeout_limit.set(limit)
+    try:
+        return fn(*args)
+    finally:
+        _request_timeout_limit.reset(token)
+
+
+def _cap_timeout(timeout):
+    limit = _request_timeout_limit.get()
+    return timeout if limit is None else min(timeout, limit)
 
 
 def set_force_direct(v: bool = True) -> None:
@@ -147,6 +318,7 @@ def set_fetch_stub(fn):
 def http_text(url: str, method: str = "GET", headers: dict | None = None,
               data: bytes | None = None, timeout: float = 8,
               direct: bool = False) -> tuple[int, str]:
+    timeout = _cap_timeout(timeout)
     if _fetch_stub is not None:
         return _fetch_stub(url, method, headers, data, timeout, direct)
     return _http_text_real(url, method, headers, data, timeout, direct)
@@ -160,6 +332,11 @@ def _http_text_real(url: str, method: str = "GET", headers: dict | None = None,
     Honors proxy env vars unless `direct` — Chinese engines (baidu/sogou) and
     self-hosted instances must bypass user proxies: proxy exit IPs are
     datacenter-rated and get blocked by CN anti-bot layers (observed)."""
+    status, body, _ = _http_request(url, method, headers, data, timeout, direct)
+    return status, body
+
+
+def _http_request(url, method, headers, data, timeout, direct):
     # Explicit scheme allowlist: only plain http(s) URLs may reach the opener.
     if not url.lower().startswith(("http://", "https://")):
         raise RuntimeError(f"disallowed URL scheme (want http/https): {url[:80]}")
@@ -180,15 +357,25 @@ def _http_text_real(url: str, method: str = "GET", headers: dict | None = None,
     # requests runs first and addheaders lose to it (observed: Bocha 415).
     # A handler registered after the defaults overwrites that header.
     use_direct = direct or _force_direct(url)
-    opener = build_opener(ProxyHandler({})) if use_direct else build_opener()
+    timeout = _cap_timeout(timeout)
+    deadline = _time.monotonic() + timeout
+    handlers = deadline_handlers(deadline)
+    if use_direct:
+        handlers.append(ProxyHandler({}))
+    opener = build_opener(*handlers)
     opener.add_handler(_HeaderInjector(merged))
     opener.add_handler(HTTPCookieProcessor(COOKIE_JAR))
     try:
         with opener.open(safe_url, data=data if method == "POST" else None,
                          timeout=timeout) as r:
-            return r.status, r.read().decode("utf-8", "ignore")
+            body = r.read().decode("utf-8", "ignore")
+            _remaining(deadline)
+            return r.status, HttpResponseBody(body, r.headers), r.geturl()
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8", "ignore")
+        with e:
+            body = e.read().decode("utf-8", "ignore")
+            _remaining(deadline)
+            return e.code, HttpResponseBody(body, e.headers), e.geturl()
 
 
 _RETRYABLE_HTTP = {403, 429, 500, 502, 503, 504}
@@ -201,7 +388,8 @@ def retry_http_text(url, method="GET", headers=None, data=None, timeout=8,
         try:
             status, body = http_text(url, method=method, headers=headers,
                                      data=data, timeout=timeout, direct=direct)
-            if status == 200 or status not in _RETRYABLE_HTTP or attempt >= retries:
+            if (status not in _RETRYABLE_HTTP or attempt >= retries
+                    or (getattr(body, "reset_ms", None) or 0) > 0):
                 return status, body
         except (RuntimeError, urllib.error.URLError, OSError):
             if attempt >= retries:
@@ -213,25 +401,7 @@ def retry_http_text(url, method="GET", headers=None, data=None, timeout=8,
 def http_text_final(url: str, headers: dict | None = None,
                     timeout: float = 8, direct: bool = False) -> tuple[int, str, str]:
     """GET an http(s) URL and return (status, body, final_url) after redirects."""
-    if not url.lower().startswith(("http://", "https://")):
-        raise RuntimeError(f"disallowed URL scheme (want http/https): {url[:80]}")
-    direct = direct or _FORCE_DIRECT or os.environ.get("EASY_WEB_SEARCH_DIRECT") == "1"
-    safe_url: str = urllib.parse.urlunsplit(urllib.parse.urlsplit(url))
-    merged = {
-        "User-agent": UA,
-        "Accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
-        "Accept": "text/html,application/json;q=0.9,*/*;q=0.8",
-        **(headers or {}),
-    }
-    use_direct = direct or _force_direct(url)
-    opener = build_opener(ProxyHandler({})) if use_direct else build_opener()
-    opener.add_handler(_HeaderInjector(merged))
-    opener.add_handler(HTTPCookieProcessor(COOKIE_JAR))
-    try:
-        with opener.open(safe_url, timeout=timeout) as r:
-            return r.status, r.read().decode("utf-8", "ignore"), r.geturl()
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8", "ignore"), url
+    return _http_request(url, "GET", headers, None, timeout, direct)
 
 
 def strip_tags(s):

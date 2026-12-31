@@ -16,6 +16,15 @@ Gemini CLI (`~/.gemini/settings.json`). An existing config is copied to
 `<config>.bak` before it is edited; invalid JSON/TOML is reported and never
 overwritten.
 
+Each client has its own native Skill directory. When a client is selected or
+detected, `setup --all` creates that directory on first install and uses its
+installed copy in the client MCP entry. An explicit `--dir` overrides the Skill
+destination. Setting `CODEX_HOME` selects `$CODEX_HOME/config.toml` and
+`$CODEX_HOME/skills` for Codex. OpenCode and DSH follow `XDG_CONFIG_HOME` and
+`DSH_HOME` in the same way. Existing OpenCode `mcp.servers` entries are updated
+and removed within that table.
+Codex TOML updates support both table sections and inline server tables.
+
 ```bash
 node scripts/setup.mjs --mcp                          # MCP only
 node scripts/setup.mjs --all --client cursor,codex    # explicit clients
@@ -25,7 +34,7 @@ node scripts/setup.mjs --mcp --uninstall              # remove MCP entry only
 ```
 
 `--client` accepts a comma-separated list or repeats. Valid ids:
-`claude-code`, `claude-desktop`, `cursor`, `codex`, `opencode`, `gemini`.
+`claude-code`, `claude-desktop`, `cursor`, `codex`, `opencode`, `gemini`, `dsh`.
 An unknown id exits 2 and prints the valid list. `--no-doctor` skips the
 network doctor probe; MCP setups still run a fast offline stdio `tools/list`
 handshake against `server.mjs`.
@@ -42,21 +51,27 @@ node scripts/setup.mjs --dir <p>  # explicit target (repeatable)
 `setup.mjs` runs doctor from the installed copy, so a broken install fails
 loudly instead of silently.
 
+If an earlier installer crashed and left an installation lock, the next run
+reports its path. After checking that no installer is running, remove the
+empty `.easy-websearch.install-lock` directory and retry.
+
 ## 2) MCP server
 
 `server.mjs`, JSON-RPC 2.0 over stdio, four tools: `web_search`, `read_page`,
 `deep_research`, `engine_status`.
 
-Run it without installing (the `easy-websearch-mcp` npm bin):
+Run it without installing (from the `easy-websearch` npm package):
 
 ```bash
-npx -y easy-websearch-mcp
+npx -y easy-websearch mcp-serve
 ```
 
-or let a client launch it directly:
+A global installation also provides the `easy-websearch-mcp` executable.
+
+Or let a client launch it directly:
 
 ```json
-{"mcpServers":{"easy-websearch":{"command":"npx","args":["-y","easy-websearch-mcp"]}}}
+{"mcpServers":{"easy-websearch":{"command":"npx","args":["-y","easy-websearch","mcp-serve"]}}}
 ```
 
 `web_search` accepts `query`, `lang`, `n`, `engines`, `site`, `exclude_site`

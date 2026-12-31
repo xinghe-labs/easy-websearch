@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * fuse — URL normalisation, RRF fusion, near-duplicate collapse, domain
  * diversity and confidence scoring. Zero npm deps, Node >= 18.
@@ -8,6 +7,7 @@
  * "merge by URL, sort by score" before, which is why the MCP server never got
  * the junk filter or the site filter.
  */
+import { arxivIdentifier, doiIdentifier, withoutArxivVersion } from "./identifiers.mjs";
 
 // Tracking parameters that never change the document. Dropping them is what
 // lets two URLs for the same article fuse into one hit. Matching is by exact
@@ -20,7 +20,7 @@ const TRACKING_EXACT = new Set([
   "scene", "isappinstalled", "clicktime", "enterid", "share_token",
   "share_source", "from_source", "ops_request_misc", "request_id", "biz_id",
   "utm", "wt_mc", "vero_id", "vero_conv", "wickedid", "oly_enc_id", "oly_anon_id",
-  "cmpid", "campaign", "campaign_id", "adgroupid", "ad_id", "sourceid",
+  "cmpid", "adgroupid", "ad_id", "sourceid",
   "wt.zn", "trk_contact", "trk_msg", "trk_module", "trk_sid",
 ]);
 const TRACKING_PREFIX = /^(utm_|trk_|hsa_|pk_|mtm_|matomo_|piwik_|ga_|_ga$|__hs|ns_)/i;
@@ -32,21 +32,13 @@ export function isTrackingParam(name) {
 }
 
 /**
- * Canonical form used as the dedupe key (and as the display URL when the
- * engine returned it clean). Drops tracking params and the fragment. Query
- * order is preserved on purpose: the result is also the URL a user clicks, and
- * reordering parameters rewrites citations for no dedupe gain.
- */
-import { arxivIdentifier, doiIdentifier, withoutArxivVersion } from "./identifiers.mjs";
-
-/**
  * Collapse the many spellings of one scholarly identifier onto its canonical
  * landing page, or return null when the URL is not an identifier resolver.
  *
  * arXiv links arrive as /abs, /pdf, /html and /format, with or without a version
  * suffix; a paper cited by two engines would otherwise count as two sources.
  */
-export function canonicalIdentifierUrl(u) {
+export function canonicalIdentifierUrl(u, { keepArxivVersion = false } = {}) {
   let x;
   try {
     x = new URL(u);
@@ -57,13 +49,37 @@ export function canonicalIdentifierUrl(u) {
   const doi = doiIdentifier(u);
   if (doi) return `https://doi.org/${doi}`;
   const arxiv = arxivIdentifier(u);
-  if (arxiv) return `https://arxiv.org/abs/${withoutArxivVersion(arxiv)}`;
+  if (arxiv) return `https://arxiv.org/abs/${keepArxivVersion ? arxiv : withoutArxivVersion(arxiv)}`;
   return null;
 }
 
+// Only omit standard analytics tags from fetched-page identities. Keep the
+// request path and the spelling and order of all remaining query fields.
+const PAGE_TRACKING_FIELD = /^utm_(campaign|content|id|medium|source|term)(=|$)/i;
+
+export function pageUrlKey(u) {
+  try {
+    const x = new URL(u);
+    x.hash = "";
+    const fields = x.search.slice(1).split("&");
+    const kept = fields.filter((field) => !PAGE_TRACKING_FIELD.test(field));
+    if (kept.length !== fields.length) x.search = kept.length ? `?${kept.join("&")}` : "";
+    return x.href;
+  } catch {
+    return u;
+  }
+}
+
+/** Keep content selectors and versions when fusing research search hits. */
+export function researchResultUrlKey(url) {
+  const page = pageUrlKey(url);
+  return page.includes("?") ? page : canonicalIdentifierUrl(page, { keepArxivVersion: true }) ?? page;
+}
+
+/** Canonical ranking key, preserving non-tracking query parameter order. */
 export function normalizeUrl(u) {
-  const canonical = canonicalIdentifierUrl(u);
-  if (canonical) return canonical;
+  const identifier = canonicalIdentifierUrl(u);
+  if (identifier) return identifier;
   try {
     const x = new URL(u);
     x.hash = "";
@@ -73,9 +89,8 @@ export function normalizeUrl(u) {
     }
     x.search = "";
     for (const [k, v] of kept) x.searchParams.append(k, v);
-    let s = x.toString();
-    if (s.endsWith("/")) s = s.slice(0, -1);
-    return s;
+    const s = x.toString();
+    return s.endsWith("/") ? s.slice(0, -1) : s;
   } catch {
     return u;
   }
@@ -125,41 +140,70 @@ export function domainOf(u) {
   return MULTI_PART_SUFFIXES.has(last2) ? parts.slice(-3).join(".") : last2;
 }
 
+function siteHostOf(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "").toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function siteNorm(domain) {
+  return String(domain || "").toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+}
+
+function siteMatcher(sites, excludeSites) {
+  const wanted = (sites || []).map(siteNorm).filter(Boolean);
+  const excluded = (excludeSites || []).map(siteNorm).filter(Boolean);
+  if (!wanted.length && !excluded.length) return null;
+  const inDomain = (host, domain) => host === domain || host.endsWith("." + domain);
+  return (url) => {
+    const host = siteHostOf(url);
+    return (!wanted.length || wanted.some((domain) => inDomain(host, domain)))
+      && !excluded.some((domain) => inDomain(host, domain));
+  };
+}
+
+export function filterBySite(results, sites, excludeSites) {
+  const matchesSite = siteMatcher(sites, excludeSites);
+  const hits = results || [];
+  return matchesSite ? hits.filter((hit) => matchesSite(hit.url)) : hits;
+}
+
 /**
- * Reciprocal Rank Fusion over per-engine result lists. `score` sums
- * 1/(k + rank) so a hit confirmed by two engines outranks a single-engine hit
- * that only one engine ranked first.
+ * Reciprocal Rank Fusion sums 1/(k + rank) once per engine, using its best
+ * eligible rank for each canonical URL.
  */
-export function fuseResults(engineResults, { rrfK = 60 } = {}) {
+export function fuseResults(engineResults, { rrfK = 60, sites, excludeSites, urlKey = normalizeUrl } = {}) {
+  const matchesSite = siteMatcher(sites, excludeSites);
   const byUrl = new Map();
   for (const { name, results } of engineResults) {
     (results || []).forEach((r, idx) => {
-      if (!r || !r.url) return;
-      const key = normalizeUrl(r.url);
+      // Check the original host before merging URL aliases. Keep the original engine rank.
+      if (!r || !r.url || (matchesSite && !matchesSite(r.url))) return;
+      const key = urlKey(r.url);
       if (!byUrl.has(key)) {
         byUrl.set(key, {
           title: r.title || "",
           url: r.url,
           snippet: r.snippet || "",
-          score: 0,
-          engines: [],
-          ranks: [],
+          ranksByEngine: new Map(),
         });
       }
       const item = byUrl.get(key);
       // Prefer the already-clean URL for display/citation when one arrives.
       if (item.url !== key && r.url === key) item.url = r.url;
-      item.score += 1 / (rrfK + idx + 1);
-      if (!item.engines.includes(name)) item.engines.push(name);
-      // Sorted so the printed engine list does not depend on which parallel
-      // engine answered first (keeps node/python output identical).
-      item.engines.sort();
-      item.ranks.push(idx + 1);
+      const rank = idx + 1;
+      if (rank < (item.ranksByEngine.get(name) ?? Infinity)) item.ranksByEngine.set(name, rank);
       if ((item.snippet || "").length < (r.snippet || "").length) item.snippet = r.snippet;
       if ((item.title || "").length < (r.title || "").length) item.title = r.title;
     });
   }
-  return [...byUrl.values()].sort((a, b) => b.score - a.score);
+  return [...byUrl.values()].map(({ ranksByEngine, ...item }) => {
+    const ranks = [...ranksByEngine.values()];
+    const score = ranks.reduce((sum, rank) => sum + 1 / (rrfK + rank), 0);
+    return { ...item, score, engines: [...ranksByEngine.keys()].sort(), ranks };
+  }).sort((a, b) => b.score - a.score);
 }
 
 // ─────────────────────────────────────── near-duplicate collapse ──
@@ -308,8 +352,7 @@ function domainSpread(results) {
 }
 
 /**
- * How much should the caller trust this result set? Cheap, explainable rules —
- * the agent decides what to do with it, the search tool never hides results.
+ * Summarize retrieval coverage from the engine responses and ranked URLs.
  */
 export function assessConfidence({ statuses = [], results = [] } = {}) {
   const okEngines = statuses.filter((s) => s.ok);
@@ -321,17 +364,17 @@ export function assessConfidence({ statuses = [], results = [] } = {}) {
   }
   const domains = domainSpread(results);
   const { topDomain, topShare } = domains;
-  const confirmed = results.filter((r) => (r.engines || []).length >= 2).length;
-  const confirmedRatio = confirmed / results.length;
+  const sharedHits = results.filter((r) => (r.engines || []).length >= 2).length;
+  const sharedRatio = sharedHits / results.length;
 
   let score = 0;
   score += Math.min(okEngines.length, 4) / 4 * 0.4;
   score += Math.min(results.length, 8) / 8 * 0.2;
-  score += confirmedRatio * 0.25;
+  score += sharedRatio * 0.25;
   score += (1 - Math.min(topShare, 1)) * 0.15;
   if (okEngines.length <= 1) {
     score *= 0.5;
-    notes.push(`only ${okEngines.length} engine answered — no cross-engine confirmation`);
+    notes.push(`only ${okEngines.length} engine answered`);
   }
   if (topShare >= 0.6) notes.push(`${Math.round(topShare * 100)}% of hits come from ${topDomain[0]}`);
   if (domains.aggregator) {
@@ -339,8 +382,8 @@ export function assessConfidence({ statuses = [], results = [] } = {}) {
     score *= 0.9;
   }
   if (failed.length >= 2) notes.push(`${failed.length} engines failed (${[...new Set(failed.map((f) => f.kind || "error"))].join(", ")})`);
-  if (results.length < 3) notes.push("fewer than 3 hits — treat as a lead, not a conclusion");
-  if (confirmedRatio >= 0.5) notes.push(`${confirmed}/${results.length} hits confirmed by 2+ engines`);
+  if (results.length < 3) notes.push("fewer than 3 hits");
+  if (sharedRatio >= 0.5) notes.push(`${sharedHits}/${results.length} URLs returned by 2+ engines`);
 
   let level = "fair";
   if (score >= 0.6) level = "high";
@@ -348,25 +391,32 @@ export function assessConfidence({ statuses = [], results = [] } = {}) {
   return { level, score: Math.round(score * 100) / 100, notes };
 }
 
-/**
- * Evidence quality gate for the research collector. Answers "is this pack
- * strong enough to write a cited answer from?" before the agent burns tokens.
- */
+/** Source identity uses a successfully read destination when one is known. */
+export function evidenceSourceUrl(result) {
+  return (result.fetched && result.final_url) || result.url;
+}
+
+/** Summarize the research pack's URL, domain, and page-read coverage. */
 export function assessEvidenceQuality({ evidence = [], crossHits = [], fetchStats = {} } = {}) {
   const urls = new Set();
   const domains = new Set();
   const fetchedUrls = new Set();
   const datedUrls = new Set();
+  let hasPublicationDate = false;
   let hits = 0;
   for (const group of evidence) {
     for (const r of group.results || []) {
       if (!r || !r.url) continue;
       hits++;
-      const norm = normalizeUrl(r.url);
+      const url = evidenceSourceUrl(r);
+      const norm = pageUrlKey(url);
       urls.add(norm);
-      const d = domainOf(r.url);
+      const d = domainOf(url);
       if (d) domains.add(d);
-      if (r.fetched) fetchedUrls.add(norm);
+      if (r.fetched) {
+        fetchedUrls.add(norm);
+        hasPublicationDate ||= Boolean(r.published_date);
+      }
       if (r.date) datedUrls.add(norm);
     }
   }
@@ -385,18 +435,19 @@ export function assessEvidenceQuality({ evidence = [], crossHits = [], fetchStat
   else if (sources >= 6 && domainCount >= 3 && fetched >= 3) level = "strong";
   else level = "fair";
 
-  if (sources < 3) notes.push(`only ${sources} distinct sources`);
-  if (domainCount < 2) notes.push(`all hits from ${domainCount || 0} domain(s) — no independent confirmation`);
+  if (sources < 3) notes.push(`only ${sources} distinct URLs`);
+  if (domainCount < 2) notes.push(`all hits from ${domainCount} domain(s)`);
   if (fetched === 0) notes.push("no page content fetched — titles and snippets only");
   if (fetchFailures) notes.push(`${fetchFailures} page fetches failed`);
-  if (crossHits.length) notes.push(`${crossHits.length} URLs confirmed by 2+ engines`);
-  else notes.push("no cross-engine agreement on any URL");
+  if (crossHits.length) notes.push(`URLs returned by 2+ engines: ${crossHits.length}`);
+  else notes.push("no URLs returned by 2+ engines");
   // Freshness is a separate axis from coverage: a pack can be strong on sources
   // and still say nothing about how old they are.
-  if (fetched > 0 && dated === 0) {
-    notes.push("no fetched page carries a publish date — freshness unverified");
-  } else if (dated > 0) {
+  if (dated > 0) {
     notes.push(`${dated} of ${fetched || dated} fetched pages carry a date`);
+  }
+  if (fetched > 0 && !hasPublicationDate) {
+    notes.push("no fetched page carries a publish date — freshness unverified");
   }
 
   const score = Math.min(1, (Math.min(sources, 8) / 8) * 0.4 +

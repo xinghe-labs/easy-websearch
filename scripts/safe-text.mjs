@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * safe-text — Unicode-safe text handling shared by every entry point.
  * Zero npm dependencies. Node >= 18.
@@ -125,7 +124,13 @@ function scoreBlock(block, terms) {
 export function smartTruncate(text, maxChars, { query = "", headChars = 0, tailChars = 0 } = {}) {
   const src = stripLoneSurrogates(text ?? "");
   if (!Number.isFinite(maxChars) || maxChars <= 0) return "";
+  maxChars = Math.floor(maxChars);
   if (src.length <= maxChars) return src;
+  const marker = (omitted) => `… [${omitted} chars omitted] …`;
+  // Allow for each gap marker and the blank lines on either side before
+  // choosing text, so a late truncation cannot cut off a selected passage.
+  const gapBudget = marker(src.length).length + 4;
+  if (maxChars <= gapBudget + 2) return truncateText(src, maxChars);
 
   // Split on blank lines first; very long blocks are split into ~1200-char
   // pieces on paragraph/sentence boundaries so one huge wall of text cannot
@@ -140,54 +145,74 @@ export function smartTruncate(text, maxChars, { query = "", headChars = 0, tailC
       if (cut < 600) cut = rest.lastIndexOf("。", 1500);
       if (cut < 600) cut = rest.lastIndexOf(". ", 1500);
       if (cut < 600) cut = 1500;
-      blocks.push(rest.slice(0, cut + 1));
-      rest = rest.slice(cut + 1);
+      let end = cut + 1;
+      if (isHighSurrogate(rest.charCodeAt(end - 1))) end--;
+      blocks.push(rest.slice(0, end));
+      rest = rest.slice(end);
     }
     if (rest) blocks.push(rest);
   }
-  if (blocks.length <= 1) {
-    // Single block: head + tail with a marker, never a mid-character cut.
-    const head = headChars || Math.floor(maxChars * 0.75);
-    const tail = tailChars || Math.max(0, maxChars - head - 12);
-    const h = truncateText(src, head, { marker: "" });
-    const t = tail > 0 ? src.slice(Math.max(0, src.length - tail)) : "";
-    return `${h}\n\n… [${src.length - h.length - t.length} chars omitted] …\n\n${stripLoneSurrogates(t)}`;
-  }
+  const oneBlock = blocks.length <= 1;
+  const headBudget = headChars || Math.min(Math.floor(maxChars * (oneBlock ? 0.75 : 0.35)), 2000);
+  const head = truncateText(oneBlock ? src : blocks[0], Math.min(headBudget, maxChars - gapBudget), { marker: "" });
+  const remainder = maxChars - head.length - gapBudget;
+  const tailBudget = Math.min(remainder, Math.max(0, tailChars ||
+    (oneBlock ? remainder : Math.min(Math.floor(maxChars * 0.15), 800))));
+  const last = oneBlock ? src : blocks[blocks.length - 1];
+  const tail = tailBudget > 0 ? stripLoneSurrogates(last.slice(-tailBudget)) : "";
+  if (oneBlock) return [head, marker(src.length - head.length - tail.length), tail].filter(Boolean).join("\n\n");
 
   const terms = queryTerms(query);
-  const scored = blocks.map((b, i) => ({ i, b, s: scoreBlock(b, terms) }));
-  const headBudget = headChars || Math.min(Math.floor(maxChars * 0.35), 2000);
-  const tailBudget = tailChars || Math.min(Math.floor(maxChars * 0.15), 800);
-  const chosen = new Set([0, blocks.length - 1]);
-  let used = blocks[0].length + blocks[blocks.length - 1].length;
-
-  // Greedy relevance fill: highest score per char first, original order kept.
-  const ranked = scored
-    .filter((x) => x.i !== 0 && x.i !== blocks.length - 1)
-    .sort((a, b) => b.s - a.s);
-  for (const x of ranked) {
-    if (used + x.b.length + 8 > maxChars) continue;
-    chosen.add(x.i);
-    used += x.b.length + 8;
-  }
-
-  const parts = [];
-  let prev = -1;
-  let omitted = 0;
-  for (let i = 0; i < blocks.length; i++) {
-    if (!chosen.has(i)) { omitted += blocks[i].length; continue; }
-    if (prev !== -1 && i > prev + 1) {
-      parts.push(`… [${omitted} chars omitted] …`);
-      omitted = 0;
+  const lastIndex = blocks.length - 1;
+  // The saved head and tail may omit a relevant part of either boundary block.
+  const candidates = [blocks[0].slice(head.length), ...blocks.slice(1, -1), last.slice(0, last.length - tail.length)];
+  const ranked = candidates
+    .map((block, index) => ({ index, length: block.length, score: scoreBlock(block, terms) }))
+    .filter(({ index, score }) => score > 0 || (index > 0 && index < lastIndex))
+    .sort((a, b) => b.score - a.score);
+  const hasMatches = ranked[0]?.score > 0;
+  const chosen = new Map();
+  let available = remainder - tail.length;
+  for (const block of ranked) {
+    if (hasMatches && block.score === 0) break;
+    let start = 0;
+    let end = block.length;
+    let cost = block.length + gapBudget;
+    if (cost > available) {
+      // Keep matching text when its whole block exceeds the remaining budget.
+      const limit = available - 2 * gapBudget;
+      if (block.score === 0 || limit <= 0) continue;
+      const passage = candidates[block.index];
+      const escaped = terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+      const firstMatch = passage.search(new RegExp(escaped.join("|"), "iu"));
+      if (firstMatch < 0) continue;
+      start = Math.max(0, Math.min(firstMatch - Math.floor(limit / 4), passage.length - limit));
+      end = start + limit;
+      if (isLowSurrogate(passage.charCodeAt(start))) start++;
+      if (isHighSurrogate(passage.charCodeAt(end - 1))) end--;
+      if (start >= end) continue;
+      cost = end - start + 2 * gapBudget;
     }
-    parts.push(blocks[i]);
-    prev = i;
+    chosen.set(block.index, { start, end });
+    available -= cost;
   }
-  if (omitted) parts.push(`… [${omitted} chars omitted] …`);
-  let out = parts.join("\n\n");
-  // Relevance fill can overshoot when every block is just under budget.
-  if (out.length > maxChars + headBudget + tailBudget) out = truncateText(out, maxChars);
-  return out;
+  const parts = [];
+  if (head) parts.push(head);
+  let omitted = 0;
+  for (const [i, passage] of candidates.entries()) {
+    const selected = chosen.get(i);
+    if (!selected) { omitted += passage.length; continue; }
+    omitted += selected.start;
+    if (omitted) parts.push(marker(omitted));
+    const excerpt = passage.slice(selected.start, selected.end);
+    if (i === 0 && head && selected.start === 0) parts[0] += excerpt;
+    else parts.push(excerpt);
+    omitted = passage.length - selected.end;
+  }
+  if (omitted) parts.push(marker(omitted));
+  if (tail && chosen.get(lastIndex)?.end === candidates[lastIndex].length) parts[parts.length - 1] += tail;
+  else if (tail) parts.push(tail);
+  return parts.join("\n\n");
 }
 
 const SECRET_PATTERNS = [

@@ -11,6 +11,7 @@ twin reads the same file, so an engine cannot be "keyless" on one runtime and
 import json
 import os
 
+from cooldown import resolve_keys
 from extra_engines import build_extra_engines
 from http_io import http_text, parse_json
 
@@ -245,6 +246,14 @@ def engine_groups() -> dict:
     return groups
 
 
+def engine_keys(name, env):
+    """Return this engine's credentials, preferring its named key pool."""
+    _, key, flags = ENGINES[name]
+    if not key or "setup_instance" in flags:
+        return []
+    return resolve_keys(name, key, env)
+
+
 def _engine_usable(name, env) -> bool:
     """Can this engine actually run right now? (key present, or keyless/optional)"""
     _, key, flags = ENGINES[name]
@@ -253,7 +262,11 @@ def _engine_usable(name, env) -> bool:
     for extra in ENGINE_EXTRA_KEYS.get(name, ()):
         if not env.get(extra):
             return False
-    if key is None or env.get(key):
+    if key is None:
+        return True
+    if "setup_instance" in flags:
+        return bool(env.get(key))
+    if engine_keys(name, env):
         return True
     # A keyed engine needs its key. Keyed-default engines additionally stay out
     # of the default pool while only their tiny anonymous tier is available.

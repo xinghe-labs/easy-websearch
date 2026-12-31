@@ -17,7 +17,10 @@ engine when the user configured three.
 from __future__ import annotations
 
 import hashlib
+import math
+import os
 import re
+from http.client import IncompleteRead
 
 RATE_LIMIT = "rate_limit"
 AUTH = "auth"
@@ -76,7 +79,7 @@ class EngineFailure(RuntimeError):
         super().__init__(message)
         self.cause = cause
         self.attempts = attempts
-        self.reset_ms = reset_ms
+        self.reset_ms = reset_ms if reset_ms is not None else getattr(cause, "reset_ms", None)
         self.status = status if status is not None else getattr(cause, "status", None)
 
 
@@ -96,7 +99,9 @@ def _classify_kind(err_or_message, status=None):
     """Ordering matters: "403 rate limit" is a rate limit, not an auth problem,
     and "429" wins over a generic "blocked" because it carries a reset hint."""
     msg = err_or_message if isinstance(err_or_message, str) else str(err_or_message or "")
-    if status:
+    if status is None:
+        status = getattr(err_or_message, "status", None)
+    if isinstance(status, int):
         if status == 429:
             return RATE_LIMIT
         if status in (401, 403):
@@ -105,6 +110,9 @@ def _classify_kind(err_or_message, status=None):
             return SERVER
         if status == 404:
             return CONFIG
+    cause = err_or_message.cause if isinstance(err_or_message, EngineFailure) else err_or_message
+    if isinstance(cause, IncompleteRead):
+        return NETWORK
     # Specific kinds before the generic ones.
     for kind in (RATE_LIMIT, AUTH, TIMEOUT, NETWORK):
         if _PATTERNS[kind].search(msg):
@@ -141,6 +149,7 @@ def parse_reset_delay(headers, now_ms=None):
     when the server said nothing usable.
     """
     import time
+    from datetime import timezone
     from email.utils import parsedate_to_datetime
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
 
@@ -151,10 +160,10 @@ def parse_reset_delay(headers, now_ms=None):
             ms = float(ms)
         except (TypeError, ValueError):
             return None
-        if ms <= 0 or ms != ms:  # NaN
+        if not math.isfinite(ms):
             return None
         # Whole ms: the node twin rounds too, and JSON output must match.
-        return int(round(min(ms, 24 * 3600 * 1000)))
+        return int(max(0, min(ms, 24 * 3600 * 1000)) + 0.5)
 
     raw = _header_get(headers, "retry-after")
     if raw is not None:
@@ -164,8 +173,10 @@ def parse_reset_delay(headers, now_ms=None):
         try:
             at = parsedate_to_datetime(s)
             if at is not None:
+                if at.tzinfo is None:
+                    at = at.replace(tzinfo=timezone.utc)
                 return clamp(at.timestamp() * 1000 - now_ms)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError, OSError):
             pass
 
     for name in ("x-ratelimit-reset-requests", "x-ratelimit-reset-tokens", "x-ratelimit-reset"):
@@ -178,7 +189,9 @@ def parse_reset_delay(headers, now_ms=None):
             continue
         n = float(m.group(1))
         unit = m.group(2)
-        # Bare numbers above 1e9 are epoch seconds, not milliseconds of wait.
+        if not unit and n >= 1e12:
+            return clamp(n - now_ms)
+        # Shorter epoch timestamps are conventionally in seconds.
         if not unit and n > 1e9:
             return clamp(n * 1000 - now_ms)
         return clamp(n * _UNIT_MS.get(unit or "s", 1000))
@@ -244,6 +257,13 @@ def pool_env_name(name):
     return f"EASY_WEB_SEARCH_{upper}_KEYS"
 
 
+def resolve_keys(name, key_env, env=None):
+    """Resolve a named credential pool, then the provider's own variable."""
+    if env is None:
+        env = os.environ
+    return parse_key_list(env.get(pool_env_name(name))) or parse_key_list(env.get(key_env))
+
+
 def _key_id(key):
     return hashlib.sha256(str(key).encode("utf-8", "replace")).hexdigest()[:12]
 
@@ -271,23 +291,41 @@ class KeyPool:
         return max(0, as_int(entry.get("until")) - self._now())
 
     def fail(self, key, kind, reset_ms=None, reason=""):
-        kid = _key_id(key)
-        failures = as_int((self.state.get(kid) or {}).get("failures")) + 1
+        return self.record_failure(_key_id(key), kind, reset_ms, reason)
+
+    def record_failure(self, kid, kind, reset_ms=None, reason="", at=None):
+        at = self._now() if at is None else at
+        previous = self.state.get(kid) or {}
+        if previous.get("until") == 0 and as_int(previous.get("updated_at")) >= at:
+            return 0
+        failures = as_int(previous.get("failures")) + 1
         ms = cooldown_ms_for(kind, failures, reset_ms)
-        self.state[kid] = {
-            "until": self._now() + ms,
-            "failures": failures,
-            "kind": kind,
-            "reason": str(reason)[:160],
+        until = at + ms
+        record = previous if as_int(previous.get("until")) > until else {
+            "until": until, "kind": kind, "reason": str(reason)[:160],
         }
+        self.state[kid] = {**record, "failures": failures, "updated_at": max(at, as_int(previous.get("updated_at")))}
         self.dirty = True
         return ms
 
     def succeed(self, key):
-        kid = _key_id(key)
-        if kid in self.state:
-            del self.state[kid]
+        self.clear_failure(_key_id(key))
+
+    def clear_failure(self, kid, at=None):
+        at = self._now() if at is None else at
+        entry = self.state.get(kid)
+        if not entry or as_int(entry.get("updated_at")) <= at:
+            # Persist the success timestamp so delayed older writes cannot
+            # recreate a cooldown cleared by another process.
+            self.state[kid] = {"until": 0, "updated_at": at}
             self.dirty = True
+
+    def apply_outcome(self, outcome):
+        if outcome.get("kind"):
+            self.record_failure(outcome["id"], outcome["kind"], outcome.get("reset_ms"),
+                                outcome.get("reason", ""), outcome["at"])
+        else:
+            self.clear_failure(outcome["id"], outcome["at"])
 
     def pick(self, keys):
         """First key not in cooldown, else the one that recovers soonest."""

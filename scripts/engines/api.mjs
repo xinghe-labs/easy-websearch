@@ -5,7 +5,7 @@
  */
 import{  normalizeUrl } from "../fuse.mjs";
 import{  truncateText, oneLine } from "../safe-text.mjs";
-import{  numOr } from "../cooldown.mjs";
+import { engineCredential, numOr } from "../cooldown.mjs";
 import {
   braveFreshness, serpGoogleTbs, searxngTimeRange, keenablePublishedAfter,
   googleDateRestrict, bochaFreshness, daysOf, approximateTimeRange, startDateOf,
@@ -16,6 +16,23 @@ import {
   DESCRIPTIVE_UA,
 } from "../http.mjs";
 
+function apiResults(body, provider) {
+  const parsed = parseJson(body);
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.results)
+      || (parsed.error != null && parsed.error !== false)) {
+    const raw = parsed && (parsed.error || parsed.message);
+    const detail = typeof raw === "string" ? raw : raw && (raw.message || raw.detail);
+    throw new Error(`invalid ${provider} response (expected results array)${detail ? `: ${truncateText(oneLine(String(detail), 200), 200)}` : ""}`);
+  }
+  return parsed.results;
+}
+
+function providerHttpError(status, body, retryAfterMs, message) {
+  const error = httpBodyError(status, body, retryAfterMs);
+  error.message = message;
+  return error;
+}
+
 async function engineBrave(ctx) {
   const p = new URLSearchParams({ q: ctx.query, count: String(Math.min(ctx.n, 20)) });
   if (ctx.lang === "zh") { p.set("country", "cn"); p.set("search_lang", "zh-hans"); }
@@ -24,7 +41,7 @@ async function engineBrave(ctx) {
   const freshness = braveFreshness(ctx.time);
   if (freshness) p.set("freshness", freshness);
   const { status, body, retryAfterMs } = await fetchText(`https://api.search.brave.com/res/v1/web/search?${p}`, {
-    headers: { accept: "application/json", "x-subscription-token": process.env.BRAVE_API_KEY },
+    headers: { accept: "application/json", "x-subscription-token": engineCredential(ctx, "BRAVE_API_KEY") },
     timeout: ctx.timeout,
   });
   if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
@@ -32,7 +49,7 @@ async function engineBrave(ctx) {
   return items.map((r) => ({ title: r.title, url: r.url, snippet: r.description || "" }));
 }
 async function engineTavily(ctx) {
-  const payload = { api_key: process.env.TAVILY_API_KEY, query: ctx.query, max_results: Math.min(ctx.n, 20) };
+  const payload = { api_key: engineCredential(ctx, "TAVILY_API_KEY"), query: ctx.query, max_results: Math.min(ctx.n, 20) };
   // Tavily only understands the four fixed buckets.
   if (daysOf(ctx.time) > 0) payload.time_range = approximateTimeRange(daysOf(ctx.time));
   const { status, body, retryAfterMs } = await fetchText("https://api.tavily.com/search", {
@@ -52,7 +69,7 @@ async function engineSerper(ctx) {
   if (tbs) payload.tbs = tbs;
   const { status, body, retryAfterMs } = await fetchText("https://google.serper.dev/search", {
     method: "POST",
-    headers: { "content-type": "application/json", "x-api-key": process.env.SERPER_API_KEY },
+    headers: { "content-type": "application/json", "x-api-key": engineCredential(ctx, "SERPER_API_KEY") },
     body: JSON.stringify(payload),
     timeout: ctx.timeout,
   });
@@ -77,7 +94,7 @@ async function engineParallelMcp(ctx) {
     body: JSON.stringify(payload),
     timeout: Math.max(ctx.timeout, 20000),
   });
-  if (status === 429) throw new Error("Parallel MCP rate limit (free tier) — retry later or set PARALLEL_API_KEY");
+  if (status === 429) throw providerHttpError(status, body, retryAfterMs, "Parallel MCP rate limit (free tier) — retry later or set PARALLEL_API_KEY");
   if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const outer = parseJson(body);
   const text = outer?.result?.content?.[0]?.text;
@@ -105,14 +122,14 @@ async function engineDegoog(ctx) {
     body: JSON.stringify({ query: ctx.query, type: "web", page: 1 }),
     timeout: Math.max(ctx.timeout, 15000),
   });
-  if (status === 401) throw new Error("degoog instance protects /api/search — set DEGOOG_API_KEY or DEGOOG_URL");
-  if (status === 429) throw new Error("degoog rate limit (public instance) — retry later or set DEGOOG_API_KEY");
+  if (status === 401) throw providerHttpError(status, body, retryAfterMs, "degoog instance protects /api/search — set DEGOOG_API_KEY or DEGOOG_URL");
+  if (status === 429) throw providerHttpError(status, body, retryAfterMs, "degoog rate limit (public instance) — retry later or set DEGOOG_API_KEY");
   if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
-  const items = parseJson(body)?.results || [];
+  const items = apiResults(body, "DeGoog");
   const out = items
-    .filter((r) => r.url && r.title)
+    .filter((r) => r && r.url && r.title)
     .map((r) => ({ title: r.title, url: r.url, snippet: truncateText(String(r.snippet || ""), 400) }));
-  if (out.length === 0) throw new Error("no results parsed");
+  if (items.length && out.length === 0) throw new Error("no results parsed");
   return out.slice(0, ctx.n);
 }
 const DEEPWIKI_MCP = "https://mcp.deepwiki.com/mcp";
@@ -129,7 +146,7 @@ async function mcpCall(url, toolName, args, timeout = 25000) {
     body: JSON.stringify(payload),
     timeout,
   });
-  if (status === 429) throw new Error("MCP rate limit (429) — retry later");
+  if (status === 429) throw providerHttpError(status, body, retryAfterMs, "MCP rate limit (429) — retry later");
   if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   // Servers answer with plain JSON or with SSE frames — and a streaming server
   // may emit several frames per call, so parse each frame and keep the last one
@@ -210,7 +227,7 @@ async function engineExaMcp(ctx) {
     body: JSON.stringify(payload),
     timeout: Math.max(ctx.timeout, 15000),
   });
-  if (status === 429) throw new Error("Exa MCP rate limit (free tier) — retry later or set EXA_API_KEY");
+  if (status === 429) throw providerHttpError(status, body, retryAfterMs, "Exa MCP rate limit (free tier) — retry later or set EXA_API_KEY");
   if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   // Server-sent events: keep the last frame that actually carries a result.
   let text = "";
@@ -230,7 +247,7 @@ async function engineExa(ctx) {
   if (startDate) payload.startPublishedDate = startDate;
   const { status, body, retryAfterMs } = await fetchText("https://api.exa.ai/search", {
     method: "POST",
-    headers: { "content-type": "application/json", "x-api-key": process.env.EXA_API_KEY },
+    headers: { "content-type": "application/json", "x-api-key": engineCredential(ctx, "EXA_API_KEY") },
     body: JSON.stringify(payload),
     timeout: ctx.timeout,
   });
@@ -242,7 +259,7 @@ async function engineAnysearch(ctx) {
   const payload = { query: ctx.query, max_results: Math.min(ctx.n, 20) };
   const headers = { "content-type": "application/json" };
   // Key optional — anonymous access works with lower rate limits.
-  if (process.env.ANYSEARCH_API_KEY) headers["authorization"] = `Bearer ${process.env.ANYSEARCH_API_KEY}`;
+  if (engineCredential(ctx, "ANYSEARCH_API_KEY")) headers["authorization"] = `Bearer ${engineCredential(ctx, "ANYSEARCH_API_KEY")}`;
   const { status, body, retryAfterMs } = await fetchText("https://api.anysearch.com/v1/search", {
     method: "POST", headers, body: JSON.stringify(payload), timeout: ctx.timeout,
   });
@@ -253,7 +270,7 @@ async function engineAnysearch(ctx) {
   return items.map((r) => ({ title: r.title || r.url, url: r.url, snippet: truncateText((r.snippet || ""), 400) }));
 }
 async function engineKeenable(ctx) {
-  const keyed = !!process.env.KEENABLE_API_KEY;
+  const keyed = !!engineCredential(ctx, "KEENABLE_API_KEY");
   const path = keyed ? "/v1/search" : "/v1/search/public";
   const payload = {
     query: ctx.query,
@@ -263,7 +280,7 @@ async function engineKeenable(ctx) {
   const publishedAfter = keenablePublishedAfter(ctx.time);
   if (publishedAfter) payload.published_after = publishedAfter;
   const headers = { "content-type": "application/json" };
-  if (keyed) headers["x-api-key"] = process.env.KEENABLE_API_KEY;
+  if (keyed) headers["x-api-key"] = engineCredential(ctx, "KEENABLE_API_KEY");
   else headers["x-keenable-title"] = "easy-websearch"; // required for keyless
   const { status, body, retryAfterMs } = await fetchText(`https://api.keenable.ai${path}`, {
     method: "POST", headers, body: JSON.stringify(payload), timeout: ctx.timeout,
@@ -279,7 +296,7 @@ async function engineFirecrawl(ctx) {
   // show title/url/description, and scraping every hit multiplies latency and
   // credit spend for text nobody reads.
   const payload = { query: ctx.query, limit: Math.min(ctx.n, 20), sources: ["web"] };
-  const key = process.env.FIRECRAWL_API_KEY;
+  const key = engineCredential(ctx, "FIRECRAWL_API_KEY");
   const { status, body, retryAfterMs } = await fetchText("https://api.firecrawl.dev/v2/search", {
     method: "POST",
     // Keyless is allowed at a low rate limit — the key only raises it.
@@ -300,7 +317,7 @@ async function engineBocha(ctx) {
   const payload = { query: ctx.query, freshness, summary: false, count: Math.min(Math.max(ctx.n, 1), 50) };
   const { status, body, retryAfterMs } = await fetchText("https://api.bochaai.com/v1/web-search", {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${process.env.BOCHA_API_KEY}` },
+    headers: { "content-type": "application/json", authorization: `Bearer ${engineCredential(ctx, "BOCHA_API_KEY")}` },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
   if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
@@ -320,7 +337,7 @@ async function engineMetaso(ctx) {
   };
   const { status, body, retryAfterMs } = await fetchText("https://metaso.cn/api/v1/search", {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${process.env.METASO_API_KEY}` },
+    headers: { "content-type": "application/json", authorization: `Bearer ${engineCredential(ctx, "METASO_API_KEY")}` },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
   if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
@@ -344,7 +361,7 @@ async function engineLinkup(ctx) {
   const payload = { q: ctx.query, depth: "standard", outputType: "searchResults" };
   const { status, body, retryAfterMs } = await fetchText("https://api.linkup.so/v1/search", {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${process.env.LINKUP_API_KEY}` },
+    headers: { "content-type": "application/json", authorization: `Bearer ${engineCredential(ctx, "LINKUP_API_KEY")}` },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
   if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
@@ -357,7 +374,7 @@ async function engineOllama(ctx) {
   const payload = { query: ctx.query };
   const { status, body, retryAfterMs } = await fetchText("https://ollama.com/api/web_search", {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${process.env.OLLAMA_API_KEY}` },
+    headers: { "content-type": "application/json", authorization: `Bearer ${engineCredential(ctx, "OLLAMA_API_KEY")}` },
     body: JSON.stringify(payload), timeout: ctx.timeout,
   });
   if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
@@ -445,7 +462,7 @@ async function engineGithub(ctx) {
     timeout: ctx.timeout,
     headers: { accept: "application/vnd.github+json" },
   });
-  if (status === 403) throw new Error("GitHub rate limit (10 searches/min unauthenticated) — cooldown covers");
+  if (status === 403) throw providerHttpError(status, body, retryAfterMs, "GitHub rate limit (10 searches/min unauthenticated) — cooldown covers");
   if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.items || [];
   return items.map((r) => ({
@@ -564,9 +581,10 @@ async function engineCrossref(ctx) {
   const ident = identifyQuery(q);
   let items = [];
   if (ident && ident.kind === "doi") {
-    const { status, body } = await retryFetch(`https://api.crossref.org/works/${encodeURIComponent(ident.value)}`, {
+    const { status, body, retryAfterMs } = await retryFetch(`https://api.crossref.org/works/${encodeURIComponent(ident.value)}`, {
       timeout: ctx.timeout, headers: { accept: "application/json" },
     });
+    if (status !== 200 && status !== 404) throw httpBodyError(status, body, retryAfterMs);
     if (status === 200) {
       const msg = parseJson(body)?.message;
       if (msg && typeof msg === "object") items = [msg];
@@ -595,13 +613,13 @@ async function enginePubMed(ctx) {
   const base = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils";
   const headers = { accept: "application/json" };
   const sparams = new URLSearchParams({ db: "pubmed", term: q, retmode: "json", retmax: String(Math.min(ctx.n, 10)) });
-  const s1 = await fetchText(`${base}/esearch.fcgi?${sparams}`, { timeout: ctx.timeout, headers });
-  if (s1.status !== 200) throw new Error(`esearch HTTP ${s1.status}`);
+  const s1 = await retryFetch(`${base}/esearch.fcgi?${sparams}`, { timeout: ctx.timeout, headers });
+  if (s1.status !== 200) throw providerHttpError(s1.status, s1.body, s1.retryAfterMs, `esearch HTTP ${s1.status}`);
   const ids = parseJson(s1.body)?.esearchresult?.idlist || [];
   if (ids.length === 0) return [];
   const sparams2 = new URLSearchParams({ db: "pubmed", id: ids.join(","), retmode: "json" });
-  const s2 = await fetchText(`${base}/esummary.fcgi?${sparams2}`, { timeout: ctx.timeout, headers });
-  if (s2.status !== 200) throw new Error(`esummary HTTP ${s2.status}`);
+  const s2 = await retryFetch(`${base}/esummary.fcgi?${sparams2}`, { timeout: ctx.timeout, headers });
+  if (s2.status !== 200) throw providerHttpError(s2.status, s2.body, s2.retryAfterMs, `esummary HTTP ${s2.status}`);
   const res = parseJson(s2.body)?.result || {};
   return (res.uids || []).map((uid) => {
     const doc = res[uid] || {};
@@ -631,7 +649,7 @@ async function engineHuggingFace(ctx) {
 async function engineGoogleCse(ctx) {
   const cx = process.env.GOOGLE_CX;
   if (!cx) throw new Error("GOOGLE_CX not set — create a search engine at programmablesearchengine.google.com and put its id in GOOGLE_CX");
-  const p = new URLSearchParams({ key: process.env.GOOGLE_API_KEY, cx, q: ctx.query, num: String(Math.min(Math.max(ctx.n, 1), 10)) });
+  const p = new URLSearchParams({ key: engineCredential(ctx, "GOOGLE_API_KEY"), cx, q: ctx.query, num: String(Math.min(Math.max(ctx.n, 1), 10)) });
   if (ctx.lang === "zh") p.set("hl", "zh-CN");
   else if (ctx.lang === "en") p.set("hl", "en");
   const dateRestrict = googleDateRestrict(ctx.time);
@@ -642,10 +660,10 @@ async function engineGoogleCse(ctx) {
   if (status !== 200) {
     let msg = "";
     try { msg = ": " + truncateText(String(parseJson(body)?.error?.message || ""), 100); } catch { /* partial/keepalive SSE frame — the next frame carries the result */ }
-    const err = new Error(`HTTP ${status}${msg}`);
+    const err = httpStatusError(status, retryAfterMs);
+    err.message = `HTTP ${status}${msg}`;
     // Keep the server's "come back at" hint: a quota 429 should bench for as
     // long as Google says, not for our default.
-    if (retryAfterMs != null) err.resetMs = retryAfterMs;
     throw err;
   }
   const items = parseJson(body)?.items || [];
@@ -661,11 +679,11 @@ async function engineSemanticScholar(ctx) {
     query: q, limit: String(Math.min(ctx.n, 10)),
     fields: "title,url,year,venue,citationCount",
   });
-  const headers = { accept: "application/json", ...(process.env.S2_API_KEY && { "x-api-key": process.env.S2_API_KEY }) };
+  const headers = { accept: "application/json", ...(engineCredential(ctx, "S2_API_KEY") && { "x-api-key": engineCredential(ctx, "S2_API_KEY") }) };
   const { status, body, retryAfterMs } = await fetchText(`https://api.semanticscholar.org/graph/v1/paper/search?${p}`, {
     timeout: ctx.timeout, headers,
   });
-  if (status === 429) throw new Error("Semantic Scholar rate limit (shared anonymous pool) — retry later or set S2_API_KEY (free)");
+  if (status === 429) throw providerHttpError(status, body, retryAfterMs, "Semantic Scholar rate limit (shared anonymous pool) — retry later or set S2_API_KEY (free)");
   if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
   const items = parseJson(body)?.data || [];
   return items
@@ -681,7 +699,7 @@ async function engineGitee(ctx) {
   // routing supplied one, but never rewrite the general-web query.
   const q = ctx.intlQuery || ctx.query;
   const p = new URLSearchParams({ q: q, per_page: String(Math.min(ctx.n, 10)) });
-  p.set("access_token", process.env.GITEE_TOKEN);
+  p.set("access_token", engineCredential(ctx, "GITEE_TOKEN"));
   const { status, body, retryAfterMs } = await fetchText(`https://gitee.com/api/v5/search/repositories?${p}`, {
     timeout: ctx.timeout, headers: { accept: "application/json" },
   });
@@ -710,13 +728,15 @@ async function engineSearxng(ctx) {
     headers: { accept: "application/json", ...(authorization && { authorization }) },
   });
   if (status === 403) {
-    throw new Error("SearXNG rejected JSON — add 'json' to search.formats in settings.yml");
+    throw providerHttpError(status, body, retryAfterMs, "SearXNG rejected JSON — add 'json' to search.formats in settings.yml");
   }
   if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
-  const items = parseJson(body)?.results || [];
-  return items.slice(0, ctx.n)
-    .filter((r) => r.url)
+  const items = apiResults(body, "SearXNG");
+  const out = items.slice(0, ctx.n)
+    .filter((r) => r && r.url)
     .map((r) => ({ title: r.title || r.url, url: r.url, snippet: truncateText((r.content || ""), 400) }));
+  if (items.length && out.length === 0) throw new Error("no results parsed");
+  return out;
 }
 // ── Keyless vertical APIs (auto tier) ────────────────────────────────────────
 // Every engine here reads an official JSON API, so a shape change throws

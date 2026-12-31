@@ -20,29 +20,35 @@ const UNIT_DAYS = { h: 1 / 24, d: 1, w: 7, m: 30, y: 365 };
 const RELATIVE_RE = /^(\d+(?:\.\d+)?)\s*(h|hour|hours|d|day|days|w|week|weeks|mo|month|months|y|year|years)$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+export function isCalendarDate(value) {
+  if (typeof value !== "string" || !DATE_RE.test(value) || value.startsWith("0000")) return false;
+  const millis = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(millis) && new Date(millis).toISOString().slice(0, 10) === value;
+}
+
 /**
  * Parse a user-supplied window. Returns `{ days }` for a relative window,
  * `{ after: "YYYY-MM-DD" }` for an absolute one, or `undefined` when the input
- * is not a window at all (the caller keeps searching without a filter rather
- * than guessing).
+ * is absent or invalid. CLI callers distinguish an omitted flag from an
+ * invalid value.
  */
 export function parseTimeRange(input) {
   if (input === undefined || input === null) return undefined;
   if (typeof input === "object") {
-    if (typeof input.after === "string" && DATE_RE.test(input.after)) return { after: input.after };
+    if (typeof input.after === "string" && isCalendarDate(input.after)) return { after: input.after };
     if (Number.isFinite(input.days) && input.days > 0) return { days: input.days };
     return undefined;
   }
   const s = String(input).trim().toLowerCase();
   if (s.length === 0) return undefined;
   if (TIME_RANGES.includes(s)) return { days: DAYS_BY_RANGE[s] };
-  if (DATE_RE.test(s)) return { after: s };
+  if (isCalendarDate(s)) return { after: s };
   const m = RELATIVE_RE.exec(s);
   if (!m) return undefined;
   const n = parseFloat(m[1]);
   const unit = m[2][0];
   const days = n * (UNIT_DAYS[unit] ?? 0);
-  return days > 0 ? { days } : undefined;
+  return Number.isFinite(days) && days > 0 ? { days } : undefined;
 }
 
 /** Today's date shifted back by `days`, as `YYYY-MM-DD` (UTC). */

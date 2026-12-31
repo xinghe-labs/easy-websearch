@@ -301,8 +301,8 @@ def build_extra_engines(http_text, parse_json):
         return (data.get("organic_results") or data.get("organic")
                 or data.get("results") or [])
 
-    def env(name):
-        return os.environ.get(name) or ""
+    def env(ctx, name):
+        return (ctx.get("env") or {}).get(name, os.environ.get(name)) or ""
 
     # Time windows arrive as one normalised object; each provider wants its own
     # spelling, so these build only the keys that provider understands.
@@ -316,8 +316,8 @@ def build_extra_engines(http_text, parse_json):
         after = tr.start_date_of(ctx.get("time"))
         return {"after_date": after} if after else {}
 
-    def bearer(name):
-        return {"authorization": f"Bearer {env(name)}"}
+    def bearer(ctx, name):
+        return {"authorization": f"Bearer {env(ctx, name)}"}
 
     def zhihu_call(ctx, tool, with_filter):
         args = {"query": truncate_text(ctx["query"], 100, marker=""),
@@ -329,7 +329,7 @@ def build_extra_engines(http_text, parse_json):
                 args["filter"] = flt
         return zhihu_to_results(request(
             ZHIHU_MCP_URL,
-            headers=bearer("ZHIHU_API_KEY"),
+            headers=bearer(ctx, "ZHIHU_API_KEY"),
             body={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                   "params": {"name": tool, "arguments": args}},
             timeout=20), ctx["n"])
@@ -338,7 +338,7 @@ def build_extra_engines(http_text, parse_json):
         # The only engine that indexes ru/tr/kk/be/uz at all. searchType picks
         # the market from --lang; YANDEX_FOLDER_ID is the billing folder the key
         # belongs to.
-        folder = env("YANDEX_FOLDER_ID")
+        folder = env(ctx, "YANDEX_FOLDER_ID")
         if not folder:
             raise RuntimeError("YANDEX_FOLDER_ID not set — the folder the Search API key belongs to")
         body = {
@@ -352,7 +352,7 @@ def build_extra_engines(http_text, parse_json):
         period = yandex_period(ctx.get("time"))
         if period:
             body["period"] = period
-        data = request(YANDEX_URL, headers={"authorization": "Api-Key " + env("YANDEX_API_KEY")},
+        data = request(YANDEX_URL, headers={"authorization": "Api-Key " + env(ctx, "YANDEX_API_KEY")},
                        body=body, timeout=30)
         raw = data.get("rawData") if isinstance(data, dict) else None
         if not isinstance(raw, str) or not raw:
@@ -367,7 +367,7 @@ def build_extra_engines(http_text, parse_json):
         # Billed per request, not per row, so over-fetch and let dedupe trim.
         count = min(50, max(ctx["n"], (ctx["n"] * 3 + 1) // 2))
         data = request("https://api.deepseek.com/v1/tools/search",
-                       headers=bearer("DEEPSEEK_API_KEY"),
+                       headers=bearer(ctx, "DEEPSEEK_API_KEY"),
                        body={"query": query, "count": count})
         rows = data.get("results") if isinstance(data, dict) else None
         return collect(rows if isinstance(rows, list) else [], ctx, deepseek_row)
@@ -376,11 +376,11 @@ def build_extra_engines(http_text, parse_json):
         # Anthropic's server-side web_search tool. ANTHROPIC_BASE_URL also points
         # this at DeepSeek's Anthropic-compatible endpoint (/anthropic), which
         # speaks the same block format — one engine, two providers.
-        base = (env("ANTHROPIC_BASE_URL") or "https://api.anthropic.com/v1").rstrip("/")
+        base = (env(ctx, "ANTHROPIC_BASE_URL") or "https://api.anthropic.com/v1").rstrip("/")
         url = base if base.endswith("/messages") else base + "/messages"
-        data = request(url, headers={"x-api-key": env("ANTHROPIC_API_KEY"),
+        data = request(url, headers={"x-api-key": env(ctx, "ANTHROPIC_API_KEY"),
                                      "anthropic-version": "2023-06-01"},
-                       body={"model": env("ANTHROPIC_SEARCH_MODEL") or "claude-sonnet-4-5",
+                       body={"model": env(ctx, "ANTHROPIC_SEARCH_MODEL") or "claude-sonnet-4-5",
                              "max_tokens": 1024,
                              "messages": [{"role": "user", "content": ctx["query"]}],
                              "tools": [{"type": "web_search_20250305", "name": "web_search",
@@ -392,9 +392,9 @@ def build_extra_engines(http_text, parse_json):
         # Moonshot's web-search tool API. Keys are regional: api.moonshot.cn for
         # China accounts, api.moonshot.ai for international ones — override with
         # KIMI_BASE_URL when the key belongs to the other region.
-        base = (os.environ.get("KIMI_BASE_URL") or "https://api.moonshot.cn").rstrip("/")
+        base = (env(ctx, "KIMI_BASE_URL") or "https://api.moonshot.cn").rstrip("/")
         data = request(f"{base}/v1/tools/search",
-                       headers=bearer("MOONSHOT_API_KEY"),
+                       headers=bearer(ctx, "MOONSHOT_API_KEY"),
                        body={"text_query": ctx["query"], "limit": min(ctx["n"], 20)})
 
         def chunk_text(item):
@@ -420,33 +420,33 @@ def build_extra_engines(http_text, parse_json):
             "fn": lambda ctx: collect(organic_of(request(
                 "https://serpapi.com/search.json?" + urllib.parse.urlencode({
                     "engine": "google", "q": ctx["query"], "num": min(ctx["n"], 10),
-                    "api_key": env("SERPAPI_API_KEY"), **_tbs(ctx)}), method="GET")), ctx),
+                    "api_key": env(ctx, "SERPAPI_API_KEY"), **_tbs(ctx)}), method="GET")), ctx),
         },
         "serpbase": {
             "key": "SERPBASE_API_KEY",
             "fn": lambda ctx: collect(organic_of(request(
                 "https://api.serpbase.dev/google/search?" + urllib.parse.urlencode({
-                    "q": ctx["query"], "api_key": env("SERPBASE_API_KEY")}), method="GET")), ctx),
+                    "q": ctx["query"], "api_key": env(ctx, "SERPBASE_API_KEY")}), method="GET")), ctx),
         },
         "searchapi": {
             "key": "SEARCHAPI_API_KEY",
             "fn": lambda ctx: collect(organic_of(request(
                 "https://www.searchapi.io/api/v1/search?" + urllib.parse.urlencode({
                     "engine": "google", "q": ctx["query"], "num": min(ctx["n"], 10),
-                    "api_key": env("SEARCHAPI_API_KEY")}), method="GET")), ctx),
+                    "api_key": env(ctx, "SEARCHAPI_API_KEY")}), method="GET")), ctx),
         },
         "serply": {
             "key": "SERPLY_API_KEY",
             "fn": lambda ctx: collect(organic_of(request(
                 "https://api.serply.io/v1/search?" + urllib.parse.urlencode({
                     "q": ctx["query"], "num": min(ctx["n"], 10)}),
-                method="GET", headers={"x-api-key": env("SERPLY_API_KEY")})), ctx),
+                method="GET", headers={"x-api-key": env(ctx, "SERPLY_API_KEY")})), ctx),
         },
         "xcrawl": {
             "key": "XCRAWL_API_KEY",
             "fn": lambda ctx: collect(organic_of(request(
                 "https://run.xcrawl.com/v1/serp",
-                headers=bearer("XCRAWL_API_KEY"),
+                headers=bearer(ctx, "XCRAWL_API_KEY"),
                 body={"query": ctx["query"], "num_results": min(ctx["n"], 10)})), ctx),
         },
         # ── Modern results[] APIs ───────────────────────────────────────
@@ -454,7 +454,7 @@ def build_extra_engines(http_text, parse_json):
             "key": "KAGI_API_KEY",
             "fn": lambda ctx: collect(_walk(request(
                 "https://kagi.com/api/v1/search",
-                headers=bearer("KAGI_API_KEY"),
+                headers=bearer(ctx, "KAGI_API_KEY"),
                 body={"query": ctx["query"], "limit": min(ctx["n"], 10)}), [], ctx["n"]), ctx,
                 mapper=lambda x: x),
         },
@@ -462,21 +462,21 @@ def build_extra_engines(http_text, parse_json):
             "key": "SERPDIVE_API_KEY",
             "fn": lambda ctx: collect((request(
                 "https://api.serpdive.com/v1/search",
-                headers=bearer("SERPDIVE_API_KEY"),
+                headers=bearer(ctx, "SERPDIVE_API_KEY"),
                 body={"query": ctx["query"], "max_results": min(ctx["n"], 10)}) or {}).get("results"), ctx),
         },
         "valyu": {
             "key": "VALYU_API_KEY",
             "fn": lambda ctx: collect((lambda d: d.get("results") or d.get("data") or [])(request(
                 "https://api.valyu.ai/v1/search",
-                headers=bearer("VALYU_API_KEY"),
+                headers=bearer(ctx, "VALYU_API_KEY"),
                 body={"query": ctx["query"], "max_num_results": min(ctx["n"], 10)})), ctx),
         },
         "you": {
             "key": "YOU_API_KEY",
             "fn": lambda ctx: collect(_walk(request(
                 "https://ydc-index.io/v1/search",
-                headers={"x-api-key": env("YOU_API_KEY")},
+                headers={"x-api-key": env(ctx, "YOU_API_KEY")},
                 body={"query": ctx["query"], "count": min(ctx["n"], 10), **_after(ctx)}),
                 [], ctx["n"]), ctx,
                 mapper=lambda x: x),
@@ -486,20 +486,20 @@ def build_extra_engines(http_text, parse_json):
             "fn": lambda ctx: collect((request(
                 "https://s.jina.ai/?" + urllib.parse.urlencode({
                     "q": ctx["query"], "count": min(ctx["n"], 10)}),
-                method="GET", headers=bearer("JINA_API_KEY")) or {}).get("data"), ctx),
+                method="GET", headers=bearer(ctx, "JINA_API_KEY")) or {}).get("data"), ctx),
         },
         "search1api": {
             "key": "SEARCH1API_API_KEY",
             "fn": lambda ctx: collect((request(
                 "https://api.search1api.com/search",
-                headers=bearer("SEARCH1API_API_KEY"),
+                headers=bearer(ctx, "SEARCH1API_API_KEY"),
                 body={"query": ctx["query"], "max_results": min(ctx["n"], 10)}) or {}).get("results"), ctx),
         },
         "searchinfinity": {
             "key": "SEARCHINFINITY_API_KEY",
             "fn": lambda ctx: collect(_walk(request(
                 "https://torchlight.byteintlapi.com/search_api/web_search",
-                headers=bearer("SEARCHINFINITY_API_KEY"),
+                headers=bearer(ctx, "SEARCHINFINITY_API_KEY"),
                 body={"query": ctx["query"], "count": min(ctx["n"], 10)}), [], ctx["n"]), ctx,
                 mapper=lambda x: x),
         },
@@ -507,28 +507,28 @@ def build_extra_engines(http_text, parse_json):
             "key": "QUERIT_API_KEY",
             "fn": lambda ctx: collect((lambda d: d.get("results") or d.get("data") or [])(request(
                 "https://api.querit.ai/v1/search",
-                headers=bearer("QUERIT_API_KEY"),
+                headers=bearer(ctx, "QUERIT_API_KEY"),
                 body={"query": ctx["query"], "max_results": min(ctx["n"], 10)})), ctx),
         },
         "sofya": {
             "key": "SOFYA_API_KEY",
             "fn": lambda ctx: collect((request(
                 "https://sofya.co/v1/search",
-                headers=bearer("SOFYA_API_KEY"),
+                headers=bearer(ctx, "SOFYA_API_KEY"),
                 body={"query": ctx["query"], "max_results": min(ctx["n"], 10)}) or {}).get("results"), ctx),
         },
         "outcrawl": {
             "key": "OUTCRAWL_API_KEY",
             "fn": lambda ctx: collect((lambda d: d.get("results") or d.get("data") or [])(request(
                 "https://api.outcrawl.ai/v1/search",
-                headers=bearer("OUTCRAWL_API_KEY"),
+                headers=bearer(ctx, "OUTCRAWL_API_KEY"),
                 body={"query": ctx["query"], "max_results": min(ctx["n"], 10)})), ctx),
         },
         "ceramic": {
             "key": "CERAMIC_API_KEY",
             "fn": lambda ctx: collect((lambda d: d.get("results") or (d.get("result") or {}).get("results") or [])(request(
                 "https://api.ceramic.ai/search",
-                headers=bearer("CERAMIC_API_KEY"),
+                headers=bearer(ctx, "CERAMIC_API_KEY"),
                 body={"query": ctx["query"], "max_results": min(ctx["n"], 10)})), ctx),
         },
         "tinyfish": {
@@ -536,13 +536,13 @@ def build_extra_engines(http_text, parse_json):
             "fn": lambda ctx: collect((request(
                 "https://api.search.tinyfish.ai?" + urllib.parse.urlencode({
                     "query": ctx["query"], "num_results": min(ctx["n"], 10)}),
-                method="GET", headers={"x-api-key": env("TINYFISH_API_KEY")}) or {}).get("results"), ctx),
+                method="GET", headers={"x-api-key": env(ctx, "TINYFISH_API_KEY")}) or {}).get("results"), ctx),
         },
         "tabstack": {
             "key": "TABSTACK_API_KEY",
             "fn": lambda ctx: collect(_walk(request(
                 "https://api.tabstack.ai/v1/research",
-                headers=bearer("TABSTACK_API_KEY"),
+                headers=bearer(ctx, "TABSTACK_API_KEY"),
                 body={"query": ctx["query"], "max_results": min(ctx["n"], 10)}), [], ctx["n"]), ctx,
                 mapper=lambda x: x),
         },
@@ -550,7 +550,7 @@ def build_extra_engines(http_text, parse_json):
             "key": "PARALLEL_API_KEY",
             "fn": lambda ctx: collect((request(
                 "https://api.parallel.ai/v1/search",
-                headers=bearer("PARALLEL_API_KEY"),
+                headers=bearer(ctx, "PARALLEL_API_KEY"),
                 body={"objective": ctx["query"], "search_queries": [ctx["query"]],
                       "max_results": min(ctx["n"], 10)}) or {}).get("results"), ctx,
                 mapper=lambda r: {
@@ -572,7 +572,7 @@ def build_extra_engines(http_text, parse_json):
             "key": "PERPLEXITY_API_KEY",
             "fn": lambda ctx: collect((lambda d: d.get("results") or d.get("data") or [])(request(
                 "https://api.perplexity.ai/search",
-                headers=bearer("PERPLEXITY_API_KEY"),
+                headers=bearer(ctx, "PERPLEXITY_API_KEY"),
                 body={"query": ctx["query"], "max_results": min(ctx["n"], 10)})), ctx),
         },
         # ── LLM-native search ──────────────────────────────────────────
@@ -580,8 +580,8 @@ def build_extra_engines(http_text, parse_json):
             "key": "OPENAI_API_KEY",
             "fn": lambda ctx: collect(_walk(request(
                 "https://api.openai.com/v1/responses",
-                headers=bearer("OPENAI_API_KEY"),
-                body={"model": env("OPENAI_SEARCH_MODEL") or "gpt-4o-mini",
+                headers=bearer(ctx, "OPENAI_API_KEY"),
+                body={"model": env(ctx, "OPENAI_SEARCH_MODEL") or "gpt-4o-mini",
                       "tools": [{"type": "web_search_preview"}], "input": ctx["query"]},
                 timeout=45), [], ctx["n"]), ctx, mapper=lambda x: x),
         },
@@ -589,8 +589,8 @@ def build_extra_engines(http_text, parse_json):
             "key": "XAI_API_KEY",
             "fn": lambda ctx: collect(_walk(request(
                 "https://api.x.ai/v1/responses",
-                headers=bearer("XAI_API_KEY"),
-                body={"model": env("XAI_SEARCH_MODEL") or "grok-4",
+                headers=bearer(ctx, "XAI_API_KEY"),
+                body={"model": env(ctx, "XAI_SEARCH_MODEL") or "grok-4",
                       "tools": [{"type": "web_search"}], "input": ctx["query"]},
                 timeout=45), [], ctx["n"]), ctx, mapper=lambda x: x),
         },
@@ -598,8 +598,8 @@ def build_extra_engines(http_text, parse_json):
             "key": "GEMINI_API_KEY",
             "fn": lambda ctx: collect(_walk(request(
                 "https://generativelanguage.googleapis.com/v1beta/models/"
-                + (env("GEMINI_SEARCH_MODEL") or "gemini-2.0-flash")
-                + ":generateContent?key=" + env("GEMINI_API_KEY"),
+                + (env(ctx, "GEMINI_SEARCH_MODEL") or "gemini-2.0-flash")
+                + ":generateContent?key=" + env(ctx, "GEMINI_API_KEY"),
                 body={"contents": [{"parts": [{"text": ctx["query"]}]}],
                       "tools": [{"google_search": {}}]},
                 timeout=45), [], ctx["n"]), ctx, mapper=lambda x: x),
@@ -608,8 +608,8 @@ def build_extra_engines(http_text, parse_json):
             "key": "MISTRAL_API_KEY",
             "fn": lambda ctx: collect(_walk(request(
                 "https://api.mistral.ai/v1/conversations",
-                headers=bearer("MISTRAL_API_KEY"),
-                body={"model": env("MISTRAL_SEARCH_MODEL") or "mistral-medium-latest",
+                headers=bearer(ctx, "MISTRAL_API_KEY"),
+                body={"model": env(ctx, "MISTRAL_SEARCH_MODEL") or "mistral-medium-latest",
                       "inputs": [{"role": "user", "content": ctx["query"]}],
                       "tools": [{"type": "web_search"}]},
                 timeout=45), [], ctx["n"]), ctx, mapper=lambda x: x),
@@ -640,7 +640,7 @@ def build_extra_engines(http_text, parse_json):
             "key": "BAIZHI_API_KEY",
             "fn": lambda ctx: collect(_walk(request(
                 "https://agent-toolkit.app.baizhi.cloud/mcp",
-                headers=bearer("BAIZHI_API_KEY"),
+                headers=bearer(ctx, "BAIZHI_API_KEY"),
                 body={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                       "params": {"name": "web_search",
                                  "arguments": {"query": ctx["query"], "count": min(ctx["n"], 10)}}}),
@@ -649,8 +649,8 @@ def build_extra_engines(http_text, parse_json):
         "zai": {
             "key": "ZAI_API_KEY",
             "fn": lambda ctx: collect(_walk(request(
-                env("ZAI_BASE_URL") or "https://api.z.ai/api/mcp/web_search_prime/mcp",
-                headers=bearer("ZAI_API_KEY"),
+                env(ctx, "ZAI_BASE_URL") or "https://api.z.ai/api/mcp/web_search_prime/mcp",
+                headers=bearer(ctx, "ZAI_API_KEY"),
                 body={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                       "params": {"name": "web_search_prime",
                                  "arguments": {"search_query": ctx["query"]}}}),
@@ -661,9 +661,9 @@ def build_extra_engines(http_text, parse_json):
             "key": "NINEROUTER_BASE_URL",
             "flags": frozenset({"setup_instance"}),
             "fn": lambda ctx: collect((lambda d: d.get("results") or d.get("data") or [])(request(
-                (env("NINEROUTER_BASE_URL") or "").rstrip("/") + "/search",
-                headers=({"authorization": f"Bearer {env('NINEROUTER_API_KEY')}"}
-                         if env("NINEROUTER_API_KEY") else {}),
+                env(ctx, "NINEROUTER_BASE_URL").rstrip("/") + "/search",
+                headers=({"authorization": f"Bearer {env(ctx, 'NINEROUTER_API_KEY')}"}
+                         if env(ctx, "NINEROUTER_API_KEY") else {}),
                 body={"query": ctx["query"], "limit": min(ctx["n"], 10)})), ctx),
         },
         "cloudflare": {
@@ -674,8 +674,8 @@ def build_extra_engines(http_text, parse_json):
             "key": "BRIGHTDATA_API_KEY",
             "fn": lambda ctx: collect(organic_of(request(
                 "https://api.brightdata.com/request?" + urllib.parse.urlencode({
-                    "q": ctx["query"], "zone": env("BRIGHTDATA_ZONE"), "format": "json"}),
-                headers=bearer("BRIGHTDATA_API_KEY"))), ctx),
+                    "q": ctx["query"], "zone": env(ctx, "BRIGHTDATA_ZONE"), "format": "json"}),
+                headers=bearer(ctx, "BRIGHTDATA_API_KEY"))), ctx),
         },
     }
 
@@ -684,7 +684,7 @@ def build_extra_engines(http_text, parse_json):
         inner = entry["fn"]
 
         def run(ctx):
-            if key and not env(key):
+            if key and not env(ctx, key):
                 raise RuntimeError(f"{key} not set — this engine needs an API key "
                                    "(see README for the signup link)")
             return inner(ctx)
@@ -700,11 +700,11 @@ def build_extra_engines(http_text, parse_json):
 
 def _cf(request, ctx, env):
     """Cloudflare AI Search needs an account id on top of the token."""
-    account = env("CLOUDFLARE_ACCOUNT_ID")
+    account = env(ctx, "CLOUDFLARE_ACCOUNT_ID")
     if not account:
         raise RuntimeError("CLOUDFLARE_ACCOUNT_ID not set")
     data = request(f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/search",
-                   headers={"authorization": f"Bearer {env('CLOUDFLARE_API_TOKEN')}"},
+                   headers={"authorization": f"Bearer {env(ctx, 'CLOUDFLARE_API_TOKEN')}"},
                    body={"query": ctx["query"], "max_results": min(ctx["n"], 10)})
     if isinstance(data, dict):
         return data.get("result") or data.get("results") or []

@@ -11,6 +11,7 @@
 import{  readFileSync } from "node:fs";
 import{  buildExtraEngines } from "../extra-engines.mjs";
 import{  fetchText, parseJson } from "../http.mjs";
+import { resolveKeys } from "../cooldown.mjs";
 import {
   engineDDG, engineBing, engineBaidu, engineSogouWeb, engineSo360, engineSogouWeixin,
   engineBingNews, engineGoogleNews,
@@ -162,9 +163,10 @@ function isEngineAvailable(name) {
   const e = ENGINES[name];
   if (!e) return false;
   if (typeof e === "function") return true; // baseline
+  if (e.setup === "instance") return Boolean(process.env[e.key]);
   // A keyed engine needs its key. Keyed-default engines additionally stay out
   // of the default pool while only their tiny anonymous tier is available.
-  if (!e.key || process.env[e.key]) return true;
+  if (!e.key || resolveKeys(name, e.key).length > 0) return true;
   return Boolean(e.optionalKey) && !e.keyedDefault;
 }
 function isDefaultPoolEngine(name) {

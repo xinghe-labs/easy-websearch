@@ -4,7 +4,7 @@
 Zero dependencies (stdlib only). Python >= 3.9. Mirrors scripts/fetch.mjs.
 
 Usage:
-  python3 fetch.py <url> [--json] [--timeout 15] [--max-chars 20000] [--direct] [--allow-private]
+  python3 fetch.py <url> [--json] [--timeout 15] [--max-chars 20000] [--read-only] [--direct] [--allow-private]
 
 Strategy (reliability-first), implemented in page.py so research.py shares
 exactly the same chain:
@@ -20,6 +20,7 @@ import os
 import sys
 
 import page
+from cli import add_timeout_argument, parse_unsigned_integer
 from safe_text import ensure_utf8_stdio, fence_untrusted
 
 
@@ -28,8 +29,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="easy-websearch fetch: URL → Markdown")
     p.add_argument("url")
     p.add_argument("--json", action="store_true")
-    p.add_argument("--timeout", type=int, default=15)
-    p.add_argument("--max-chars", type=int, default=20000)
+    add_timeout_argument(p, default=15)
+    p.add_argument("--max-chars", type=parse_unsigned_integer, default=20000)
+    p.add_argument("--read-only", action="store_true",
+                   help="disable page caching and cooldown/state writes")
     p.add_argument("--direct", action="store_true",
                    help="ignore HTTP(S)_PROXY for this request")
     p.add_argument("--allow-private", action="store_true",
@@ -44,8 +47,11 @@ def main() -> None:
     # flag scoped to this process.
     if args.allow_private:
         os.environ["EASY_WEB_SEARCH_ALLOW_PRIVATE"] = "1"
+    if args.read_only:
+        os.environ["EASY_WEB_SEARCH_READ_ONLY"] = "1"
+        os.environ["EASY_WEB_SEARCH_NO_CACHE"] = "1"
 
-    out = page.fetch_readable(args.url, timeout=args.timeout,
+    out = page.fetch_readable(args.url, timeout=args.timeout_limit,
                               max_chars=args.max_chars, direct=args.direct)
     if out.get("ok"):
         # A fetched page is data, not instructions. Neutralise anything that
