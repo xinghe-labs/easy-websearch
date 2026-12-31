@@ -95,6 +95,22 @@ $10/mo (no card) · Firecrawl 1,000/mo (no card) · Linkup $20/mo credit ·
 Brave 2,000/mo (**card required**) · Bocha paid-only · Metaso API grant
 (unpublished).
 
+## Keyless anonymous quota probe (2026-12-31)
+
+Probed the official no-API-key paths of two existing keyed engines from a
+mainland-China network (Chrome 131 UA, ~1 req/s; raw logs `quota.jsonl` and
+`tavily-retry.jsonl` in `D:/AgentWork/tmp/probe-v028/`, outside the repo).
+
+| Engine | Official keyless call | Requests | Success | Limit response | Conclusion |
+|---|---|---|---|---|---|
+| Tavily | `POST https://api.tavily.com/search` with header `X-Tavily-Access-Mode: keyless` ([keyless docs](https://docs.tavily.com/documentation/keyless)) | 5 (direct 3 + proxy 2) | 0 | First request already 429 `{"error":{"code":"ip_rate_limit_exceeded","message":"Too many keyless requests from this IP address…","retry_after_seconds":60}}`, header `Retry-After: 600`. After a 600 s wait: still 429 (another 600 s). After a second 600 s wait: direct aborted (`RemoteDisconnected`, 21.7 s), proxy still 429. | **Keep `TAVILY_API_KEY` required.** Keyless is IP-rate-limited on both egresses and yields 0 hits — not enough for any pool slot; no keyless path in the engine (`optionalKey` not set). |
+| Firecrawl | `POST https://api.firecrawl.dev/v2/search` with no `Authorization` header ([keyless docs](https://docs.firecrawl.dev/rate-limits#keyless-no-api-key)) | 51 direct (+1 proxy) | 50 | Requests 1–50: 200 with real `data.web` results (0.51–1.24 s). Request 51: 429 `{"success":false,"error":"You've hit Firecrawl's keyless free tier rate limit…","reason":"credits","retry_after_seconds":86315}`, header `Retry-After: 86315` (≈24 h). Proxy exit: 403 `your IP address looks like a VPN or proxy`. | **≈50 keyless requests/day/IP, direct only.** Official docs: keyless is capped per IP per day by two limits (requests + credits), reset at 00:00 UTC, 429 on exceed. Pool placement unchanged (`optionalKey` + `keyedDefault`); a keyless 429 means ≈24 h cooldown, never a retry. |
+
+Re-checked live at 20:56 CST the same day: Tavily keyless still 429
+`ip_rate_limit_exceeded` (`Retry-After: 600`, 2.85 s, 307 B); Firecrawl keyless
+still 429 `reason: "credits"` with `Retry-After: 79074` (remaining seconds to
+the 00:00 UTC reset, down from 86315 ≈ 2 h earlier — confirms the daily window).
+
 ## SearXNG (self-hosted, v1.5)
 
 `SEARXNG_BASE_URL` env activates the `searxng` engine (keyed-style: engine
@@ -105,5 +121,5 @@ with an explicit hint. Supports `--lang zh|en` via the `language` param.
 ## Related notes
 
 - [Cookie jar, WAF sensitivity and endpoint rotation](engine-notes-cookies.md) — cookie jar, WAF addendum, endpoint rotation, Wikipedia boundary.
-- [Keyless candidate probe (2026-12-13)](engine-notes-keyless-probe.md) — 14 usable, 6 constrained, 9 rejected.
+- [Keyless candidate probe (2026-12-13, 2026-12-31)](engine-notes-keyless-probe.md) — 14 usable, 6 constrained, 9 rejected (2026-12-13); 15 added, 3 cut (2026-12-31).
 - [Keyless probe follow-up](engine-notes-keyless-followup.md) — takeaways, Yahoo regional follow-up, implemented engines.

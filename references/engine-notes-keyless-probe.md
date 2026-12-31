@@ -50,3 +50,39 @@ Probed 29 keyless candidate engines from a mainland-China network with a local H
 | SSPai 少数派 | 200 | Search API returns empty `{data:[], error:0, total:0}` across all parameter variants (only `/feed` RSS works). |
 | Reddit `.json` | 403 | IP-level network security block (`old.reddit.com/search.json` 404). |
 
+## Keyless candidate probe (2026-12-31): cut candidates
+
+Second probe round, 2026-12-31 17:45–19:13 CST from a mainland-China network
+(Python 3.11 + `requests`, Chrome 131 UA, 20 s read timeout). **direct** =
+`trust_env=False` (no proxy); **proxy** = `socks5h://127.0.0.1:10808`. A target
+counts as usable only on HTTP 200 **and** ≥1 parsed real result. Raw evidence
+(`results.jsonl`, `probe-run.log`, `probe2-run.log`, `scout.log`, `bodies/`)
+lives in `D:/AgentWork/tmp/probe-v028/`, outside the repo.
+
+Of the 18 candidates, 15 were added (11 `auto`: bilibili, gitlab, gopkg, maven,
+nuget, rubygems, packagist, cdnjs, artifacthub, europepmc, openlibrary; 4
+`backup`: shenma, toutiao, scaff, contextdev) and these 3 were cut:
+
+| Engine | Direct | Proxy | Failure shape | Verdict |
+|---|---|---|---|---|
+| linux.do 社区搜索 | `ConnectTimeout` 20.0 s ×2 (`rust async`, `群晖 docker`), 0 B | HTTP 403 Cloudflare challenge `<title>Just a moment...</title>` ×2 (6,954 / 7,016 B) | 0 parsed hits on both routes; CF interstitial needs a JS-capable browser | **cut** |
+| grep.app 代码搜索 | `ReadTimeout` 24.5 s ×2 (`fetch timeout`, `机器学习`), 0 B | HTTP 429 `{"error":{"code":"challenge","message":"This request requires a challenge to be completed.",…}}` ×2 (164 B); scout also saw the 25,201 B `<title>Vercel Security Checkpoint</title>` page | 0 parsed hits on both routes; Vercel challenge needs JS + clearance cookie | **cut — conditional retry** |
+| Wiby | `ConnectTimeout` 20.04 / 20.02 s, 0 B | 200 3.74 s 10 items (`python asyncio`, top hit an unrelated acidvegas blog post); 200 0.43 s **0 items** (`机器学习`, body `[\n\n]`, 5 B) | proxy-only, 0 zh hits, weak en relevance | **cut (maintainer, 2026-12-31)** |
+
+- **linux.do — cut.** Direct cannot connect (20 s timeout) and the proxy exit
+  is stopped by a Cloudflare challenge that requires executing JS; neither
+  route yields JSON, so the engine would only add timeouts and 403s.
+- **grep.app — cut; conditional retry only (not permanently dead).** Direct
+  reads time out after 24.5 s, and the proxy exit is answered with a Vercel
+  challenge (429, 164 B) that needs a JS-capable browser. Retry only if the
+  direct route starts returning 200 without a challenge, or grep.app offers
+  an official API/key that answers plain HTTP. Until then it stays cut and
+  code search remains an open gap.
+- **Wiby — cut by maintainer decision.** Re-probed on 2026-12-31: direct times
+  out, the proxy works but returns an empty array for Chinese queries and
+  weak relevance for English ones. (The 2026-12-13 table above listed Wiby as
+  usable; that entry predates this decision.)
+
+Quota probes for existing engines from the same round (Tavily / Firecrawl) are
+in [engine notes](engine-notes.md#keyless-anonymous-quota-probe-2026-12-31).
+
