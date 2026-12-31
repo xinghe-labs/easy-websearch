@@ -19,7 +19,143 @@ and were folded away in the renumbering; they sit between `0.2.1` and `0.2.2`
 in history. npm keeps the versions it was published under
 (`easy-websearch@1.5.1`): a published version cannot be renamed.
 
-## [Unreleased]
+## [0.2.7] - 2026-12-26
+
+### Changed
+
+- Fast search returns completed results at a 4-second deadline in Node, Python,
+  and MCP. Engines canceled at the deadline are reported separately from
+  provider failures (`partial: true`, `engines_cancelled`, and
+  `kind: "deadline_exceeded"` in JSON) and do not enter cooldown.
+- Add one read-only contract across Skill, CLI, and MCP. `--read-only`,
+  `EASY_WEB_SEARCH_READ_ONLY=1`, and `read_only: true` disable page caching and
+  cooldown/key-pool state writes so a no-file-write request cannot leave a
+  cooldown ledger behind. Existing cooldowns still apply in read-only mode in
+  both runtimes.
+- Add per-engine `engine_statuses` to research evidence-pack sub-queries and
+  `final_url` to directly read research results and `fetch --json` output.
+- Bundle the TOML parsers the installer uses to validate and edit Codex
+  configuration (`smol-toml` 1.3.4, BSD-3-Clause for Node; `tomli` 2.0.2, MIT
+  for Python) under `scripts/vendor/`, with provenance and local corrections in
+  `scripts/vendor/README.md`.
+- Trim `SKILL.md` to the skill context budget and move command tables, setup
+  snippets and fetch details into on-demand references (`commands.md`,
+  `setup-paths.md`, `fetch.md`, `source-map.md`). Split `references/engine-notes.md`
+  into per-topic notes and link every reference and script from the docs.
+
+### Fixed
+
+- Reject common English and Chinese soft 404 pages and refresh page cache
+  entries created before this check.
+- Honor explicit page timeouts during research, direct reads, and reader
+  fallbacks. Bound Node redirect chains and proxy connections by the attempt
+  deadline. Apply zero and small body limits in MCP `read_page`.
+- Measure Node search and research engine durations with a monotonic clock so
+  wall-clock corrections cannot produce negative timings.
+- Honor `CODEX_HOME` (alongside `XDG_CONFIG_HOME` and `DSH_HOME`) for Skill and
+  MCP setup, including long Windows paths. Install `setup --all --client <id>` and detected
+  clients into each client's native Skill directory and point its MCP entry to
+  that installed copy. Explicit `--dir` still overrides the Skill destination.
+- Load the installed Skill copy the host selected instead of choosing an
+  earlier-scanned copy when Pi and another host both have one installed.
+  Update existing OpenCode `mcp.servers` entries, clear obsolete remote JSON
+  transport fields, and report failed Skill removal with a nonzero exit.
+- Edit Codex inline TOML server tables while preserving sibling settings.
+  Validate Unicode escapes and TOML whitespace, and handle escaped backslashes.
+  Preserve large integers and reject impossible calendar dates. Strip a leading
+  UTF-8 BOM before validating so BOM-prefixed config files still load.
+- Avoid the Windows Unicode directory-copy crash during Skill upgrades and
+  clean staging directories when a destination check fails.
+- Count redirect aliases by their successfully read destination in research
+  quality and confidence, preserving query parameters that can select different
+  documents. Share cached pages across equivalent port spellings while preserving
+  distinct request paths. Retain relevant text in the final paragraph and
+  detect Jina origin warnings after long reader headers.
+- Rotate research credentials after authentication and quota failures. Report
+  missing required keys as configuration skips, preserve longer concurrent
+  cooldowns, and retain Crossref DOI service-error retry hints.
+- Reject malformed search, fetch, and research numeric options before sending
+  requests. Require a positive search result count and honor `fetch --max-chars 0`.
+  Validate MCP `n` and `excerpt_chars` as whole numbers before launching the CLI.
+- Apply search config defaults consistently in Node and Python, and preserve
+  fractional time windows through provider conversion.
+- Apply domain filters to the original provider URLs before fusion in search and
+  research, preserving the eligible hit's source and provider rank.
+- Match mixed Chinese and ASCII routing keywords consistently in Node and
+  Python, and restore Python 3.9 result handling for 360 and Sogou.
+- Reject invalid `--since` values and retain both publication and modification
+  dates in page and research output. Skip invalid metadata and prioritize the
+  main article's dates in JSON-LD.
+- Honor zero search and page-fetch budgets in MCP research. Reuse extracted
+  pages while selecting excerpts for the current question and length, and
+  distinguish reachable engines with no hits from provider failures.
+- Merge concurrent Node and Python cooldown updates. Rotate credentials per
+  provider attempt and skip credentials with an active cooldown.
+- Honor an explicit `--timeout` for provider HTTP attempts, including providers
+  with a longer default and searches using `--fast`.
+- Describe cross-engine hits as retrieval coverage and use the current engine
+  count in the MCP tool description.
+- Drain MCP responses before exiting after input closes, accept opaque queries
+  after `--`, and use the published npm package in no-install MCP examples.
+- Share credential-pool configuration across diagnostics, intent routing, and
+  Firecrawl page reads. Keep credential failures in per-key cooldowns so unused
+  keys remain available after the search retry budget is reached.
+- Bound Python streaming HTTP reads by the attempt deadline and retain server
+  reset hints. Validate provider result shapes while accepting valid empty lists.
+- Prefer article dates for the final or canonical URL after redirects. Fall
+  back to dates tied to the requested URL, ignore nested comment metadata, and
+  reject invalid named calendar dates without rollover.
+- Preserve configured engine order for equal fusion scores in Python, including
+  fast searches whose engines finish before the deadline.
+- Retain successful credential timestamps when merging concurrent cooldown
+  updates. Preserve zero and epoch reset hints, and start Python engine
+  cooldowns after completed work so delayed responses keep their full reset window.
+- Reject incomplete Python page responses and allow a fresh read when the
+  server recovers.
+- Keep content-selecting query parameters when caching and attaching research
+  pages. Share complete pages between Node and Python and store capped reads
+  by character unit. Older cache entries miss and are refetched on demand.
+- Count each engine's best eligible rank once per URL during fusion.
+- Run explicit research subqueries up to the search budget and let MCP search
+  callers clear a configured time window with `days: 0`.
+- Report premature provider response closure promptly as a network failure
+  in both runtimes.
+- Leave out-of-range numeric HTML entities undecoded in Node engine result
+  parsing instead of failing the whole engine with a range error.
+- Preserve custom MCP settings during setup, validate Codex TOML before
+  writing it, and recover the previous Skill installation if a copy fails.
+- Guard Skill installs and MCP config writes with lock directories so a
+  concurrent setup fails cleanly, and report a stale
+  `.easy-websearch.install-lock` path with recovery guidance.
+- Keep successful results when a provider sends an invalid redirect. Handle
+  unexpected reader responses without losing JSON output, and report Jina
+  origin errors as failed page reads.
+- Check the destination of a research page against the site filters and count
+  distinct URLs in retrieval confidence. Treat capped Exa reads as partial,
+  keep relevant passages in excerpts, and exclude sidebar dates.
+- Preserve fractional MCP search windows, accept research subqueries that
+  start with a hyphen, and show credential availability in `engine_status`.
+- Report `doctor --clear-cooldown` failures with a nonzero exit and return the
+  error through MCP `engine_status`.
+- Report the failure kind and remaining minutes in Python `doctor` cooldown
+  notes with the same wording as Node.
+- Merge engine cooldown updates by outcome time, discard outdated credential
+  cooldowns when recording a new server failure, and carry `Retry-After`
+  through Crossref and PubMed error handling.
+- Retry a hintless retryable HTTP status (403, 429, 500, 502, 503, 504) once
+  in Node engine requests, matching Python. A positive `Retry-After` or reset
+  hint and POST requests are not retried. Node PubMed and 360 now use the
+  retrying fetch like Python, and Python Bing retries like Node. Clamp the
+  Node request-deadline timer to 32-bit bounds so a huge timeout cannot
+  overflow to 1 ms.
+- Report credentials redacted from Python engine error messages as
+  `[REDACTED]`, matching Node.
+- Cap `--timeout` at 2,147,483 seconds in both runtimes so Node timers cannot
+  overflow and Python socket timeouts stay valid.
+- Read the process environment in Python `route_auto()` when no env mapping is
+  passed, matching Node `routeAuto()`.
+- Ignore the local `work/` scratch directory in `.gitignore` and drop unused
+  shebangs from library-only Node modules.
 
 ## [0.2.6] - 2026-12-13
 
