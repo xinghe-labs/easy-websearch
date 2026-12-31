@@ -215,14 +215,15 @@ EASY_WEB_SEARCH_ENGINES=keenable node scripts/search.mjs "webgpu" -n 1 --json 2>
 if (!d.engines.map(e => e.name).includes('keenable')) process.exit(1);"
 check "env opt-in enables keenable" $?
 
-# Backup engines are keyless and share a small anonymous quota, so a 429 or an
-# anti-bot page here means "rate-limited", not "the flag is broken". Assert the
-# engine is selectable and returns a structured status either way.
+# Backup engines are keyless and share a small anonymous quota, so a 429, a
+# 402 "quota exhausted" or an anti-bot page here means "rate-limited", not "the
+# flag is broken". Assert the engine is selectable and returns a structured
+# status either way.
 for eng in anysearch keenable; do
   node scripts/search.mjs "webgpu tutorial" -n 2 --engine "$eng" --json 2>/dev/null | json "
 const e = d.engines.find(x => x.name === '$eng');
 if (!e) process.exit(1);
-if (!e.ok && !/429|rate limit|anti-bot|timeout|HTTP 5|skipped/i.test(e.error)) process.exit(1);"
+if (!e.ok && !/429|402|rate limit|quota|anti-bot|timeout|HTTP 5|skipped/i.test(e.error)) process.exit(1);"
   check "--engine $eng runs (results or documented transient)" $?
 done
 
