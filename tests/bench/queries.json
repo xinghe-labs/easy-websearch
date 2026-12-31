@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "description": "Fixed 50-query benchmark set for easy-websearch. Queries are generic and carry no personal data. Each entry names its intent category and the vertical engines the intent router (scripts/routing.json) should wake for it; `node tests/bench/run.mjs --validate` checks that offline, and a bench run checks it against the live search JSON.",
+  "categories": {
+    "en-tech": "English technical",
+    "zh-tech": "Chinese technical",
+    "zh-community": "Chinese community / life",
+    "news": "News (time-sensitive intent)",
+    "vertical": "Package / developer verticals",
+    "academic": "Academic",
+    "books": "Books",
+    "video": "Video intent"
+  },
+  "queries": [
+    { "id": "en-tech-rust-async", "category": "en-tech", "query": "rust async runtime comparison", "expect": ["juejin", "csdn"] },
+    { "id": "en-tech-postgres-bloat", "category": "en-tech", "query": "postgres index bloat explained", "expect": [] },
+    { "id": "en-tech-python-fix", "category": "en-tech", "query": "how to fix python asyncio event loop error", "expect": ["stackexchange", "juejin", "csdn"] },
+    { "id": "en-tech-ts-generics", "category": "en-tech", "query": "typescript generics tutorial", "expect": ["juejin", "csdn"] },
+    { "id": "en-tech-docker-multistage", "category": "en-tech", "query": "docker multi-stage build best practices", "expect": ["juejin", "csdn"] },
+    { "id": "en-tech-fetch-api", "category": "en-tech", "query": "fetch api usage reference", "expect": ["mdn", "juejin", "csdn"] },
+    { "id": "en-tech-linux-cgroups", "category": "en-tech", "query": "understanding linux cgroups memory limits", "expect": ["juejin", "csdn"] },
+
+    { "id": "zh-tech-python-async", "category": "zh-tech", "query": "Python 异步编程 教程", "expect": ["context7", "juejin", "csdn"] },
+    { "id": "zh-tech-react-state", "category": "zh-tech", "query": "React 状态管理 最佳实践", "expect": ["juejin", "csdn"] },
+    { "id": "zh-tech-k8s-troubleshoot", "category": "zh-tech", "query": "Kubernetes 网络故障排查", "expect": ["juejin", "csdn"] },
+    { "id": "zh-tech-mysql-sql", "category": "zh-tech", "query": "MySQL 慢查询优化 SQL", "expect": ["juejin", "csdn"] },
+    { "id": "zh-tech-juejin-frontend", "category": "zh-tech", "query": "掘金 前端性能优化", "expect": ["juejin", "csdn"] },
+    { "id": "zh-tech-llm-inference", "category": "zh-tech", "query": "LLM 推理加速 方案", "expect": ["juejin", "csdn"] },
+
+    { "id": "zh-community-beijing-weekend", "category": "zh-community", "query": "北京 周末 去哪里 玩", "expect": [] },
+    { "id": "zh-community-hongshaorou", "category": "zh-community", "query": "红烧肉 家常做法", "expect": [] },
+    { "id": "zh-community-tax-deduction", "category": "zh-community", "query": "个人所得税 专项附加扣除", "expect": [] },
+    { "id": "zh-community-rent-contract", "category": "zh-community", "query": "租房 合同 注意事项", "expect": [] },
+    { "id": "zh-community-shanghai-metro", "category": "zh-community", "query": "上海 地铁 末班车 时间", "expect": [] },
+    { "id": "zh-community-router-buy", "category": "zh-community", "query": "家用 路由器 选购 推荐", "expect": [] },
+
+    { "id": "news-ai-regulation", "category": "news", "query": "latest news AI regulation", "expect": ["bingnews", "googlenews"] },
+    { "id": "news-tech-cn-flash", "category": "news", "query": "科技新闻 人工智能 快讯", "expect": ["hn", "bingnews", "googlenews"] },
+    { "id": "news-semiconductor", "category": "news", "query": "breaking news semiconductor export", "expect": ["bingnews", "googlenews"] },
+    { "id": "news-ev-cn", "category": "news", "query": "新能源汽车 最新资讯", "expect": ["bingnews", "googlenews"] },
+    { "id": "news-opensource-weekly", "category": "news", "query": "开源新闻 周报", "expect": ["bingnews", "googlenews"] },
+    { "id": "news-hn-db-design", "category": "news", "query": "hacker news discussion database design", "expect": ["hn"] },
+
+    { "id": "vertical-npm-react", "category": "vertical", "query": "npm package react suspense", "expect": ["npm", "juejin", "csdn"] },
+    { "id": "vertical-cargo-serde", "category": "vertical", "query": "cargo crate serde_json features", "expect": ["crates"] },
+    { "id": "vertical-maven-spring", "category": "vertical", "query": "maven spring boot starter parent", "expect": ["maven"] },
+    { "id": "vertical-nuget-newtonsoft", "category": "vertical", "query": "nuget package newtonsoft json", "expect": ["nuget"] },
+    { "id": "vertical-gopkg-gin", "category": "vertical", "query": "go module github.com/gin-gonic/gin", "expect": ["gopkg", "github", "deepwiki"] },
+    { "id": "vertical-dockerhub-postgres", "category": "vertical", "query": "docker hub postgres image tags", "expect": ["dockerhub", "juejin", "csdn"] },
+    { "id": "vertical-cdnjs-jquery", "category": "vertical", "query": "cdnjs jquery 3.7 url", "expect": ["cdnjs"] },
+    { "id": "vertical-helm-artifacthub", "category": "vertical", "query": "helm chart artifacthub prometheus", "expect": ["artifacthub"] },
+    { "id": "vertical-cve-log4j", "category": "vertical", "query": "CVE-2021-44228 log4j vulnerability", "expect": ["osv"] },
+    { "id": "vertical-stackoverflow-rust", "category": "vertical", "query": "stackoverflow rust borrow checker error", "expect": ["stackexchange", "juejin", "csdn"] },
+    { "id": "vertical-rubygems-rails", "category": "vertical", "query": "rubygems rails active record", "expect": ["rubygems"] },
+    { "id": "vertical-packagist-monolog", "category": "vertical", "query": "composer packagist monolog install", "expect": ["packagist"] },
+    { "id": "vertical-context7-nextjs", "category": "vertical", "query": "context7 api documentation nextjs", "expect": ["context7", "juejin", "csdn"] },
+
+    { "id": "academic-research-paper", "category": "academic", "query": "transformer attention research paper", "expect": ["arxiv", "openalex", "crossref", "pubmed", "semanticscholar", "doaj", "zenodo"] },
+    { "id": "academic-arxiv-id", "category": "academic", "query": "arxiv:1706.03762", "expect": ["arxiv", "semanticscholar", "openalex"] },
+    { "id": "academic-doi", "category": "academic", "query": "10.1038/nature14539", "expect": ["crossref", "openalex", "semanticscholar"] },
+    { "id": "academic-biomedical", "category": "academic", "query": "CRISPR gene editing clinical trial", "expect": ["europepmc"] },
+    { "id": "academic-mrna-review", "category": "academic", "query": "mRNA vaccine 论文 综述", "expect": ["arxiv", "openalex", "crossref", "pubmed", "semanticscholar", "doaj", "zenodo"] },
+    { "id": "academic-zenodo-dataset", "category": "academic", "query": "zenodo dataset machine learning", "expect": ["huggingface", "zenodo"] },
+    { "id": "academic-safetensors-weights", "category": "academic", "query": "safetensors 模型权重 下载", "expect": ["huggingface", "zenodo"] },
+    { "id": "academic-openalex-citation", "category": "academic", "query": "openalex citation graph 文献", "expect": ["arxiv", "openalex", "crossref", "pubmed", "semanticscholar", "doaj", "zenodo"] },
+
+    { "id": "books-openlibrary-isbn", "category": "books", "query": "openlibrary ISBN 9780140328721", "expect": ["openlibrary"] },
+    { "id": "books-scifi-recommend", "category": "books", "query": "推荐 几本 科幻 小说 书籍", "expect": ["openlibrary"] },
+
+    { "id": "video-bilibili-edit", "category": "video", "query": "bilibili 视频 剪辑 教程", "expect": ["bilibili", "juejin", "csdn"] },
+    { "id": "video-edit-software", "category": "video", "query": "视频 剪辑 软件 推荐", "expect": ["bilibili"] }
+  ]
+}

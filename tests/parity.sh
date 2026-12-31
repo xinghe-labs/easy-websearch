@@ -48,6 +48,7 @@ fi
 node tests/credential-routing.test.mjs "$PY"; check "credentials: diagnostics, routing, and partial pools" $?
 node tests/search-order.test.mjs "$PY";   check "search: deterministic ties across runtimes" $?
 node tests/read-only.test.mjs "$PY";      check "read-only: CLI, environment, MCP, and state writes" $?
+node tests/bench/run.mjs --validate;      check "bench: query set matches intent routing (offline)" $?
 
 echo "----"
 echo "$PASS suites passed, $FAIL failed"
