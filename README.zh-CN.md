@@ -4,6 +4,7 @@
 
 [![unit-parity](https://github.com/xinghe-labs/easy-websearch/actions/workflows/unit-parity.yml/badge.svg)](https://github.com/xinghe-labs/easy-websearch/actions/workflows/unit-parity.yml)
 [![engine-probe](https://github.com/xinghe-labs/easy-websearch/actions/workflows/engine-probe.yml/badge.svg)](https://github.com/xinghe-labs/easy-websearch/actions/workflows/engine-probe.yml)
+[![engine health](https://img.shields.io/badge/engine_health-weekly-2F9E4F.svg)](docs/engine-health.md)
 [![Release](https://img.shields.io/github/v/release/xinghe-labs/easy-websearch)](https://github.com/xinghe-labs/easy-websearch/releases)
 [![npm](https://img.shields.io/npm/v/easy-websearch)](https://www.npmjs.com/package/easy-websearch)
 [![npm downloads](https://img.shields.io/npm/dw/easy-websearch)](https://www.npmjs.com/package/easy-websearch)

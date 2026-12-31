@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from cli import suggest_engine as _suggest_engine  # noqa: E402
 from cooldown import classify_failure, parse_key_list, parse_reset_delay  # noqa: E402
+import health as _health  # noqa: E402
 from extra_engines import (  # noqa: E402
     claude_to_results,
     deepseek_row,
@@ -1643,6 +1644,43 @@ try:
 finally:
     shutil.rmtree(_e2e_home, ignore_errors=True)
     shutil.rmtree(_e2e_work, ignore_errors=True)
+
+# ── engine health snapshot (doctor --health-dir) ──
+_health_rows = [
+    {"engine": "bing", "tier": "always", "status": "OK", "ms": 120, "note": "1 result", "route": "direct", "requests": 1},
+    {"engine": "ddg", "tier": "always", "status": "WARN", "ms": 8000, "note": "timeout", "kind": "timeout", "route": "direct", "requests": 1},
+    {"engine": "cdnjs", "tier": "on intent", "status": "FAIL", "ms": 50, "note": "a|b\nc", "kind": "config", "route": "proxy", "requests": 2},
+    {"engine": "deepseek", "tier": "need a key", "status": "SKIP", "ms": 0, "note": "DEEPSEEK_API_KEY not set", "route": None, "requests": 0, "unverified": True},
+    {"engine": "tavily", "tier": "need a key", "status": "SKIP", "ms": 0, "note": "TAVILY_API_KEY not set", "route": None, "requests": 0},
+]
+_snap = _health.build_health_snapshot(
+    rows=_health_rows,
+    generated_at="2026-12-31T00:00:00Z",
+    probe={"runner": "local", "runtime": "node v22", "os": "win32 x64",
+           "query": "hello world", "timeout_s": 8, "proxy_env": False, "direct_flag": False},
+)
+eq("health: schema", _snap["schema"], 1)
+eq("health: summary counts", json.dumps(_snap["summary"]),
+   json.dumps({"total": 5, "ok": 1, "warn": 1, "fail": 1, "skip": 1, "unverified": 1}))
+eq("health: skipped row has no route", _snap["engines"][3]["route"], None)
+eq("health: requests default", _snap["engines"][4]["requests"], 0)
+_md = _health.render_health_markdown(_snap)
+_attention = _md[_md.index("## Needs attention"):_md.index("## All engines")]
+ok("health: attention table puts FAIL before WARN",
+   _attention.index("cdnjs") < _attention.index("ddg") and "## Needs attention (2)" in _md)
+ok("health: pipe escaped in notes", "a\\|b c" in _md)
+ok("health: unverified marked", "SKIP†" in _md)
+ok("health: local runner wording",
+   "local machine (not CI)" in _md and "datacenter egress" not in _md)
+_ci = _health.render_health_markdown(_health.build_health_snapshot(
+    rows=[],
+    generated_at="2026-12-31T00:00:00Z",
+    probe={"runner": "github-actions", "runtime": "node v20", "os": "linux x64",
+           "query": "hello world", "timeout_s": 8, "proxy_env": False, "direct_flag": False},
+))
+ok("health: CI runner warns about datacenter IP",
+   "GitHub Actions (CI)" in _ci and "datacenter egress IP" in _ci)
+ok("health: empty attention message", "None — every tested engine answered OK." in _ci)
 
 # ── summary ──
 print(f"\n{passed} passed, {failed} failed")

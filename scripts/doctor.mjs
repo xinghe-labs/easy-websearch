@@ -4,10 +4,16 @@
  * Zero npm dependencies. Node >= 18.
  *
  * Usage:
- *   node doctor.mjs [--timeout 8] [--json] [--strict]
+ *   node doctor.mjs [--timeout 8] [--json] [--strict] [--direct]
+ *                   [--health-dir docs] [--clear-cooldown]
  *
  * Runs one tiny real search per available engine (concurrently) and reports
  * per-engine status, latency, and configuration gaps.
+ *
+ * --health-dir writes a machine-readable snapshot (engine-health.json) plus a
+ * rendered status page (engine-health.md) into that directory. In this mode
+ * probes run one at a time so each engine's requests can be attributed to
+ * direct vs proxy egress; nothing else about the probe changes.
  *
  * Status: OK | SKIP (key not set) | WARN (transient: anti-bot, rate limit,
  * timeout, unparsable response) | FAIL (real problem, e.g. bad config).
@@ -17,7 +23,12 @@
  *
  * Exit code: 0 all tested engines OK or WARN, 1 any FAIL, 2 nothing testable.
  */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { ENGINES, availableEngines, setForceDirect } from "./search.mjs";
+import { engineTier } from "./engines/registry.mjs";
+import { setFetchStub, shouldBypassProxyUrl } from "./http.mjs";
+import { buildHealthSnapshot, renderHealthMarkdown } from "./health.mjs";
 import { classifyFailure, describeKind, resolveKeys, KeyPool, withKeyRetry, FAILURE_KIND } from "./cooldown.mjs";
 import { redactSecrets, oneLine } from "./safe-text.mjs";
 import { clearCooldowns, cooldownPath, loadCooldowns, engineCooldownApplies } from "./state.mjs";
@@ -30,6 +41,10 @@ const getOpt = (name, dflt) => {
 const timeoutSec = parseInt(getOpt("--timeout", "8"), 10) || 8;
 const asJson = args.includes("--json");
 const strict = args.includes("--strict");
+const healthDir = getOpt("--health-dir", "") || "";
+const proxyEnv = process.env.HTTPS_PROXY || process.env.https_proxy ||
+  process.env.HTTP_PROXY || process.env.http_proxy || "";
+const forceDirect = args.includes("--direct") || process.env.EASY_WEB_SEARCH_DIRECT === "1";
 
 // Failures that say "the network/engine is having a bad day", not "your
 // install is broken". Demoted to WARN unless --strict is passed. The failure
@@ -37,7 +52,7 @@ const strict = args.includes("--strict");
 // classifier cannot place.
 const TRANSIENT =
   /anti-bot|security verification|captcha|challenge|anomaly|blocked|rate limit|too many requests|\b429\b|\btimeout\b|no results parsed|HTTP 202|HTTP 403|HTTP 5\d\d/i;
-if (args.includes("--direct") || process.env.EASY_WEB_SEARCH_DIRECT === "1") {
+if (forceDirect) {
   setForceDirect(true);
 }
 const timeoutMs = timeoutSec * 1000;
@@ -61,6 +76,23 @@ const optIn = (process.env.EASY_WEB_SEARCH_ENGINES || "")
   .split(",").map((s) => s.trim()).filter(Boolean);
 
 const ctx = { query: "hello world", n: 1, days: 0, lang: "", timeout: timeoutMs, engines: "", json: false };
+
+// --health-dir: record whether each engine's outgoing requests go direct or
+// through the proxy, so the published snapshot can show the route per engine.
+// The recorder delegates to the real transport and is only installed in this
+// mode; probes run sequentially so a single capture slot is enough.
+let healthCapture = null;
+if (healthDir) {
+  setFetchStub((url, opts, real) => {
+    const cap = healthCapture;
+    if (cap) {
+      cap.requests += 1;
+      const https = /^https:/i.test(String(url));
+      if (proxyEnv && https && !forceDirect && !shouldBypassProxyUrl(url)) cap.proxy += 1;
+    }
+    return real(url, opts);
+  });
+}
 
 // Surface cooldown state so users see why an engine was being skipped, with
 // the failure kind and the remaining minutes (a 6h auth bench and a 2min
@@ -154,7 +186,7 @@ const UNVERIFIED = new Set(["zhihu", "zhihusite", "yandex", "claude", "deepseek"
 
 const STATUS_MARK = { OK: "✓", FAIL: "✗", WARN: "⚠", SKIP: "–" };
 
-const rows = await Promise.all(ALL.map(async (name) => {
+const probeEngine = async (name) => {
 
   const e = ENGINES[name];
   const key = typeof e === "function" ? null : e.key;
@@ -219,7 +251,22 @@ const rows = await Promise.all(ALL.map(async (name) => {
       note: msg + (backup ? " [backup]" : "") + cooldownNote(name),
     };
   }
-}));
+};
+
+let rows;
+if (healthDir) {
+  rows = [];
+  for (const name of ALL) {
+    healthCapture = { requests: 0, proxy: 0 };
+    const row = await probeEngine(name);
+    row.requests = healthCapture.requests;
+    row.route = healthCapture.requests === 0 ? null : healthCapture.proxy > 0 ? "proxy" : "direct";
+    rows.push(row);
+  }
+  healthCapture = null;
+} else {
+  rows = await Promise.all(ALL.map(probeEngine));
+}
 
 // A vertical engine that needs a specific query shape (deepwiki wants an
 // owner/repo) has not failed — the probe query simply does not apply.
@@ -249,8 +296,7 @@ if (!strict) {
 }
 const failed = rows.filter((r) => r.status === "FAIL");
 const warned = rows.filter((r) => r.status === "WARN");
-const proxy = process.env.HTTPS_PROXY || process.env.https_proxy ||
-  process.env.HTTP_PROXY || process.env.http_proxy || "";
+const proxy = proxyEnv;
 const SCRAPE = ["ddg", "bing", "baidu", "sogouweb", "so360", "sogouweixin"];
 const scrapeFailed = failed.filter((r) => SCRAPE.includes(r.engine));
 const proxyHint = (proxy && scrapeFailed.length >= 2)
@@ -258,6 +304,28 @@ const proxyHint = (proxy && scrapeFailed.length >= 2)
      `      anti-bot layers block datacenter proxy exits. Bypass with:`,
      `      no_proxy=<domain>  |  EASY_WEB_SEARCH_DIRECT=1  |  doctor --direct`]
   : [];
+
+if (healthDir) {
+  const snapshot = buildHealthSnapshot({
+    generatedAt: new Date().toISOString(),
+    probe: {
+      runner: process.env.GITHUB_ACTIONS === "true" ? "github-actions" : "local",
+      runtime: `node ${process.version}`,
+      os: `${process.platform} ${process.arch}`,
+      query: ctx.query,
+      timeout_s: timeoutSec,
+      proxy_env: Boolean(proxyEnv),
+      direct_flag: forceDirect,
+    },
+    rows: rows.map((r) => ({ ...r, tier: engineTier(r.engine) })),
+  });
+  mkdirSync(healthDir, { recursive: true });
+  const jsonPath = join(healthDir, "engine-health.json");
+  const mdPath = join(healthDir, "engine-health.md");
+  writeFileSync(jsonPath, JSON.stringify(snapshot, null, 2) + "\n");
+  writeFileSync(mdPath, renderHealthMarkdown(snapshot));
+  console.error(`health snapshot written: ${jsonPath}, ${mdPath}`);
+}
 
 if (asJson) {
   console.log(JSON.stringify({

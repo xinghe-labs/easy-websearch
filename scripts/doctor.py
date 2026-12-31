@@ -5,10 +5,16 @@ Zero dependencies (stdlib only). Python >= 3.9. Honors HTTP(S)_PROXY env
 vars automatically via urllib.
 
 Usage:
-  python3 doctor.py [--timeout 8] [--json] [--strict]
+  python3 doctor.py [--timeout 8] [--json] [--strict] [--direct]
+                    [--health-dir docs] [--clear-cooldown]
 
 Runs one tiny real search per available engine (concurrently) and reports
 per-engine status, latency, and configuration gaps.
+
+--health-dir writes a machine-readable snapshot (engine-health.json) plus a
+rendered status page (engine-health.md) into that directory. In this mode
+probes run one at a time so each engine's requests can be attributed to
+direct vs proxy egress; nothing else about the probe changes.
 
 Status: OK | SKIP (key not set) | WARN (transient: anti-bot, rate limit,
 timeout, unparsable response) | FAIL (real problem, e.g. bad config).
@@ -27,10 +33,14 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cooldown as cd  # noqa: E402
+import health as health_mod  # noqa: E402
+import http_io  # noqa: E402
 import safe_text  # noqa: E402
+from engines.registry import engine_tier  # noqa: E402
 from search import (  # noqa: E402
     ENGINE_EXTRA_KEYS,
     ENGINES,
@@ -94,11 +104,14 @@ def main() -> None:
                    help="reset the failure-cooldown state and exit")
     p.add_argument("--direct", action="store_true",
                    help="bypass proxy for all requests (tests direct egress)")
+    p.add_argument("--health-dir", default="",
+                   help="write engine-health.json + engine-health.md into this directory")
     args = p.parse_args()
 
     # `--direct` on doctor answers "would this work without my proxy?" — the
     # question people actually have when every scrape engine fails.
-    if args.direct or os.environ.get("EASY_WEB_SEARCH_DIRECT") == "1":
+    force_direct = args.direct or os.environ.get("EASY_WEB_SEARCH_DIRECT") == "1"
+    if force_direct:
         set_force_direct(True)
 
     if args.clear_cooldown:
@@ -120,6 +133,25 @@ def main() -> None:
               if s.strip() in ENGINES]
     ctx = {"query": "hello world", "n": 1, "days": 0, "lang": "",
            "timeout": args.timeout, "env": env}
+
+    proxy = (os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+             or os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or "")
+    # --health-dir: record whether each engine's outgoing requests go direct or
+    # through the proxy, so the published snapshot can show the route per
+    # engine. The recorder delegates to the real transport and is only
+    # installed in this mode; probes run sequentially so one capture slot is
+    # enough (Node twin: scripts/doctor.mjs).
+    health_capture = None
+    if args.health_dir:
+        def _health_stub(url, method="GET", headers=None, data=None, timeout=8, direct=False):
+            cap = health_capture
+            if cap is not None:
+                cap["requests"] += 1
+                if proxy and not force_direct and not (
+                        direct or http_io._FORCE_DIRECT or http_io._force_direct(url)):
+                    cap["proxy"] += 1
+            return http_io._http_text_real(url, method, headers, data, timeout, direct)
+        http_io.set_fetch_stub(_health_stub)
 
     rows: list[dict] = []
 
@@ -244,10 +276,20 @@ def main() -> None:
                     "note": f"{msg} [{cd.describe_kind(kind)}]"
                     + (" [backup]" if backup else "") + cooldown_note(name)}
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(ENGINES)) as ex:
-        futures = [ex.submit(probe, name) for name in ENGINES]
-        for fut in concurrent.futures.as_completed(futures):
-            rows.append(fut.result())
+    if args.health_dir:
+        for name in ENGINES:
+            health_capture = {"requests": 0, "proxy": 0}
+            row = probe(name)
+            row["requests"] = health_capture["requests"]
+            row["route"] = (None if health_capture["requests"] == 0
+                            else "proxy" if health_capture["proxy"] else "direct")
+            rows.append(row)
+        health_capture = None
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(ENGINES)) as ex:
+            futures = [ex.submit(probe, name) for name in ENGINES]
+            for fut in concurrent.futures.as_completed(futures):
+                rows.append(fut.result())
     rows.sort(key=lambda r: list(ENGINES).index(r["engine"]))
     for r in rows:
         if r["status"] == "SKIP" and r["engine"] in UNVERIFIED:
@@ -273,8 +315,6 @@ def main() -> None:
                 r["status"] = "WARN"
     failed = [r for r in rows if r["status"] == "FAIL"]
     warned = [r for r in rows if r["status"] == "WARN"]
-    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or \
-        os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or ""
     scrape_failed = [r for r in failed if r["engine"] in ("ddg", "bing", "baidu", "sogouweb", "so360", "sogouweixin")]
     proxy_hint = []
     if proxy and len(scrape_failed) >= 2:
@@ -284,10 +324,33 @@ def main() -> None:
             "      no_proxy=<domain>  |  EASY_WEB_SEARCH_DIRECT=1  |  doctor --direct",
         ]
 
+    if args.health_dir:
+        snapshot = health_mod.build_health_snapshot(
+            rows=[{**r, "tier": engine_tier(r["engine"])} for r in rows],
+            generated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            probe={
+                "runner": "github-actions" if os.environ.get("GITHUB_ACTIONS") == "true" else "local",
+                "runtime": f"python {sys.version.split()[0]}",
+                "os": sys.platform,
+                "query": ctx["query"],
+                "timeout_s": args.timeout,
+                "proxy_env": bool(proxy),
+                "direct_flag": force_direct,
+            },
+        )
+        out_dir = Path(args.health_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "engine-health.json").write_text(
+            json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        (out_dir / "engine-health.md").write_text(
+            health_mod.render_health_markdown(snapshot), encoding="utf-8")
+        print(f"health snapshot written: {out_dir / 'engine-health.json'}, engine-health.md",
+              file=sys.stderr)
+
     if args.json:
         print(json.dumps({
             "python": sys.version.split()[0],
-            "direct": args.direct or os.environ.get("EASY_WEB_SEARCH_DIRECT") == "1",
+            "direct": force_direct,
             "proxy": proxy or None,
             "cooldown_state_file": _cooldown_path(),
             "hints": proxy_hint,

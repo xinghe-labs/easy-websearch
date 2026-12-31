@@ -9,6 +9,7 @@ import { domainOf, dedupeNearDuplicates, diversifyByDomain, assessEvidenceQualit
 import { truncateText, estimateTokens, redactSecrets, fenceUntrusted, smartTruncate, stripForgedMarkers } from "../scripts/safe-text.mjs";
 import { parseCli, filterBySite, attachFetchResults, computeCrossHits, computeCoverage, engineStatusesFromEvidence } from "../scripts/research.mjs";
 import { stripTags } from "../scripts/http.mjs";
+import { buildHealthSnapshot, renderHealthMarkdown } from "../scripts/health.mjs";
 import { mavenOrderDocs, exactNameFirst, scaffUrlAllowed } from "../scripts/engines/api.mjs";
 import {
   detectMcpClients, removeDshYamlMcp, removeJsonMcp, removeTomlMcp,
@@ -1481,6 +1482,41 @@ ok("setup: toml remove drops subtables too",
     fs.rmSync(e2eHome, { recursive: true, force: true });
     fs.rmSync(e2eWork, { recursive: true, force: true });
   }
+}
+
+// ── engine health snapshot (doctor --health-dir) ──
+{
+  const healthRows = [
+    { engine: "bing", tier: "always", status: "OK", ms: 120, note: "1 result", route: "direct", requests: 1 },
+    { engine: "ddg", tier: "always", status: "WARN", ms: 8000, note: "timeout", kind: "timeout", route: "direct", requests: 1 },
+    { engine: "cdnjs", tier: "on intent", status: "FAIL", ms: 50, note: "a|b\nc", kind: "config", route: "proxy", requests: 2 },
+    { engine: "deepseek", tier: "need a key", status: "SKIP", ms: 0, note: "DEEPSEEK_API_KEY not set", route: null, requests: 0, unverified: true },
+    { engine: "tavily", tier: "need a key", status: "SKIP", ms: 0, note: "TAVILY_API_KEY not set", route: null, requests: 0 },
+  ];
+  const snap = buildHealthSnapshot({
+    generatedAt: "2026-12-31T00:00:00Z",
+    probe: { runner: "local", runtime: "node v22", os: "win32 x64", query: "hello world", timeout_s: 8, proxy_env: false, direct_flag: false },
+    rows: healthRows,
+  });
+  eq("health: schema", snap.schema, 1);
+  eq("health: summary counts", JSON.stringify(snap.summary),
+    JSON.stringify({ total: 5, ok: 1, warn: 1, fail: 1, skip: 1, unverified: 1 }));
+  eq("health: skipped row has no route", snap.engines[3].route, null);
+  eq("health: requests default", snap.engines[4].requests, 0);
+  const md = renderHealthMarkdown(snap);
+  const attentionPart = md.slice(md.indexOf("## Needs attention"), md.indexOf("## All engines"));
+  ok("health: attention table puts FAIL before WARN",
+    attentionPart.indexOf("cdnjs") < attentionPart.indexOf("ddg") && md.includes("## Needs attention (2)"));
+  ok("health: pipe escaped in notes", md.includes("a\\|b c"));
+  ok("health: unverified marked", md.includes("SKIP†"));
+  ok("health: local runner wording", md.includes("local machine (not CI)") && !md.includes("datacenter egress"));
+  const ci = renderHealthMarkdown(buildHealthSnapshot({
+    generatedAt: "2026-12-31T00:00:00Z",
+    probe: { runner: "github-actions", runtime: "node v20", os: "linux x64", query: "hello world", timeout_s: 8, proxy_env: false, direct_flag: false },
+    rows: [],
+  }));
+  ok("health: CI runner warns about datacenter IP", ci.includes("GitHub Actions (CI)") && ci.includes("datacenter egress IP"));
+  ok("health: empty attention message", ci.includes("None — every tested engine answered OK."));
 }
 
 // ── summary ──

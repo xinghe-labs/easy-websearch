@@ -9,6 +9,14 @@ on:
     - cron: "0 3 * * 1" # Mondays 03:00 UTC
   workflow_dispatch: {}
 
+permissions:
+  contents: write # commit the weekly health snapshot back to docs/
+  issues: write # open an issue when the baseline probe fails
+
+concurrency:
+  group: engine-probe
+  cancel-in-progress: false
+
 jobs:
   probe:
     runs-on: ubuntu-latest
@@ -33,6 +41,24 @@ jobs:
             fi
           done
           echo "status=ok" >> "$GITHUB_OUTPUT"
+      # Machine-readable health snapshot + static status page. doctor exits 1
+      # when any engine FAILs (the snapshot is still written), so this step is
+      # allowed to fail without hiding the commit below.
+      - name: Generate engine health snapshot
+        continue-on-error: true
+        run: node scripts/doctor.mjs --health-dir docs
+      - name: Commit health snapshot
+        run: |
+          set -eu
+          if [ -z "$(git status --porcelain -- docs/engine-health.json docs/engine-health.md)" ]; then
+            echo "health snapshot unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/engine-health.json docs/engine-health.md
+          git commit -m "chore: update engine health snapshot ($(date -u +%F))"
+          git push
       - name: Open issue on engine failure
         if: steps.probe.outcome == 'failure'
         env:
