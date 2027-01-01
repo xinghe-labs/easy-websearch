@@ -433,20 +433,27 @@ function parseBingNewsRss(ctx, body) {
     const item = m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
     const title = stripTags((item.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || "");
     const link = decodeEntities((item.match(/<link>([\s\S]*?)<\/link>/) || [])[1] || "");
-    // url= is the last param and carries the raw target — take the rest greedily.
-    const up = link.match(/[?&]url=(.+)$/);
+    // url= carries the percent-encoded target; trailing params (c=, mkt=) follow it.
+    const up = link.match(/[?&]url=([^&]+)/);
     const url = up ? decodeURIComponent(up[1]) : link;
     const source = stripTags((item.match(/<News:Source>([\s\S]*?)<\/News:Source>/) || [])[1] || "");
     const date = stripTags((item.match(/<pubDate>([\s\S]*?)<\/pubDate>/) || [])[1] || "");
     if (!/^https?:\/\//.test(url) || !title) continue;
     results.push({ title, url, snippet: [source, date].filter(Boolean).join(" · ") });
   }
-  if (results.length === 0) throw new Error("no results parsed");
+  if (results.length === 0) {
+    // A region-restricted network gets the bing.com homepage (HTML) instead of the feed.
+    if (!/<rss[\s>]/i.test(body)) {
+      throw new Error("bing news blocked: bing.com redirected the feed to an HTML page (region-restricted — use a proxy)");
+    }
+    throw new Error("no results parsed");
+  }
   return results;
 }
 async function engineBingNews(ctx) {
   const p = new URLSearchParams({ q: ctx.query, format: "rss" });
-  if (ctx.lang === "zh") p.set("setmkt", "zh-CN");
+  // setmkt=zh-CN redirects to the homepage even where Bing is reachable; zh-Hans serves the zh feed.
+  if (ctx.lang === "zh") p.set("setmkt", "zh-Hans");
   else if (ctx.lang === "en") p.set("setmkt", "en-US");
   const { status, body, retryAfterMs } = await fetchText(`https://www.bing.com/news/search?${p}`, {
     timeout: ctx.timeout,

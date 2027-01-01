@@ -790,6 +790,9 @@ const OSV_ECOSYSTEMS = {
 const OSV_STOPWORDS = new Set([
   "package", "packages", "vulnerability", "vulnerabilities", "advisory", "cve", "osv",
 ]);
+// OSV's /v1/query rejects a package query with no ecosystem (HTTP 400 "invalid
+// query"), so a query that names none is asked against these and merged.
+const OSV_DEFAULT_ECOSYSTEMS = ["npm", "PyPI", "crates.io", "Go", "Maven"];
 function osvPackageQuery(query) {
   // ASCII-only tokenisation keeps the two runtimes identical (Python's \w is
   // Unicode-aware, JS's is not) and drops CJK prose like "漏洞".
@@ -837,16 +840,22 @@ async function engineOsv(ctx) {
   }
   const { name, ecosystem } = osvPackageQuery(ctx.intlQuery || ctx.query);
   if (!name) throw new Error("no package name in query");
-  const pkg = { name };
-  if (ecosystem) pkg.ecosystem = ecosystem;
-  const { status, body, retryAfterMs } = await fetchText("https://api.osv.dev/v1/query", {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ package: pkg }),
-    timeout: ctx.timeout,
-  });
-  if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
-  const out = (parseJson(body)?.vulns || []).map(osvVulnHit).filter(Boolean);
+  const ecosystems = ecosystem ? [ecosystem] : OSV_DEFAULT_ECOSYSTEMS;
+  const out = [];
+  const seen = new Set();
+  for (const eco of ecosystems) {
+    const { status, body, retryAfterMs } = await fetchText("https://api.osv.dev/v1/query", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ package: { name, ecosystem: eco } }),
+      timeout: ctx.timeout,
+    });
+    if (status !== 200) throw httpBodyError(status, body, retryAfterMs);
+    for (const v of parseJson(body)?.vulns || []) {
+      const hit = osvVulnHit(v);
+      if (hit && !seen.has(hit.url)) { seen.add(hit.url); out.push(hit); }
+    }
+  }
   if (out.length === 0) throw new Error("no results parsed");
   return out.slice(0, ctx.n);
 }

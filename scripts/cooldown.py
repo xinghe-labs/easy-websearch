@@ -56,7 +56,8 @@ _PATTERNS = {
         r"|abortsignal|socket\.timeout", re.I),
     NETWORK: re.compile(
         r"ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH"
-        r"|EPIPE|socket hang up|getaddrinfo|fetch failed|network|no such host|dns", re.I),
+        r"|EPIPE|socket hang up|getaddrinfo|fetch failed|network|no such host|dns"
+        r"|WinError 1006\d|WinError 11001", re.I),
     SERVER: re.compile(
         r"HTTP 5\d\d|\b50[0-4]\b|internal server error|bad gateway|service unavailable", re.I),
 }

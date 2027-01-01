@@ -37,7 +37,7 @@ const PATTERNS = [
   // "aborted"/"operation was aborted" is Node's AbortSignal timeout message —
   // it is a local deadline, not an engine problem.
   [FAILURE_KIND.TIMEOUT, /\btimeout\b|timed out|ETIMEDOUT|proxy connect timeout|aborted|abortsignal/i],
-  [FAILURE_KIND.NETWORK, /ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EPIPE|socket hang up|getaddrinfo|fetch failed|network|no such host|dns/i],
+  [FAILURE_KIND.NETWORK, /ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EPIPE|socket hang up|getaddrinfo|fetch failed|network|no such host|dns|WinError 1006\d|WinError 11001/i],
   [FAILURE_KIND.SERVER, /HTTP 5\d\d|\b50[0-4]\b|internal server error|bad gateway|service unavailable/i],
 ];
 

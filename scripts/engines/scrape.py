@@ -513,8 +513,8 @@ def _parse_bing_news_rss(ctx, body):
         dm = re.search(r"<pubDate>([\s\S]*?)</pubDate>", item)
         title = strip_tags(tm.group(1) if tm else "")
         link = html.unescape(lm.group(1)) if lm else ""
-        # url= is the last param and carries the raw target — take the rest greedily.
-        up = re.search(r"[?&]url=(.+)$", link)
+        # url= carries the percent-encoded target; trailing params (c=, mkt=) follow it.
+        up = re.search(r"[?&]url=([^&]+)", link)
         url = urllib.parse.unquote(up.group(1)) if up else link
         source = strip_tags(sm.group(1)) if sm else ""
         date = strip_tags(dm.group(1)) if dm else ""
@@ -523,14 +523,18 @@ def _parse_bing_news_rss(ctx, body):
         results.append({"title": title, "url": url,
                         "snippet": " · ".join(filter(None, [source, date]))})
     if not results:
+        # A region-restricted network gets the bing.com homepage (HTML) instead of the feed.
+        if not re.search(r"<rss[\s>]", body, re.IGNORECASE):
+            raise RuntimeError("bing news blocked: bing.com redirected the feed to an HTML page (region-restricted — use a proxy)")
         raise RuntimeError("no results parsed")
     return results
 
 
 def engine_bing_news(ctx):
     params = {"q": ctx["query"], "format": "rss"}
+    # setmkt=zh-CN redirects to the homepage even where Bing is reachable; zh-Hans serves the zh feed.
     if ctx["lang"] == "zh":
-        params["setmkt"] = "zh-CN"
+        params["setmkt"] = "zh-Hans"
     elif ctx["lang"] == "en":
         params["setmkt"] = "en-US"
     status, body = http_text("https://www.bing.com/news/search?" + urllib.parse.urlencode(params),

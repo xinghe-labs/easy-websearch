@@ -432,6 +432,9 @@ eq("cooldown: 429→rate_limit", classifyFailure(new Error("429 Too Many Request
 eq("cooldown: 401→auth", classifyFailure(new Error("HTTP 401 Unauthorized")), "auth");
 eq("cooldown: captcha→blocked", classifyFailure(new Error("captcha challenge")), "blocked");
 eq("cooldown: 超时→timeout", classifyFailure(new Error("connect ETIMEDOUT")), "timeout");
+// Windows sockets report connect errors as WinError codes (localized text, so
+// match the numeric code) — the twin of Node's ECONNREFUSED on Windows.
+eq("cooldown: WinError 10061→network", classifyFailure(new Error("<urlopen error [WinError 10061] 由于目标计算机积极拒绝，无法连接。>")), "network");
 eq("cooldown: 未知→unknown", classifyFailure(new Error("weird")), "unknown");
 // Chinese provider errors are the norm for bocha/metaso/baizhi — an invalid key
 // there must bench as auth, not as a 10-minute "unknown" retry loop.

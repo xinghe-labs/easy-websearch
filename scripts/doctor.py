@@ -133,6 +133,9 @@ def main() -> None:
               if s.strip() in ENGINES]
     ctx = {"query": "hello world", "n": 1, "days": 0, "lang": "",
            "timeout": args.timeout, "env": env}
+    # Probes for vertical engines the shared phrase cannot exercise: OSV's
+    # package lookup requires an ecosystem and "hello world" names none.
+    probe_queries = {"osv": "lodash npm"}
 
     proxy = (os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
              or os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or "")
@@ -240,13 +243,14 @@ def main() -> None:
             note = _missing_key_note(missing, flags, KEY_URLS)
             return {"engine": name, "status": "SKIP", "ms": 0, "note": note}
         t0 = time.time()
+        probe_ctx = {**ctx, "query": probe_queries[name]} if name in probe_queries else ctx
         try:
             if keys:
                 saved_keys = cooldown_state.get("__keys")
                 pool = cd.KeyPool(state=saved_keys.copy() if isinstance(saved_keys, dict) else None)
 
                 def attempt(credential, _index):
-                    return fn({**ctx, "env": {**env, key: credential}})
+                    return fn({**probe_ctx, "env": {**env, key: credential}})
 
                 outcome = cd.with_key_retry(keys, attempt, pool=pool)
                 if not outcome["ok"]:
@@ -256,7 +260,7 @@ def main() -> None:
                     raise outcome["error"]
                 results = outcome["value"]
             else:
-                results = fn(ctx)
+                results = fn(probe_ctx)
             note = f"{len(results)} result{'s' if len(results) != 1 else ''}"
             if backup:
                 note += " [backup]"

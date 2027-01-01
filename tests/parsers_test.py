@@ -116,10 +116,12 @@ eq("so360-mobile: jump?u decoded (card 2)", r[1]["url"], "https://second.example
 # ── bing news RSS ──
 r = _parse_bing_news_rss(CTX, snap("bing-news-rss.xml"))
 eq("bing-news: count", len(r), 2)
-eq("bing-news: url= param extracted + decoded", r[0]["url"], "https://www.msn.cn/zh-cn/技术/nvidia-rtx-5090")
+eq("bing-news: url= param extracted + decoded (trailing &c=&mkt= dropped)", r[0]["url"], "https://www.msn.cn/zh-cn/技术/nvidia-rtx-5090")
 eq("bing-news: CDATA title", r[0]["title"], "Nvidia 否认 RTX 5090 显卡停产")
 eq("bing-news: News:Source + pubDate snippet", r[0]["snippet"], "快科技 on MSN · Tue, 09 Nov 2026 08:00:00 GMT")
 eq("bing-news: plain item url", r[1]["url"], "https://www.investors.com/news/technology/nvidia-stock/")
+throws("bing-news: HTML page instead of RSS → blocked", lambda: _parse_bing_news_rss(CTX, "<!DOCTYPE html><html><body>Bing</body></html>"), "bing news blocked")
+throws("bing-news: empty RSS feed → no results parsed", lambda: _parse_bing_news_rss(CTX, '<rss version="2.0"><channel></channel></rss>'), "no results parsed")
 
 # ── empty pages fail with the canonical error ──
 throws("ddg-html: empty body", lambda: _parse_ddg_html(CTX, "<div></div>"), "no results parsed")

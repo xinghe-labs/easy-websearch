@@ -1,0 +1,12 @@
+{
+ "engine": "bingnews",
+ "query": "typescript satisfies operator",
+ "exchanges": [
+  {
+   "url": "https://www.bing.com/news/search?q=typescript+satisfies+operator&format=rss&setmkt=en-US",
+   "status": 200,
+   "body": "<?xml version=\"1.0\" encoding=\"utf-8\" ?><rss version=\"2.0\" xmlns:News=\"https://www.bing.com/news/search?q=typescript+satisfies+operator&amp;format=rss&amp;setmkt=en-US\"><channel><title>typescript satisfies operator - 必应资讯</title><link>https://www.bing.com/news/search?q=typescript+satisfies+operator&amp;format=rss&amp;setmkt=en-US</link><description>搜索结果</description><image><url>http://www.bing.com/rsslogo.gif</url><title>typescript satisfies operator</title><link>https://www.bing.com/news/search?q=typescript+satisfies+operator&amp;format=rss&amp;setmkt=en-US</link></image><copyright>版权所有 \\xc2\\xa9 2027 Microsoft。保留所有权利。除了出于个人、非商业目的在 RSS 聚合器中呈现 Bing 结果，不得以任何形式、任何目的使用、复制或分发这些 XML 结果。其他任何用途的使用都需要获得 Microsoft Corporation 明确的书面许可。您访问此网页或者以任何方式使用这些结果，即表明您同意遵守上述限制。</copyright><item><title>TypeScript 4.9 intros operator for finding coding mistakes</title><link>http://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;aid=&amp;tid=6b3775a0ae39458b983daa2656aa74e7&amp;url=https%3a%2f%2fwww.infoworld.com%2farticle%2f2336866%2ftypescript-49-intros-operator-for-finding-coding-mistakes.html&amp;c=15316520129815587835&amp;mkt=en-us</link><description>Microsoft’s TypeScript 4.9, a planned upgrade to the popular, strongly typed language that builds on JavaScript, is now available as a production release. The update features a satisfies operator that ...</description><pubDate>Wed, 16 Nov 2022 13:30:00 GMT</pubDate><News:Source>InfoWorld</News:Source></item></channel></rss>"
+  }
+ ],
+ "hits": 1
+}

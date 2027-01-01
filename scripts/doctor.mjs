@@ -76,6 +76,9 @@ const optIn = (process.env.EASY_WEB_SEARCH_ENGINES || "")
   .split(",").map((s) => s.trim()).filter(Boolean);
 
 const ctx = { query: "hello world", n: 1, days: 0, lang: "", timeout: timeoutMs, engines: "", json: false };
+// Probes for vertical engines the shared phrase cannot exercise: OSV's package
+// lookup requires an ecosystem and "hello world" names none.
+const PROBE_QUERIES = { osv: "lodash npm" };
 
 // --health-dir: record whether each engine's outgoing requests go direct or
 // through the proxy, so the published snapshot can show the route per engine.
@@ -217,13 +220,14 @@ const probeEngine = async (name) => {
     return { engine: name, status: "SKIP", ms: 0, note };
   }
   const t0 = Date.now();
+  const probeCtx = PROBE_QUERIES[name] ? { ...ctx, query: PROBE_QUERIES[name] } : ctx;
   try {
     const fn = typeof e === "function" ? e : e.fn;
     let results;
     if (keys.length) {
       const pool = new KeyPool({ state: { ...cooldownState.__keys } });
       const outcome = await withKeyRetry(keys, (credential) =>
-        fn({ ...ctx, env: { ...process.env, [key]: credential } }), { pool });
+        fn({ ...probeCtx, env: { ...process.env, [key]: credential } }), { pool });
       if (!outcome.ok) {
         if (outcome.tried.every((attempt) => attempt.skipped)) {
           return { engine: name, status: "SKIP", ms: Date.now() - t0,
@@ -232,7 +236,7 @@ const probeEngine = async (name) => {
         throw outcome.error;
       }
       results = outcome.value;
-    } else results = await fn(ctx);
+    } else results = await fn(probeCtx);
     return {
       engine: name, status: "OK", ms: Date.now() - t0,
       note: `${results.length} result${results.length === 1 ? "" : "s"}` +

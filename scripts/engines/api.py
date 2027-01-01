@@ -931,6 +931,9 @@ _OSV_ECOSYSTEMS = {
 _OSV_STOPWORDS = frozenset([
     "package", "packages", "vulnerability", "vulnerabilities", "advisory", "cve", "osv",
 ])
+# OSV's /v1/query rejects a package query with no ecosystem (HTTP 400 "invalid
+# query"), so a query that names none is asked against these and merged.
+_OSV_DEFAULT_ECOSYSTEMS = ["npm", "PyPI", "crates.io", "Go", "Maven"]
 
 
 def _osv_package_query(query):
@@ -988,16 +991,22 @@ def engine_osv(ctx):
     name, ecosystem = _osv_package_query(ctx.get("intl_query") or ctx["query"])
     if not name:
         raise RuntimeError("no package name in query")
-    pkg = {"name": name}
-    if ecosystem:
-        pkg["ecosystem"] = ecosystem
-    status, body = http_text(
-        "https://api.osv.dev/v1/query", method="POST",
-        headers={"content-type": "application/json", "accept": "application/json"},
-        data=json.dumps({"package": pkg}, separators=(",", ":")).encode(), timeout=ctx["timeout"])
-    if status != 200:
-        raise _http_body_error(status, body)
-    out = [h for h in (_osv_vuln_hit(v) for v in (parse_json(body).get("vulns") or [])) if h]
+    ecosystems = [ecosystem] if ecosystem else _OSV_DEFAULT_ECOSYSTEMS
+    out = []
+    seen = set()
+    for eco in ecosystems:
+        status, body = http_text(
+            "https://api.osv.dev/v1/query", method="POST",
+            headers={"content-type": "application/json", "accept": "application/json"},
+            data=json.dumps({"package": {"name": name, "ecosystem": eco}}, separators=(",", ":")).encode(),
+            timeout=ctx["timeout"])
+        if status != 200:
+            raise _http_body_error(status, body)
+        for v in parse_json(body).get("vulns") or []:
+            hit = _osv_vuln_hit(v)
+            if hit and hit["url"] not in seen:
+                seen.add(hit["url"])
+                out.append(hit)
     if not out:
         raise RuntimeError("no results parsed")
     return out[: ctx["n"]]

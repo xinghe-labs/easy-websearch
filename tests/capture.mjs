@@ -20,7 +20,10 @@ const OUT = join(dirname(fileURLToPath(import.meta.url)), "snapshots", "engines"
 mkdirSync(OUT,{  recursive: true });
 
 const QUERY = "typescript satisfies operator";
-const ctx ={  query: QUERY, n: 10, lang: "en", time: null, timeout: 15000, intlQuery: QUERY };
+// Engines whose result shape depends on the query: osv answers only a package
+// name paired with an ecosystem ("typescript satisfies operator" names none).
+const QUERY_OVERRIDES = { osv: "lodash npm" };
+const ctxFor = (query) => ({ query, n: 10, lang: "en", time: null, timeout: 15000, intlQuery: query });
 
 // Keyless engines only: a keyed engine recorded with a fake key stores a 401,
 // which proves nothing about its parser.
@@ -32,7 +35,7 @@ const TARGETS = process.argv.slice(2).length
      "pubmed", "huggingface",
      // Keyless vertical JSON APIs (auto tier).
      "mdn", "osv", "npm", "crates", "dockerhub", "devto", "zenodo", "doaj",
-     "archive", "googlenews",
+     "archive", "googlenews", "bingnews",
      // 2026-12 keyless batch (auto + backup).
      "bilibili", "gitlab", "gopkg", "maven", "nuget", "rubygems", "packagist",
      "cdnjs", "artifacthub", "europepmc", "openlibrary",
@@ -45,6 +48,8 @@ for (const name of TARGETS) {
   const needsKey = typeof entry === "object" && entry.key && !process.env[entry.key];
   if (needsKey){  console.log(`  skip${name}: needs${entry.key}`); skipped++; continue; }
   const fn = typeof entry === "function" ? entry : entry.fn;
+  const query = QUERY_OVERRIDES[name] || QUERY;
+  const ctx = ctxFor(query);
 
   // Some engines need two calls (search, then a detail fetch). Record them all
   // in order; the replay serves them back in the same order.
@@ -59,7 +64,7 @@ for (const name of TARGETS) {
     const hits = await fn(ctx);
     if (captured.length) {
       writeFileSync(join(OUT, name + ".json"), JSON.stringify({
-        engine: name, query: QUERY, exchanges: captured, hits: hits.length,
+        engine: name, query, exchanges: captured, hits: hits.length,
       }, null, 1));
       recorded++;
       console.log(`  ok  ${name}:${hits.length} hits,${captured.length} request(s), ${captured.reduce((a, e) => a + e.body.length, 0)} bytes`);
@@ -72,7 +77,7 @@ for (const name of TARGETS) {
       // A recorded error response is worth keeping: it is the regression that
       // says "this engine must not mistake a captcha page for empty results".
       writeFileSync(join(OUT, name + ".json"), JSON.stringify({
-        engine: name, query: QUERY, exchanges: captured, expected_error: err.message,
+        engine: name, query, exchanges: captured, expected_error: err.message,
       }, null, 1));
       recorded++;
       console.log(`  err ${name}:${err.message.slice(0, 70)} (response kept)`);

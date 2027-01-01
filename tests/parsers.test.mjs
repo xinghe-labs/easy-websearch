@@ -93,10 +93,12 @@ function throws(name, fn, msgPart) {
 {
   const r = parseBingNewsRss(ctx, snap("bing-news-rss.xml"));
   eq("bing-news: count", r.length, 2);
-  eq("bing-news: url= param extracted + decoded", r[0].url, "https://www.msn.cn/zh-cn/技术/nvidia-rtx-5090");
+  eq("bing-news: url= param extracted + decoded (trailing &c=&mkt= dropped)", r[0].url, "https://www.msn.cn/zh-cn/技术/nvidia-rtx-5090");
   eq("bing-news: CDATA title", r[0].title, "Nvidia 否认 RTX 5090 显卡停产");
   eq("bing-news: News:Source + pubDate snippet", r[0].snippet, "快科技 on MSN · Tue, 09 Nov 2026 08:00:00 GMT");
   eq("bing-news: plain item url", r[1].url, "https://www.investors.com/news/technology/nvidia-stock/");
+  throws("bing-news: HTML page instead of RSS → blocked", () => parseBingNewsRss(ctx, "<!DOCTYPE html><html><body>Bing</body></html>"), "bing news blocked");
+  throws("bing-news: empty RSS feed → no results parsed", () => parseBingNewsRss(ctx, "<rss version=\"2.0\"><channel></channel></rss>"), "no results parsed");
 }
 // ── empty pages fail with the canonical error ──
 throws("ddg-html: empty body", () => parseDdgHtml(ctx, "<div></div>"), "no results parsed");

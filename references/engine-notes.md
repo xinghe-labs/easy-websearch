@@ -135,6 +135,16 @@ The remaining opt-in backups are `anysearch`, `contextdev`, `scaff`, `shenma`.
 `ddg` keeps its pool slot and timeout policy (its failures are network-specific;
 tightening timeouts is a separate decision). The `--fast` pool is unchanged.
 
+## Bing News and OSV fixes (2027-01-01)
+
+Two fixes from the 2026-12-31 benchmark / health snapshot, verified live:
+
+| Issue | Finding | Fix |
+|---|---|---|
+| bingnews `no results parsed` (bench 0/5, doctor WARN) | From a mainland-China network without a proxy, `www.bing.com/news/search?…&format=rss` 302s to `cn.bing.com/news/search` → `cn.bing.com/` homepage (HTML, 200, 0 `<item>`). Through the local proxy (7890) the RSS feed answers normally. Separately, `setmkt=zh-CN` redirects to the homepage even via proxy, while `setmkt=zh-Hans` returns 11 zh items. | Parser: HTML body without `<rss` now raises `bing news blocked: bing.com redirected the feed to an HTML page (region-restricted — use a proxy)` (BLOCKED kind → doctor WARN), empty `<rss>` still says `no results parsed`. `setmkt` zh value is `zh-Hans`. |
+| bingnews URLs carry trailing junk | Live 2027-01-01 feed: `url=` is **not** the last param — `&c=…&mkt=en-sg` follow it, so the old greedy `url=(.+)$` swallowed them into the decoded URL (e.g. `…/6745676&c=5221223949685018928&mkt=en-sg`). | Both runtimes now take `url=([^&]+)`; parser fixture covers a link with trailing params. Snapshot `tests/snapshots/engines/bingnews.json` recorded via proxy. |
+| doctor osv FAIL `HTTP 400: invalid query` | OSV `/v1/query` requires an `ecosystem` for package-name queries: `{"package":{"name":"lodash"}}` → 400 `invalid query`; `{"package":{"name":"lodash","ecosystem":"npm"}}` → 200, 10 vulns. The shared probe phrase `hello world` names no ecosystem, and the old fake snapshot (hand-written 200 for `typescript satisfies operator`) hid that every ecosystem-less query failed. | Engine: when the query names no ecosystem, ask npm, PyPI, crates.io, Go, Maven in order and merge/dedupe by URL (named ecosystem still = one request). Doctor: `osv` probes with `lodash npm`. Snapshot `osv.json` re-recorded live (10 hits, 43 KB). |
+
 ## Related notes
 
 - [Cookie jar, WAF sensitivity and endpoint rotation](engine-notes-cookies.md) — cookie jar, WAF addendum, endpoint rotation, Wikipedia boundary.
