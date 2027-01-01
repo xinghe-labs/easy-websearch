@@ -2,10 +2,10 @@
 
 数字口径规则（先看这里再复制）：
 
-- GitHub / skills.sh（跟仓库 main 走）：**99 引擎** = 9 always + 36 on intent
-  + 7 opt-in + 45 need a key + 2 self-hosted
+- GitHub / skills.sh（跟仓库 main 走）：**98 引擎** = 11 always + 36 on intent
+  + 4 opt-in + 45 need a key + 2 self-hosted
 - npm / MCP Registry（跟已发布包走）：0.2.7 = **84 引擎** = 9 + 25 + 3 + 45 + 2；
-  下一次发版后与 main 一致（99）
+  下一次发版后与 main 一致（98）
 
 两组数字均用 `scripts/engines/catalog.json` 按 `engineTier()` 逐条统计得出
 （2027-01-01 复核）。
@@ -16,7 +16,7 @@ Zero-config multi-engine web search, page reader, and deep research for AI agent
 
 ## 短描述（目录卡片）
 
-Multi-engine web search for AI agents: 99 engines (9 keyless out of the box),
+Multi-engine web search for AI agents: 98 engines (11 keyless out of the box),
 RRF fusion, a URL→Markdown page reader, deep-research packs, and a doctor
 self-check. Node or Python, zero dependencies.
 
@@ -24,9 +24,9 @@ self-check. Node or Python, zero dependencies.
 
 easy-websearch gives AI agents a web search stack with no configuration:
 
-- 99 search engines in one catalog — 9 keyless by default, 36 keyless
+- 98 search engines in one catalog — 11 keyless by default, 36 keyless
   verticals on intent, 45 bring-your-own-key, 2 self-hosted
-  (SearXNG / NineRouter), 7 opt-in. Chinese sources included (Baidu, Sogou,
+  (SearXNG / NineRouter), 4 opt-in. Chinese sources included (Baidu, Sogou,
   360, Bilibili, Zhihu…).
 - Reciprocal Rank Fusion across engines, per-hit attribution, per-engine
   cooldowns.
@@ -42,7 +42,7 @@ easy-websearch gives AI agents a web search stack with no configuration:
 
 ## 中文短描述
 
-给 AI agent 的多引擎网页搜索：99 个引擎（9 个免密钥开箱即用）、RRF 融合、
+给 AI agent 的多引擎网页搜索：98 个引擎（11 个免密钥开箱即用）、RRF 融合、
 URL 转 Markdown 页面阅读、深度研究报告、doctor 自检；Node / Python 双实现，
 零外部依赖。
 

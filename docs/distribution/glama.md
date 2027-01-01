@@ -37,7 +37,7 @@ schema 只要求 `maintainers`：GitHub 用户名数组（unique），每项对�
 - [ ] 合并仓库根 `glama.json`（4 行文件，无构建影响；本阶段只备草稿）
 - [ ] 登录 glama.ai（GitHub 账号 `xinghe-labs`）→ Claim
 - [ ] 认领后核对 listing 描述与数字口径（用 copy.md；npm 0.2.7 是 84 引擎，
-      main 是 99，跟 Glama 抓到的默认分支一致）
+      main 是 98，跟 Glama 抓到的默认分支一致）
 - [ ] 可选：配 Docker 镜像（仓库有 `server.mjs` 入口，可直接 `node server.mjs`）
 
 ## 出处

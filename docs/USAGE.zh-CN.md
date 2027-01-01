@@ -2,7 +2,7 @@
 
 [English](USAGE.md) | 简体中文
 
-> 一份从 0 到上手的完整使用指南，涵盖 **一键部署 · Agent Skill · MCP 服务 · CLI 命令行 · 常见实战场景 · 跨系统与排错**。零第三方依赖，9 个免 Key 引擎开箱即用。
+> 一份从 0 到上手的完整使用指南，涵盖 **一键部署 · Agent Skill · MCP 服务 · CLI 命令行 · 常见实战场景 · 跨系统与排错**。零第三方依赖，11 个免 Key 引擎开箱即用。
 
 ---
 
@@ -210,7 +210,7 @@ easy-websearch research "PostgreSQL pgvector vs Qdrant vs Milvus" \
 
 ## 5. 可选升级：配置 API Key（完全按需）
 
-零 Key 默认已有 **9 个通用引擎 + 36 个按意图唤醒的垂直引擎**。如果需要更高稳定性或额度，任意配置以下环境变量即自动生效，且支持逗号分隔多 Key 自动轮转：
+零 Key 默认已有 **11 个通用引擎 + 36 个按意图唤醒的垂直引擎**。如果需要更高稳定性或额度，任意配置以下环境变量即自动生效，且支持逗号分隔多 Key 自动轮转：
 
 ```bash
 export BRAVE_API_KEY="key1,key2"
@@ -220,7 +220,7 @@ export BOCHA_API_KEY="..."
 export SEARXNG_BASE_URL="http://localhost:8080"
 ```
 
-全部 99 个引擎明细见 [references/providers.md](../references/providers.md)。
+全部 98 个引擎明细见 [references/providers.md](../references/providers.md)。
 
 ---
 

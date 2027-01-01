@@ -128,8 +128,7 @@
   },
   "keenable": {
     "key": "KEENABLE_API_KEY",
-    "optionalKey": true,
-    "backup": true
+    "optionalKey": true
   },
   "kimi": {
     "key": "MOONSHOT_API_KEY"
@@ -241,9 +240,6 @@
     "key": "SOFYA_API_KEY"
   },
   "sogouweb": {},
-  "sogouweixin": {
-    "backup": true
-  },
   "stackexchange": {
     "auto": true
   },
@@ -256,9 +252,7 @@
   "tinyfish": {
     "key": "TINYFISH_API_KEY"
   },
-  "toutiao": {
-    "backup": true
-  },
+  "toutiao": {},
   "valyu": {
     "key": "VALYU_API_KEY"
   },

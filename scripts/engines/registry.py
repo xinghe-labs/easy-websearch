@@ -80,7 +80,6 @@ from .scrape import (
     engine_shenma,
     engine_so360,
     engine_sogou_web,
-    engine_sogou_weixin,
     engine_toutiao,
 )
 
@@ -130,7 +129,7 @@ _ENGINE_FNS = {
     "baidu": engine_baidu,
     "sogouweb": engine_sogou_web,
     "so360": engine_so360,
-    "sogouweixin": engine_sogou_weixin,
+    "toutiao": engine_toutiao,
     "anysearch": engine_anysearch,
     "keenable": engine_keenable,
     # Keyless vertical APIs (official JSON endpoints, auto tier).
@@ -159,7 +158,6 @@ _ENGINE_FNS = {
     "scaff": engine_scaff,
     "contextdev": engine_contextdev,
     "shenma": engine_shenma,
-    "toutiao": engine_toutiao,
 }
 # Key-gated providers live in their own module to keep this file navigable.
 _EXTRA = build_extra_engines(http_text, parse_json)
@@ -312,7 +310,7 @@ def available_engines(filter_str, env):
 
     engines = [name for name in ENGINES
                if engine_tier(name) not in ("on intent", "opt-in") and _engine_usable(name, env)]
-    # Opt-in backups via env (comma-separated), e.g. EASY_WEB_SEARCH_ENGINES=anysearch,keenable
+    # Opt-in backups via env (comma-separated), e.g. EASY_WEB_SEARCH_ENGINES=anysearch,shenma
     opt_in = [s.strip() for s in os.environ.get(BACKUP_ENGINES_ENV, "").split(",")
               if s.strip() in ENGINES and "backup" in ENGINES[s.strip()][2]]
     for name in opt_in:

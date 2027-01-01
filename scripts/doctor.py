@@ -315,7 +315,7 @@ def main() -> None:
                 r["status"] = "WARN"
     failed = [r for r in rows if r["status"] == "FAIL"]
     warned = [r for r in rows if r["status"] == "WARN"]
-    scrape_failed = [r for r in failed if r["engine"] in ("ddg", "bing", "baidu", "sogouweb", "so360", "sogouweixin")]
+    scrape_failed = [r for r in failed if r["engine"] in ("ddg", "bing", "baidu", "sogouweb", "so360")]
     proxy_hint = []
     if proxy and len(scrape_failed) >= 2:
         proxy_hint = [

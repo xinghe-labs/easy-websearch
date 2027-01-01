@@ -425,39 +425,6 @@ async function engineSo360(ctx) {
   }
   throw lastErr;
 }
-async function engineSogouWeixin(ctx) {
-  const params = new URLSearchParams({ type: "2", query: ctx.query });
-  const { status, body, retryAfterMs } = await fetchText("https://weixin.sogou.com/weixin?" + params.toString(), {
-    timeout: ctx.timeout,
-    headers: { referer: "https://weixin.sogou.com/" },
-  });
-  if (status !== 200) throw httpStatusError(status, retryAfterMs);
-  if (!String(body).trim()) {
-    // 200 with a 0-byte body: the endpoint answers but serves nothing without a
-    // session cookie. "no results parsed" would blame our parser for it.
-    throw new Error("empty response (0 bytes) — weixin.sogou.com needs a session cookie");
-  }
-  if (/antispider|验证码|seccode/i.test(body)) {
-    throw new Error("sogou anti-bot page (captcha) — retry later");
-  }
-  const results = [];
-  const re = /<h3>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
-  for (const m of body.matchAll(re)) {
-    if (results.length >= ctx.n * 2) break;
-    const title = stripTags(m[2]);
-    if (!title) continue;
-    results.push({ title, url: decodeEntities(m[1]), snippet: "" });
-  }
-  if (results.length === 0) {
-    // Layout changed: try a generic anchor harvest before declaring
-    // failure — "no results parsed" also earns the engine a cooldown.
-    results.push(...genericSerpHits(body, { ignoreHosts: ["sogou.com", "sogoucdn.com"], base: "https://weixin.sogou.com" }));
-  }
-  if (results.length === 0) throw new Error("no results parsed");
-  const urls = await resolveSogouLinks(results.slice(0, ctx.n).map((r) => r.url), ctx.timeout);
-  results.slice(0, ctx.n).forEach((r, i) => { r.url = urls[i]; });
-  return results.slice(0, ctx.n);
-}
 function parseBingNewsRss(ctx, body) {
   const results = [];
   const itemRe = /<item>([\s\S]*?)<\/item>/g;
@@ -611,7 +578,7 @@ async function engineToutiao(ctx) {
 }
 
 export {
-  engineDDG, engineBing, engineBaidu, engineSogouWeb, engineSo360, engineSogouWeixin,
+  engineDDG, engineBing, engineBaidu, engineSogouWeb, engineSo360,
   engineBingNews, engineGoogleNews, engineShenma, engineToutiao,
   // parsers, tested against tests/snapshots/ in both runtimes
   parseDdgHtml, parseDdgLite, parseBingResults, parseBingRss, parseBaiduResults,

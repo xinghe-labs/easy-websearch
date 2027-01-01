@@ -28,11 +28,11 @@
 
 | 载体 | 引擎数 | always | on intent | opt-in | need a key | self-hosted |
 |---|---|---|---|---|---|---|
-| main（GitHub / skills.sh 跟这个） | 99 | 9 | 36 | 7 | 45 | 2 |
+| main（GitHub / skills.sh 跟这个） | 98 | 11 | 36 | 4 | 45 | 2 |
 | npm 0.2.7（MCP Registry 当前已发布版本） | 84 | 9 | 25 | 3 | 45 | 2 |
 
 来源：`scripts/engines/catalog.json` 按 `engineTier()` 逻辑逐条统计（2027-01-01
-复核）；npm 侧用 0.2.7 tarball 内的 catalog 统计。下一次发版后两边一致（99）。
+复核）；npm 侧用 0.2.7 tarball 内的 catalog 统计。下一次发版后两边一致（98）。
 
 ## 维护者动作清单（全部需要人工执行，按依赖排序）
 

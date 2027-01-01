@@ -13,7 +13,7 @@ import{  buildExtraEngines } from "../extra-engines.mjs";
 import{  fetchText, parseJson } from "../http.mjs";
 import { resolveKeys } from "../cooldown.mjs";
 import {
-  engineDDG, engineBing, engineBaidu, engineSogouWeb, engineSo360, engineSogouWeixin,
+  engineDDG, engineBing, engineBaidu, engineSogouWeb, engineSo360,
   engineBingNews, engineGoogleNews, engineShenma, engineToutiao,
 } from "./scrape.mjs";
 import {
@@ -38,6 +38,7 @@ const BASE_FNS = {
   baidu: engineBaidu,
   sogouweb: engineSogouWeb,
   so360: engineSo360,
+  toutiao: engineToutiao,
   degoog: engineDegoog,
   examcp: engineExaMcp,
   parallelmcp: engineParallelMcp,
@@ -74,7 +75,6 @@ const BASE_FNS = {
   huggingface: engineHuggingFace,
   anysearch: engineAnysearch,
   keenable: engineKeenable,
-  sogouweixin: engineSogouWeixin,
   // Keyless vertical APIs (official JSON endpoints, auto tier).
   mdn: engineMdn,
   osv: engineOsv,
@@ -101,7 +101,6 @@ const BASE_FNS = {
   scaff: engineScaff,
   contextdev: engineContextdev,
   shenma: engineShenma,
-  toutiao: engineToutiao,
 };
 
 const CATALOG_URL = new URL("./catalog.json", import.meta.url);
@@ -198,7 +197,7 @@ function availableEngines(filter) {
     return filter.split(",").map((s) => s.trim()).filter((name) => !!ENGINES[name]);
   }
   const engines = Object.keys(ENGINES).filter(isDefaultPoolEngine);
-  // Opt-in backups via env (comma-separated), e.g. EASY_WEB_SEARCH_ENGINES=anysearch,keenable
+  // Opt-in backups via env (comma-separated), e.g. EASY_WEB_SEARCH_ENGINES=anysearch,shenma
   const optIn = (process.env[BACKUP_ENGINES_ENV] || "")
     .split(",").map((s) => s.trim()).filter((name) => ENGINES[name] && ENGINES[name].backup);
   for (const name of optIn) if (!engines.includes(name)) engines.push(name);

@@ -20,7 +20,7 @@ python3 scripts/search.py "query" [options]
 | `--site example.com` | restrict to domain (repeatable) |
 | `--exclude-site foo.com` | exclude domain (repeatable) |
 | `--lang zh` | language/region boost: `zh` or `en` — and on `yandex` it selects the market (`ru`/`tr`/`kk`/`be`/`uz`) |
-| `--engine ddg,bing` | restrict/enable engines (backups `anysearch`,`keenable` need this or `EASY_WEB_SEARCH_ENGINES`) |
+| `--engine ddg,bing` | restrict/enable engines (backups `anysearch`,`contextdev`,`scaff`,`shenma` need this or `EASY_WEB_SEARCH_ENGINES`) |
 | `--fast` | use a smaller default pool and return completed results at a 4-second search deadline |
 | `--timeout 8` | per-**attempt** timeout in seconds; engines that rotate endpoint variants (bing, baidu, so360) can take a multiple of this before they give up |
 | `--direct` | bypass the proxy for every engine (`EASY_WEB_SEARCH_DIRECT=1` does the same for the session). Use it when doctor reports several scrape engines failing behind a proxy |
@@ -29,13 +29,13 @@ python3 scripts/search.py "query" [options]
 | `--json` | machine-readable output (use this for further processing) |
 
 `--engine` **replaces** the default set (it does not add to it), so name every
-engine you want. Backups (`anysearch`, `keenable`, `sogouweixin`) only run
+engine you want. Backups (`anysearch`, `contextdev`, `scaff`, `shenma`) only run
 when named or enabled via `EASY_WEB_SEARCH_ENGINES`.
 
 The default pool is general web only, queried concurrently on every call:
-`ddg bing baidu sogouweb so360 examcp parallelmcp degoog searxng mwmbl`.
+`ddg bing baidu sogouweb so360 examcp parallelmcp degoog toutiao keenable searxng mwmbl`.
 `searxng` joins only when `SEARXNG_BASE_URL` is configured, so out of the box
-this is 9 keyless engines.
+this is 11 keyless engines.
 
 `--json` includes per-engine status (`{name, ok, count, ms, error, kind}`) and
 `confidence: {level, score, notes}`. Fast search returns immediately when all

@@ -501,38 +501,6 @@ def engine_so360(ctx):
     raise last_err
 
 
-def engine_sogou_weixin(ctx):
-    params = {"type": "2", "query": ctx["query"]}
-    status, body = http_text("https://weixin.sogou.com/weixin?" + urllib.parse.urlencode(params),
-                             timeout=ctx["timeout"], direct=True,
-                             headers={"referer": "https://weixin.sogou.com/"})
-    if status != 200:
-        raise RuntimeError(f"HTTP {status}")
-    if not body.strip():
-        # 200 with a 0-byte body: the endpoint answers but serves nothing without
-        # a session cookie. "no results parsed" would blame our parser for it.
-        raise RuntimeError("empty response (0 bytes) — weixin.sogou.com needs a session cookie")
-    if re.search(r"antispider|验证码|seccode", body, re.IGNORECASE):
-        raise RuntimeError("sogou anti-bot page (captcha) — retry later")
-    results = []
-    for m in re.finditer(r'<h3>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>', body):
-        title = strip_tags(m.group(2))
-        if not title:
-            continue
-        results.append({"title": title, "url": html.unescape(m.group(1)), "snippet": ""})
-    if not results:
-        # Layout changed: try a generic anchor harvest before
-        # declaring failure — it also earns the engine a cooldown.
-        results = serp_fallback.generic_serp_hits(
-            body, ignore_hosts=("sogou.com", "sogoucdn.com",), base="https://weixin.sogou.com")
-        raise RuntimeError("no results parsed")
-    urls = _resolve_sogou_links([r["url"] for r in results[: ctx["n"]]], ctx["timeout"],
-                                base="https://weixin.sogou.com")
-    for r, u in zip(results[: ctx["n"]], urls):
-        r["url"] = u
-    return results[: ctx["n"]]
-
-
 def _parse_bing_news_rss(ctx, body):
     results = []
     for m in re.finditer(r"<item>([\s\S]*?)</item>", body):

@@ -44,9 +44,9 @@ const TOOLS = [
     name: "web_search",
     description:
       "Multi-engine web search with Reciprocal Rank Fusion. Queries available " +
-      `engines in parallel from a catalogue of ${Object.keys(ENGINES).length}. 9 keyless engines out of the box ` +
+      `engines in parallel from a catalogue of ${Object.keys(ENGINES).length}. 11 keyless engines out of the box ` +
       "(DuckDuckGo, Bing, Baidu, Sogou, 360, Mwmbl, Degoog, Exa MCP, Parallel " +
-      "MCP), plus searxng when SEARXNG_BASE_URL is set and keyed providers " +
+      "MCP, Toutiao, Keenable), plus searxng when SEARXNG_BASE_URL is set and keyed providers " +
       "when their key is configured. Returns ranked results with per-engine " +
       "attribution. Works with zero API keys.",
     inputSchema: {

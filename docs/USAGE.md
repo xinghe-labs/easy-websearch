@@ -2,7 +2,7 @@
 
 English | [简体中文](USAGE.zh-CN.md)
 
-> End-to-end guide covering **one-command deploy, Agent Skill, MCP server, CLI recipes, optional keys, and troubleshooting**. Zero npm/pip dependencies — 9 keyless engines work out of the box.
+> End-to-end guide covering **one-command deploy, Agent Skill, MCP server, CLI recipes, optional keys, and troubleshooting**. Zero npm/pip dependencies — 11 keyless engines work out of the box.
 
 ---
 
@@ -199,7 +199,7 @@ Create `~/.config/easy-websearch/config.json` (or `$XDG_CONFIG_HOME/easy-websear
 
 ## 5. Optional API Keys & Diagnostics
 
-Zero API keys are required for the 9 keyless default engines + 36 intent-routed verticals. Adding any key upgrades the pool automatically (comma-separated multi-key rotation supported; see [references/providers.md](../references/providers.md)):
+Zero API keys are required for the 11 keyless default engines + 36 intent-routed verticals. Adding any key upgrades the pool automatically (comma-separated multi-key rotation supported; see [references/providers.md](../references/providers.md)):
 
 ```bash
 export BRAVE_API_KEY="key1,key2"

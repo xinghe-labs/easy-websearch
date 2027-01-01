@@ -297,7 +297,7 @@ if (!strict) {
 const failed = rows.filter((r) => r.status === "FAIL");
 const warned = rows.filter((r) => r.status === "WARN");
 const proxy = proxyEnv;
-const SCRAPE = ["ddg", "bing", "baidu", "sogouweb", "so360", "sogouweixin"];
+const SCRAPE = ["ddg", "bing", "baidu", "sogouweb", "so360"];
 const scrapeFailed = failed.filter((r) => SCRAPE.includes(r.engine));
 const proxyHint = (proxy && scrapeFailed.length >= 2)
   ? [`hint: ${scrapeFailed.length} scrape engines failed while a proxy is active —`,

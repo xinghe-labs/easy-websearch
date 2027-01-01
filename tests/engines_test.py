@@ -53,8 +53,6 @@ def check_scrape_result_links():
          "https://www.so.com/link?m=abc123"),
         (scrape.engine_sogou_web, "https://www.sogou.com/web?query=test", sogou_html,
          "https://www.sogou.com/link?url=wrapped"),
-        (scrape.engine_sogou_weixin, "https://weixin.sogou.com/weixin?type=2&query=test", sogou_html,
-         "https://weixin.sogou.com/link?url=wrapped"),
     )
 
     # Python 3.9 zip rejects keyword arguments. Exercise that contract on newer

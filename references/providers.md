@@ -46,16 +46,17 @@ export KEENABLE_API_KEY=...   # optional; anonymous works with lower limits
 export S2_API_KEY=...         # optional; https://www.semanticscholar.org/product/api (lifts 429s)
 ```
 
-Keyless backup engines (anysearch, keenable, sogouweixin, shenma, toutiao,
-scaff, contextdev) are OFF by default.
-Opt in per-run with `--engine sogouweixin` (WeChat articles — great for Chinese
-tech content) or for the session with
-`export EASY_WEB_SEARCH_ENGINES=sogouweixin`.
+Keyless backup engines (anysearch, shenma, scaff, contextdev) are OFF by
+default.
+Opt in per-run with `--engine shenma` or for the session with
+`export EASY_WEB_SEARCH_ENGINES=shenma`. `toutiao` and `keenable` are in the
+default pool (promoted 2027-01-01; see
+[engine-notes.md](engine-notes.md#pool-adjustment-2027-01-01)).
 
 Chinese queries get baidu in the default pool (no key) — plus bocha/metaso
 when configured.
 
-## Provider catalogue (99 engines)
+## Provider catalogue (98 engines)
 
 Beyond the keys above, more providers are wired and dormant until their key
 exists. `doctor` lists each one as `SKIP … get it: <url>`, and `--engine <name>`
@@ -79,7 +80,7 @@ page to send you to.
 | Developer & package APIs, **keyless** | `mdn` (MDN Web Docs), `osv` (OSV.dev CVE & package advisories), `npm` (npm Registry), `crates` (crates.io), `dockerhub` (Docker Hub), `devto` (Dev.to articles), `gitlab` (GitLab projects), `gopkg` (pkg.go.dev), `maven` (Maven Central; index dates shown, exact artifact names first), `nuget` (NuGet), `rubygems` (RubyGems), `packagist` (Packagist), `cdnjs` (cdnjs libraries; exact names first), `artifacthub` (Artifact Hub Helm/OLM packages) — auto tier, no key |
 | News, open science & archives, **keyless** | `googlenews` (Google News RSS), `doaj` (DOAJ open-access journals), `europepmc` (Europe PMC biomedical literature), `zenodo` (Zenodo datasets & preprints), `openlibrary` (Open Library books), `archive` (Internet Archive) — auto tier, no key |
 | Video, **keyless** | `bilibili` (Bilibili videos; direct-only, single attempt, ≥15 min cooldown after HTTP 412 risk control) — auto tier, no key |
-| Keyless SERP backups (opt-in) | `shenma` (Shenma mobile), `toutiao` (Toutiao search), `scaff` (Scaff Search, English queries only, adult hosts filtered), `contextdev` (context.dev) — off by default, `--engine <name>` or `EASY_WEB_SEARCH_ENGINES` |
+| Keyless SERP backups (opt-in) | `shenma` (Shenma mobile), `scaff` (Scaff Search, English queries only, adult hosts filtered), `contextdev` (context.dev) — off by default, `--engine <name>` or `EASY_WEB_SEARCH_ENGINES` |
 | Self-hosted | `searxng` (SEARXNG_BASE_URL), `ninerouter` (NINEROUTER_BASE_URL) — endpoint, not a key |
 | Account-scoped | `cloudflare` (CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID), `brightdata` (BRIGHTDATA_API_KEY + BRIGHTDATA_ZONE) |
 

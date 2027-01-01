@@ -51,11 +51,16 @@ if (d.engines.some(e => e.name !== 'bing')) process.exit(1);"; check "--engine b
 node scripts/search.mjs "kubernetes" -n 3 --engine ddg,bing --json 2>/dev/null | json "
 if (!d.engines.some(e => e.ok)) process.exit(1);"; check "multi-engine at least one ok" $?
 
-# --- backup engines: excluded by default, opt-in works ---
+# --- backup engines: excluded by default; promoted engines are in the default set ---
 node scripts/search.mjs "webgpu" -n 1 --json 2>/dev/null | json "
 const names = d.engines.map(e => e.name);
-if (names.includes('anysearch') || names.includes('keenable') || names.includes('sogouweixin')) process.exit(1);"
-check "backups excluded from default set" $?
+for (const b of ['anysearch', 'contextdev', 'scaff', 'shenma']) {
+  if (names.includes(b)) process.exit(1);
+}
+for (const dflt of ['toutiao', 'keenable']) {
+  if (!names.includes(dflt)) process.exit(1);
+}"
+check "backups excluded from default set (toutiao/keenable included)" $?
 
 # --- baidu in default pool; searxng only when SEARXNG_BASE_URL is configured ---
 node scripts/search.mjs "webgpu" -n 1 --json 2>/dev/null | json "
@@ -211,14 +216,13 @@ fi
 node scripts/doctor.mjs 2>/dev/null | grep -q 'BRAVE_API_KEY not set — get it: brave.com/search/api'
 check "doctor SKIP rows show key signup links" $?
 
-EASY_WEB_SEARCH_ENGINES=keenable node scripts/search.mjs "webgpu" -n 1 --json 2>/dev/null | json "
-if (!d.engines.map(e => e.name).includes('keenable')) process.exit(1);"
-check "env opt-in enables keenable" $?
+EASY_WEB_SEARCH_ENGINES=shenma node scripts/search.mjs "webgpu" -n 1 --json 2>/dev/null | json "
+if (!d.engines.map(e => e.name).includes('shenma')) process.exit(1);"
+check "env opt-in enables shenma" $?
 
-# Backup engines are keyless and share a small anonymous quota, so a 429, a
-# 402 "quota exhausted" or an anti-bot page here means "rate-limited", not "the
-# flag is broken". Assert the engine is selectable and returns a structured
-# status either way.
+# Keyless engines with small anonymous quotas: a 429, a 402 "quota exhausted"
+# or an anti-bot page here means "rate-limited", not "the flag is broken".
+# Assert the engine is selectable and returns a structured status either way.
 for eng in anysearch keenable; do
   node scripts/search.mjs "webgpu tutorial" -n 2 --engine "$eng" --json 2>/dev/null | json "
 const e = d.engines.find(x => x.name === '$eng');

@@ -15,12 +15,12 @@
 
 **Zero-dependency multi-engine web search, Markdown page reader, and deep-research evidence collector for AI coding agents — shipped as an Agent Skill, stdio MCP server, and CLI in one package.**
 
-- **Works with zero API keys**: **99 engines** catalogued, with **9 keyless search engines** on by default (`ddg`, `bing`, `baidu`, `sogouweb`, `so360`, `mwmbl`, `degoog`, `examcp`, `parallelmcp`) plus **36 keyless vertical engines** activated automatically on matching intent (GitHub, GitLab, DeepWiki, Context7, MDN, OSV, npm, crates.io, pkg.go.dev, Maven Central, NuGet, RubyGems, Packagist, Docker Hub, Dev.to, cdnjs, Artifact Hub, arXiv, Crossref/DOI, OpenAlex, PubMed, Europe PMC, Semantic Scholar, DOAJ, Zenodo, Internet Archive, Open Library, Bilibili, Wikipedia, Stack Exchange, HN, HuggingFace, Juejin, CSDN, Bing News, Google News).
+- **Works with zero API keys**: **98 engines** catalogued, with **11 keyless search engines** on by default (`ddg`, `bing`, `baidu`, `sogouweb`, `so360`, `mwmbl`, `degoog`, `examcp`, `parallelmcp`, `toutiao`, `keenable`) plus **36 keyless vertical engines** activated automatically on matching intent (GitHub, GitLab, DeepWiki, Context7, MDN, OSV, npm, crates.io, pkg.go.dev, Maven Central, NuGet, RubyGems, Packagist, Docker Hub, Dev.to, cdnjs, Artifact Hub, arXiv, Crossref/DOI, OpenAlex, PubMed, Europe PMC, Semantic Scholar, DOAJ, Zenodo, Internet Archive, Open Library, Bilibili, Wikipedia, Stack Exchange, HN, HuggingFace, Juejin, CSDN, Bing News, Google News).
 - **One-command deploy**: auto-detects and wires **Claude Code, Claude Desktop, Cursor, Codex CLI, OpenCode, Gemini CLI, and DeepSeek Harness (DSH)** (with `.bak` backups and `--uninstall` rollback).
 - **Zero npm/pip dependencies**: dual stdlib implementations in **Node ≥18** and **Python ≥3.9**, CI-tested on **Linux, macOS, and Windows**.
 
 ```text
-query ──► [ 9 keyless defaults: ddg · bing · baidu · sogou · 360 · mwmbl · degoog · examcp · parallelmcp ]
+query ──► [ 11 keyless defaults: ddg · bing · baidu · sogou · 360 · mwmbl · degoog · examcp · parallelmcp · toutiao · keenable ]
       ├──► [ + intent verticals: github · deepwiki · arxiv · crossref · openalex · wikipedia · juejin · csdn … ]
       ├──► [ + optional keys / self-hosted: brave · tavily · serper · exa · firecrawl · bocha · searxng … ]
                     │
@@ -62,7 +62,7 @@ easy-websearch.cmd setup --list     # preview detected dirs & MCP clients (zero 
 easy-websearch.cmd setup --all      # install Skill + register MCP (with .bak backups)
 ```
 
-> **npm vs `main`:** the latest npm release is **0.2.7** — 84 engines, 25 keyless verticals, 3 opt-in backups. This README describes `main`: **99 engines**, 36 keyless verticals, 7 opt-in backups (15 keyless engines were added after 0.2.7 and are not on npm yet). Use the npm commands above for 0.2.7, or the `git clone` route for the 99-engine pool.
+> **npm vs `main`:** the latest npm release is **0.2.7** — 84 engines, 25 keyless verticals, 3 opt-in backups. This README describes `main`: **98 engines**, 36 keyless verticals, 4 opt-in backups (15 keyless engines were added after 0.2.7, `sogouweixin` was removed, and `toutiao`/`keenable` moved into the default pool — none of that is on npm yet). Use the npm commands above for 0.2.7, or the `git clone` route for the 98-engine pool.
 > Prefer Skill-only? Run `npx skills add xinghe-labs/easy-websearch`.
 > Prefer no global install? Run `git clone https://github.com/xinghe-labs/easy-websearch && node easy-websearch/scripts/setup.mjs --all` (or `python3 scripts/setup.py --all`).
 > Full step-by-step recipes → **[docs/USAGE.md](docs/USAGE.md)** | **[中文使用教程](docs/USAGE.zh-CN.md)**.
@@ -116,7 +116,7 @@ confidence: high — 2 engines failed (timeout, blocked); 2/3 URLs returned by 2
 
 | | Built-in web tools | Single-engine skills | **easy-websearch** |
 | --- | --- | --- | --- |
-| Works with zero API keys | Agent-dependent | Usually no | ✅ 9 keyless defaults + 36 intent verticals |
+| Works with zero API keys | Agent-dependent | Usually no | ✅ 11 keyless defaults + 36 intent verticals |
 | Survives blocks & rate limits | Uncontrolled | ❌ Single point of failure | ✅ Per-engine failover + RRF fusion + typed cooldown |
 | Chinese sources | Inconsistent | Rarely tuned | ✅ `cn-zh` / `zh-CN` tuning, Baidu + Juejin/CSDN/知乎 reachable |
 | Source transparency | Hidden | Partial | ✅ Per-engine status + per-hit engine attribution + confidence gate |
@@ -129,7 +129,7 @@ confidence: high — 2 engines failed (timeout, blocked); 2/3 URLs returned by 2
 
 ## Three ways to use it
 
-All three shapes share the exact same 99-engine pool, filters, page cache, and cooldown state.
+All three shapes share the exact same 98-engine pool, filters, page cache, and cooldown state.
 
 | Shape | Entry point | Best for |
 | --- | --- | --- |
@@ -281,9 +281,9 @@ Save personal defaults in `~/.config/easy-websearch/config.json` (or `$XDG_CONFI
 
 ---
 
-## Optional engine keys (all 99 engines)
+## Optional engine keys (all 98 engines)
 
-Every key is optional. Setting any key automatically upgrades the pool. Multiple keys per variable (comma, semicolon, or newline separated) rotate automatically and bench only the exhausted key. See [references/providers.md](references/providers.md) for all **99 engines**.
+Every key is optional. Setting any key automatically upgrades the pool. Multiple keys per variable (comma, semicolon, or newline separated) rotate automatically and bench only the exhausted key. See [references/providers.md](references/providers.md) for all **98 engines**.
 
 | Priority | Engine | Strength | Free tier | Signup | Env var |
 | --- | --- | --- | --- | --- | --- |
@@ -325,9 +325,9 @@ Search queries leave your machine only as requests to the engines that run for t
 
 | Data | Goes to | When |
 | --- | --- | --- |
-| Query (+ filters) | **9 keyless default engines**: `ddg`, `bing`, `baidu`, `sogouweb`, `so360`, `mwmbl`, `degoog`, `examcp`, `parallelmcp` | Every default search (all run concurrently) |
+| Query (+ filters) | **11 keyless default engines**: `ddg`, `bing`, `baidu`, `sogouweb`, `so360`, `mwmbl`, `degoog`, `examcp`, `parallelmcp`, `toutiao`, `keenable` | Every default search (all run concurrently) |
 | Query | **36 keyless vertical engines** (GitHub, arXiv, Wikipedia, … — the list at the top) | Only when intent routing activates that engine for the query |
-| Query | **7 opt-in backups**: `anysearch`, `contextdev`, `keenable`, `scaff`, `shenma`, `sogouweixin`, `toutiao` | Only with `--engine <name>` or `EASY_WEB_SEARCH_ENGINES` |
+| Query | **4 opt-in backups**: `anysearch`, `contextdev`, `scaff`, `shenma` | Only with `--engine <name>` or `EASY_WEB_SEARCH_ENGINES` |
 | Query | **45 keyed engines** (Brave, Tavily, Serper, Exa, Firecrawl, …) | Only when that engine's key is configured; the key and query go to that provider |
 | Query | **2 own-endpoint engines**: `searxng` (`SEARXNG_BASE_URL`), `ninerouter` (`NINEROUTER_BASE_URL`) | Only when you configure the URL — requests go to that instance |
 | Page URL | The target site; if direct extraction fails, then **Exa MCP** (`mcp.exa.ai`), **Parallel MCP** (`search.parallel.ai`), **Firecrawl** (only with `FIRECRAWL_API_KEY`), **r.jina.ai** — in that order | `fetch` / `read_page`, and the fetch stage of `research` |
@@ -379,7 +379,7 @@ What it does not do:
 
 ## Architecture & tests
 
-Both runtimes mirror `parse → route → run → rank → render` and read all 99 engine definitions from one shared file, `scripts/engines/catalog.json`:
+Both runtimes mirror `parse → route → run → rank → render` and read all 98 engine definitions from one shared file, `scripts/engines/catalog.json`:
 
 ```text
 bin/cli.mjs                    global CLI router (`easy-websearch`)
@@ -393,7 +393,7 @@ scripts/
   doctor.mjs / doctor.py       engine health & cooldown reset
   setup.mjs / setup.py         one-command Skill + MCP installer
   page.mjs / page.py           HTML→Markdown, boilerplate/date extraction, reader chain
-  engines/catalog.json         single source of truth for all 99 engines
+  engines/catalog.json         single source of truth for all 98 engines
 tests/                         offline parity suite + live e2e matrix
 ```
 

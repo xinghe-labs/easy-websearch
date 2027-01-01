@@ -75,7 +75,7 @@ from engines.scrape import (  # noqa: F401
     _parse_bing_results, _parse_bing_rss, _parse_ddg_html, _parse_ddg_lite,
     _parse_so360_desktop, _parse_so360_mobile, _resolve_redirect, _resolve_so360_links,
     _resolve_sogou_links, _snippet_after, engine_baidu, engine_bing, engine_bing_news,
-    engine_ddg, engine_google_news, engine_so360, engine_sogou_web, engine_sogou_weixin,
+    engine_ddg, engine_google_news, engine_so360, engine_sogou_web,
 )
 from http_io import (  # noqa: F401
     COOKIE_JAR, DESCRIPTIVE_UA, UA, _DIRECT_HOSTS, _HeaderInjector, _RETRYABLE_HTTP,

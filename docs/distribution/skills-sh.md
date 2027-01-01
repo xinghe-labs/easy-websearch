@@ -21,7 +21,7 @@ npx skills add xinghe-labs/easy-websearch
 
 skills.sh 当前展示的 description 还是旧版 SKILL.md 的文案
 （"reliability-first failover…"，来自 82c4548 之前的版本）。重新索引后才会
-刷新为 99 引擎文案（当前 SKILL.md 前置元数据已是 99 engines / 9 keyless）；
+刷新为 98 引擎文案（当前 SKILL.md 前置元数据已是 98 engines / 11 keyless）；
 刷新时机**未验证**（无公开说明）。
 
 ## 可选定制（需维护者拍板，均改仓库文件）

@@ -32,6 +32,8 @@ Probed 2026-11-07 (both anonymous, from a proxied CN network):
 
 Neither is in the default engine set (anonymous quotas are low). Opt in via
 `--engine anysearch,keenable` or `EASY_WEB_SEARCH_ENGINES=anysearch,keenable`.
+(Updated 2027-01-01: `keenable` is now in the default pool — see
+[Pool adjustment (2027-01-01)](#pool-adjustment-2027-01-01).)
 
 ## Design consequences
 
@@ -117,6 +119,21 @@ the 00:00 UTC reset, down from 86315 ≈ 2 h earlier — confirms the daily wind
 joins automatically when the env var is set). Instance must enable JSON:
 `search.formats: [html, json]` in settings.yml — otherwise the engine fails
 with an explicit hint. Supports `--lang zh|en` via the `language` param.
+
+## Pool adjustment (2027-01-01)
+
+Applied the 2026-12-31 50-query backup-pool benchmark (`docs/bench-baseline.md`,
+mainland-China network, no proxy):
+
+| Engine | Change | Evidence (backup pass, 50 queries) |
+|---|---|---|
+| Toutiao | opt-in backup → default pool | 49/50 OK, 424 results, p50 1.1 s |
+| Keenable | opt-in backup → default pool | 47/50 OK, 470 results, p50 1.4 s |
+| Sogou Weixin | removed from the catalogue and both runtimes | 0/50 OK, 0 results, p50 95 ms — every response was HTTP 200 with a 0-byte body: `weixin.sogou.com` now needs a WeChat session cookie, which a zero-dependency engine cannot supply. Restorable from git history (removed in the commit after `352a228`). |
+
+The remaining opt-in backups are `anysearch`, `contextdev`, `scaff`, `shenma`.
+`ddg` keeps its pool slot and timeout policy (its failures are network-specific;
+tightening timeouts is a separate decision). The `--fast` pool is unchanged.
 
 ## Related notes
 
